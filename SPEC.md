@@ -88,6 +88,7 @@ folder. TRACE behaves the same with it or without it.
 
 - **R1.** `trace restore` brings back the prompt log's copy (`raw/.claude/history.jsonl.gz`) with any scope,
   the default empty one included. The prompt log is never read as a transcript. Test: `TestRestorePromptLogAnyScope`.
+- **R2.** `trace restore -from <dest>/<host>` rebuilds a home from a daily copy (V5). Test: `TestBackupRestore`.
 
 ## B. The start block fits Claude Code's hook limit
 
@@ -1193,4 +1194,70 @@ edit of a file beside it went through.
 - **W rule: only new output is touched.** Every W part changes only what enters the context next (a tool's output,
   one line of context, a setting): nothing already in the conversation is rewritten, so the cached prefix of every
   later request stays byte-identical and keeps its cache reads (Headroom's principle: compress the live zone only).
+
+## V. A daily copy of the memory somewhere else
+
+Found by the architecture council (system/research/2026-11-30_architecture-council, item 7): trace.db (~970 MB), the
+raw copies and the agents' memory folders sat on one disk. Diego, 2026-11-30: "dale, arrancá con la copia al Mac y
+recorda que esto es parte del installer". The person's repositories are not TRACE's to copy (they have their own
+remotes). A blind review of the first draft found that the alarm only lives while a task waits, that a backup inside it
+would delay tasks and updates, that ssh in a detached process can hang on a prompt, that a full copy of everything
+every day grows by ~2.5 GB a day, and that nothing restored; this section answers each. The word "archive" is
+`-archive`'s, the raw copies folder; nothing here uses it.
+
+- **V1. What a backup holds.** At `<dest>/<host>/` (host sanitised to letters, digits, `-`, `_`):
+  `store/trace-<YYYY-MM-DD>-<HHMM>.db.gz`, a consistent copy of the store made with SQLite `VACUUM INTO` into the data
+  folder, gzipped by Go's `compress/gzip`, the temporary files deleted afterwards and on any failure (UTC in the name);
+  `raw/`, a mirror of the raw copies folder (`-archive`, default `<data>/raw`) where only files whose size or
+  modification time changed since the last success are sent, each up to the size it had when listed (raw files grow
+  by appended gzip members); `also/<n>/`, the same mirror for the n-th folder (from 0) in config.json `"backup_also"`
+  (for example Claude Code's memory folder). The newest `"backup_keep"` store copies (default 7) stay; older
+  `store/trace-*.db.gz` of this host are deleted by name order, nothing else ever. config.json is not in the copy.
+  Test: `TestBackupContents` (with a writer running during the copy).
+- **V2. Where it goes.** config.json `"backup_to"` is a folder (a second disk, a mounted share), which must exist, or
+  `host:path` sent with the system's OpenSSH `ssh` (present on Windows 10+, macOS and Linux), always with `-o
+  BatchMode=yes -o ConnectTimeout=15` and `--` before the host, never disabling host-key checks, under a hard timeout
+  of 10 minutes per call. A path with a drive letter or a leading separator is a folder; a folder typed relative is
+  saved absolute. A remote path starting `~/` is taken from the remote home folder, where ssh starts (it is quoted,
+  so the shell would not expand `~`). Every file is written as
+  `<name>.part` and renamed when complete, on both kinds of destination; over ssh the file goes in on the
+  connection's stdin (`cat > '<name>.part'`), and the rename runs only when the `.part` holds exactly the bytes sent.
+  scp is not used: OpenSSH 9+ scp talks SFTP and reads a remote path literally, older scp passes it to the remote
+  shell, so no one quoting fits both, and scp cannot send a growing file up to its listed size. Leftover `.part`
+  files of this host are deleted on the next run. Remote commands are plain POSIX (`mkdir -p`, `cat`, `wc -c`, `mv`,
+  `rm -f`, `find`) with each path single-quoted. Test: `TestBackupDestinations` (folder; host:path with a fake ssh
+  checking its arguments, quoting and the `.part` renames).
+- **V3. When it runs.** At SessionStart and at Stop, when a destination is set and the last success is older than 24
+  hours, the hook starts `trace backup` as a detached process, once (a lock file next to the store; a run in progress
+  or a lock younger than 2 hours means none starts). It never runs inside the alarm or the hook itself.
+  `<data>/backup.json` records the last attempt, last success, sizes, time taken, the last error, and the size and
+  modification time of each mirrored file as it is sent, so a run that fails halfway does not send those again. A
+  backup that cannot be started is recorded as a failed attempt. `trace backup` run by hand does the same in the
+  foreground. Test: `TestBackupTrigger`.
+- **V4. A failing backup is visible.** When a destination is set and the last success is older than 48 hours, or the
+  last attempt failed, the start block (both hosts) says so in one line clipped to 200 characters, in its tail, which
+  no step cuts, inside B's 9,500 limit (as S7); before the first run, nothing is said. `trace stats` shows the last
+  success. Test: `TestBackupVisible` (clip and block size).
+- **V5. Check and restore.** `trace backup -check` runs `PRAGMA integrity_check` on the newest store copy (fetched to
+  the temp folder, from either kind of destination) and checks the mirror's file sizes against backup.json. `trace
+  restore -from <dest>/<host>` (R2) rebuilds a home on a new machine, whose own host name differs, so the copy's host
+  folder is named: it refuses if the target store exists, fetches the newest store copy and the raw mirror, places
+  them, and prints what to install next (the name and scope are asked again; `also/` is left where it is, named).
+  Test: `TestBackupRestore` (a full round trip into a temp home, then search and rule list match).
+- **V6. Install asks**, after the name and the every-project yes, on Claude Code and Codex installs alike: whether to
+  copy the memory every day to another disk or machine and, on a yes, where; a no is saved as `"none"` and not asked
+  again, and a blank answer saves nothing. It tests the destination with a small `.part` write and rename, then deletes it; a refused ssh login or a
+  missing folder says so and the install stops with nothing written. `-backup-to <dest>` answers without a terminal
+  and replaces a saved answer, as `-user` (U4); `-backup-to none` is a no and is saved. With no person and no flag,
+  install prints how to add it. `-extras` does not touch it. install.sh and install.ps1 pass `TRACE_BACKUP_TO`.
+  Uninstall leaves the copies where they are and says so. Test: `TestInstallBackup`.
+- **Privacy.** The copy holds the person's whole memory. Install says so and that the destination must be one the
+  person controls; TRACE never chooses a destination or uses a cloud service on its own.
+- **Live checks before release:** a backup started by the detached process (not a shell) to the Mac mini over
+  Tailscale with no ssh agent prompt; one while hooks write, with `alarm -stop` run during it; time, sizes and free
+  temp space for this machine (~2.5 GB of sources); a full restore drill into a temp home checked with search and rule
+  list.
+- **Pending:** one ssh connection per mirrored file, so a first run over many raw files is slow (3,196 raw files on
+  this machine on 2026-11-30); files deleted from the raw copies stay in the mirror; every SessionStart and Stop reads
+  backup.json, file list included.
 

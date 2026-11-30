@@ -27,6 +27,8 @@ if ($env:TRACE_USER) { $integration += @('-user', $env:TRACE_USER) }
 if ($env:TRACE_ALL_PROJECTS -eq '1') { $integration += @('-all-projects') }
 # TRACE_EXTRAS answers the optional parts for Claude Code: cap, nudge, guards, skills, reads, prune, loops, rereads (comma-separated) or none (SPEC W5).
 if ($env:TRACE_EXTRAS) { $integration += @('-extras', $env:TRACE_EXTRAS) }
+# TRACE_BACKUP_TO answers where the daily copy of the memory goes: a folder, host:path (ssh) or none (SPEC V6).
+if ($env:TRACE_BACKUP_TO) { $integration += @('-backup-to', $env:TRACE_BACKUP_TO) }
 if ($env:TRACE_UPDATE -and $env:TRACE_UPDATE -ne '1') {
     throw "TRACE_UPDATE is '$($env:TRACE_UPDATE)'; it is '1' to replace an existing trace.exe, or unset; nothing downloaded"
 }

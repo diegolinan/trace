@@ -261,7 +261,7 @@ func TestInstallExtras(t *testing.T) {
 
 	_, home, proj = icRoot(t)
 	local = filepath.Join(proj, ".claude", "settings.local.json")
-	if out, err := icRun(t, true, "yes\nno\ny\nyes\nyes\nyes\nno\nyes\n", "install", "-host", "claude-code", "-home", home, "-folder", proj, "-user", "Ana"); err != nil || strings.Count(out, "(yes/no)") != 8 {
+	if out, err := icRun(t, true, "yes\nno\ny\nyes\nyes\nyes\nno\nyes\nno\n", "install", "-host", "claude-code", "-home", home, "-folder", proj, "-user", "Ana"); err != nil || strings.Count(out, "(yes/no)") != 9 { // 8 parts, then the daily copy (V6)
 		t.Fatalf("at a terminal: %v\n%s", err, out)
 	}
 	s = exSettings(t, local)

@@ -43,6 +43,10 @@ type config struct {
 	// ToolPruneMCP names the MCP tools, or * patterns, that W9 may propose; Prune is what W9 recorded.
 	ToolPruneMCP []string     `json:"tool_prune_mcp"`
 	Prune        pruneRecords `json:"tool_prune_records"`
+	// BackupTo is where the daily copy goes, a folder or host:path; empty or "none": no copy (SPEC V2, V6).
+	BackupTo   string   `json:"backup_to"`
+	BackupAlso []string `json:"backup_also"` // more folders mirrored in each copy (SPEC V1)
+	BackupKeep int      `json:"backup_keep"` // store copies kept; 0: 7
 }
 
 // wAnswers are the person's answers for SPEC W's optional parts (extraParts); nil is no answer yet. NudgeAfter 0 is a no.

@@ -81,6 +81,7 @@ func hook(in hookInput, flags []string, dbPath, host, projects string, run func(
 	if !ok {
 		return nil
 	}
+	backupAtHook(in, dbPath, flags)
 	role, mine := hookRole(in, host)
 	// One dispatch for both hosts. What differs is only how output is written: Codex rejects plain stdout on Stop and
 	// ignores it on PreCompact (schema.rs, stop.rs, compact.rs, rust-v0.169.0), so it gets context only as JSON, and

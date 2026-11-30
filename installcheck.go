@@ -144,6 +144,9 @@ func (in *claudeInstall) askAndPlan(saved config) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := in.o.addBackupAnswer(saved, set); err != nil { // SPEC V6
+		return err
+	}
 	set["user"] = in.o.user
 	if saved.Scope == "" && in.scope != "" {
 		set["scope"] = in.scope

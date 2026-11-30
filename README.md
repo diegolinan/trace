@@ -278,6 +278,10 @@ trace uninstall -host codex -mode hooks|agents       # removes this home's hooks
 
 The data stays in the home. Before deleting the binary, stop the alarm (`trace alarm -stop`): on Windows a running alarm keeps the file in use. Then delete the binary, and the home if you also want the data gone. Claude Code's settings as they were before the uninstall stay beside them, as `settings.json.trace-backup`.
 
+### Backups and restore
+
+Install asks whether to copy the memory every day to another disk or machine, and where (`-backup-to <folder>`, `-backup-to host:path` over the system's ssh, or `-backup-to none`; the one-line installers pass `TRACE_BACKUP_TO`). The copy holds your whole memory, so the destination must be a disk or machine only you control; TRACE never picks one or uses a cloud service on its own. Once a day the start or stop hook runs `trace backup` in the background: a consistent copy of the store (`store/trace-<date>-<time>.db.gz`, the newest 7 kept), a mirror of the raw copies, and of any folder in config.json `"backup_also"`, all under `<dest>/<host>/`. ssh never asks for anything (BatchMode), so the key must work without a prompt. When the last success is over 48 hours old, or the last attempt failed, the start block says so; `trace stats` shows the last success. `trace backup -check` checks the newest copy. On a new machine, `trace restore -from <dest>/<host> -home <new home>` rebuilds the store and the raw copies, then install as usual (config.json is not in the copy). Uninstall leaves the copies where they are.
+
 ## Commands
 
 ```
@@ -409,6 +413,9 @@ TRACE's home is `-home`, else `$TRACE_HOME`, else `~/.trace`. Settings are read 
 | `checks` | rules a command can verify, run after matching tool calls (see below) | none |
 | `reinject` | turns on the rule card: `{}`, or `{"factor": 7, "budget": 8000}` (new context, in card sizes, before it comes again; most characters of the card) | off |
 | `not_typed_by_user` | periods when someone or something else typed in your terminal, so those prompts are not shown as yours: `[{"from": "2026-09-29", "to": "2026-10-08", "note": "a script drove the console"}]` (UTC dates, both included) | none |
+| `backup_to` | where the daily copy goes: a folder or `host:path` (ssh); `none` is a no (see [Backups and restore](#backups-and-restore)) | asked at install |
+| `backup_also` | more folders mirrored in each daily copy, under `also/<n>/` | none |
+| `backup_keep` | store copies kept at the destination | 7 |
 | `keep` | absolute folders inside the system temp folder whose sessions are recalled all the same (`trace keep` adds one); an absolute `scope` entry exempts its folder too | none |
 
 Prompts in a session that a program started (Claude Code's `claude -p`, the SDKs or an MCP client; Codex's `codex exec` or MCP) are always stored as the program's, never as yours. A Claude Code prompt you sent by accepting a suggestion the model wrote is kept as a suggestion: shown as one, never read as a rule you stated.

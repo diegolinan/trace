@@ -67,6 +67,10 @@ func count(t *testing.T, db *sql.DB, q string, args ...any) int {
 }
 
 func TestMain(m *testing.M) {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "ssh" { // bkFake's copy of this binary (SPEC V2)
+		os.Exit(fakeSSH(os.Args[1:]))
+	}
+	spawnBackup = func([]string) error { return nil } // no test starts a real backup; TestBackupTrigger counts them
 	// t.TempDir() is inside the real system temp folder, so no test folder is a temp root (SPEC I4) unless a test sets
 	// tempRoots, or passes TRACE_TEST_TEMP_ROOT to the child process runTrace starts.
 	tempRoots = []string{filepath.Join(os.TempDir(), "trace-tests-no-temp-root")}

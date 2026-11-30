@@ -90,8 +90,9 @@ if (: </dev/tty) 2>/dev/null; then tty=/dev/tty; fi
 all_flag=
 if [ "${TRACE_ALL_PROJECTS:-}" = 1 ]; then all_flag=-all-projects; fi
 # TRACE_EXTRAS answers the optional parts for Claude Code: cap, nudge, guards, skills, reads, prune, loops, rereads (comma-separated) or none (SPEC W5).
+# TRACE_BACKUP_TO answers where the daily copy of the memory goes: a folder, host:path (ssh) or none (SPEC V6).
 # shellcheck disable=SC2086 # mode_flag is two words or none, all_flag one word or none, both from fixed values above
-if ! "$exe" install -host "$TRACE_HOST" $mode_flag $all_flag ${TRACE_USER:+-user "$TRACE_USER"} ${TRACE_EXTRAS:+-extras "$TRACE_EXTRAS"} <"$tty"; then
+if ! "$exe" install -host "$TRACE_HOST" $mode_flag $all_flag ${TRACE_USER:+-user "$TRACE_USER"} ${TRACE_EXTRAS:+-extras "$TRACE_EXTRAS"} ${TRACE_BACKUP_TO:+-backup-to "$TRACE_BACKUP_TO"} <"$tty"; then
   echo "trace: the binary is installed at $exe, but the $TRACE_HOST integration did not complete; see the messages above" >&2
   [ -n "$previous" ] && echo "trace: the build it replaced is at $previous; copy it over $exe to go back" >&2
   exit 1

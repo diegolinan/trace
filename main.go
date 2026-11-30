@@ -9,9 +9,12 @@
 //	                                  (uninstall removes them; -migrate takes over hooks that name no home;
 //	                                  -folder <dir>: that folder's .claude/settings.local.json instead, and its scope;
 //	                                  -user <name>: the name the agents call you, asked when none is saved;
-//	                                  -extras cap,nudge,guards,skills,reads|none: the optional parts, asked when not answered)
+//	                                  -extras cap,nudge,guards,skills,reads|none: the optional parts, asked when not answered;
+//	                                  -backup-to <folder>|<host:path>|none: where the daily copy goes, asked when not answered)
 //	trace install -host codex   a Codex-only memory for the current folder: config.json and an AGENTS.md line
 //	-home <folder>          on any command: the TRACE home to use (default $TRACE_HOME, else ~/.trace)
+//	trace backup [-check]   copy the memory to config.json's backup_to now (the hooks do it daily); -check checks the newest
+//	trace restore -from <dest>/<host>   rebuild an empty home from a daily copy
 //	trace import            read new bytes of every transcript in scope; safe to run any time
 //	trace hook              for host hooks: starts a detached import and returns at once, exit 0 (a Stop that holds the
 //	                        turn for a task not told exits 2)
@@ -45,7 +48,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version")
+		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore [-from <dest>/<host>] | backup [-check] | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -78,8 +81,9 @@ func main() {
 type opts struct {
 	cmd, home, dbPath, projects, history, codexDir, host, notID, archive, scope, trigger, who, since, until, mode string
 	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
+	backupTo, from                                                                                                string
 	n                                                                                                             int
-	all, migrate, stop, self, decision, machine, allProjects, verbose                                             bool
+	all, migrate, stop, self, decision, machine, allProjects, verbose, check                                      bool
 	after, needs, then                                                                                            listFlag
 	given                                                                                                         map[string]bool
 	args                                                                                                          []string
@@ -182,6 +186,9 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.user, "user", "", "install: the name the agents call the person, saved as config.json's \"user\"; asked at the terminal when config.json has none (SPEC U1, U4)")
 	fs.BoolVar(&o.allProjects, "all-projects", false, "install -host claude-code: with no -folder and no scope, keep every conversation on this machine without asking (SPEC U5)")
 	fs.StringVar(&o.extras, "extras", "", "install -host claude-code: the optional parts, comma-separated: "+extraWords()+", or none; replaces the saved answers, and a part left out is turned off (SPEC W5)")
+	fs.StringVar(&o.backupTo, "backup-to", "", "install: where the daily copy of the memory goes, a folder or host:path (ssh), or none; asked when not answered (SPEC V6)")
+	fs.BoolVar(&o.check, "check", false, "backup: check the newest copy instead of making one (SPEC V5)")
+	fs.StringVar(&o.from, "from", "", "restore: rebuild this home from a daily copy, <dest>/<host> (SPEC R2)")
 	fs.BoolVar(&o.migrate, "migrate", false, "install, uninstall: take over TRACE hooks that name no home (installed before -home existed)")
 	fs.BoolVar(&o.verbose, "v", false, "check-ignore: say why (git's form; the answer always says why, SPEC I20)")
 	fs.String("repo", "", "ignored: kept so hooks written for an older TRACE still run (SPEC G5)")
@@ -251,6 +258,7 @@ var commands = map[string]func(opts) error{
 	"resume":       cmdResume,
 	"import":       cmdImport,
 	"restore":      cmdRestore,
+	"backup":       cmdBackup,
 	"search":       cmdSearch,
 	"show":         cmdShow,
 	"stats":        cmdStats,
@@ -320,6 +328,9 @@ func cmdInstall(o opts) error {
 	if !o.given["host"] {
 		return fmt.Errorf("%s needs -host claude-code or -host codex; nothing done", o.cmd)
 	}
+	if o.cmd == "uninstall" {
+		fmt.Print(backupStays()) // SPEC V6
+	}
 	if o.host == "codex" {
 		if o.folder != "" {
 			return fmt.Errorf("-folder is for -host claude-code; Codex installs for the folder it runs in, so run %s from the project folder; nothing done", o.cmd)
@@ -375,7 +386,14 @@ func (o opts) installCodex() error {
 	if err != nil {
 		return err
 	}
+	to, save, err := o.backupAnswer(cfg) // SPEC V6
+	if err != nil {
+		return err
+	}
 	if err := installCodex(o.home, cwd, o.codexDir, o.mode, exe, user, o.migrate, os.Stdout); err != nil {
+		return err
+	}
+	if err := saveBackupTo(o.home, to, save); err != nil {
 		return err
 	}
 	// The scope config.json holds now: the one installCodex just wrote, or the one already there (SPEC I2).
@@ -464,6 +482,9 @@ func cmdImport(o opts) error {
 // cmdRestore reads the raw copies back into the store: for a lost or broken trace.db, or a transcript the host
 // deleted. The archive is the source here, so nothing is archived again; events already stored are skipped (uuid).
 func cmdRestore(o opts) error {
+	if o.given["from"] {
+		return restoreFrom(o) // SPEC R2
+	}
 	if st, err := os.Stat(o.archive); err != nil || !st.IsDir() {
 		return fmt.Errorf("restore needs the raw copies folder; %s is not one (set -archive)", o.archive)
 	}
@@ -514,6 +535,7 @@ func cmdStats(o opts) error {
 		return err
 	}
 	defer db.Close()
+	fmt.Print(backupStatus()) // SPEC V4
 	return stats(db, o.home)
 }
 
