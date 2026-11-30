@@ -44,7 +44,7 @@ func hookBlock(db *sql.DB, sid, source, role, host, cwd string, w io.Writer) err
 
 // hookBlockWith is hookBlock with note at the end of its tail.
 func hookBlockWith(db *sql.DB, sid, source, role, host, cwd, note string, w io.Writer) error {
-	hint := keepHint(cwd) + backupWarning(time.Now()) + note // in the tail, which no step cuts (SPEC S7, V4, W9)
+	hint := keepHint(cwd) + backupWarning(time.Now()) + healthLine(activeHome, time.Now()) + note // in the tail, which no step cuts (SPEC S7, V4, Y4, W9)
 	if host != "claude-code" {
 		if err := startText(db, sid, source, role, host, cwd, true, fitNone, w, w); err != nil {
 			return err

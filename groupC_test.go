@@ -104,7 +104,7 @@ func TestImportOnceRetriesEveryHalfSecond(t *testing.T) {
 func TestHookPanicFailsOpen(t *testing.T) {
 	returned := false
 	errOut := smStderr(t, func() {
-		failOpen(func() { panic("boom") })
+		failOpen(func() { panic("boom") }, func(error) {})
 		returned = true
 	})
 	if !returned || !strings.Contains(errOut, "trace hook: internal error: boom") {

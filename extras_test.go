@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -198,7 +199,7 @@ func TestInstallExtras(t *testing.T) {
 	local = filepath.Join(proj, ".claude", "settings.local.json")
 	out = exInstall(t, home, proj, "-extras", "cap,nudge,guards")
 	exe, _ := selfPath()
-	if line, _ := json.Marshal(`"` + exe + `" statusline -home "` + filepath.ToSlash(home) + `"`); !strings.Contains(out, `"statusLine": {"command":`+string(line)) {
+	if line, _ := json.Marshal(statuslineCmd(exe, home, runtime.GOOS)); !strings.Contains(out, `"statusLine": {"command":`+string(line)) {
 		t.Errorf("the status line to add is not printed with this trace's path quoted:\n%s", out)
 	}
 	c, s := icConfig(t, home), exSettings(t, local)

@@ -30,7 +30,8 @@
 //	trace alarm [-stop]     fires tasks at their time; started by the start hook and task add -at (-stop: stop it)
 //	trace keep <folder>     recall the sessions of a project inside the system temp folder (config.json "keep")
 //	trace check-ignore -v <folder>   whether sessions there are kept out of recall, and why
-//	trace statusline        for Claude Code's status line: the model requests since the last typed message
+//	trace statusline        for Claude Code's status line: the model requests since the last typed message, after a
+//	                        red badge when this session's memory is failing (SPEC Y3)
 //	trace tools refresh | apply [<tool>...] | restore [<tool>...]   tools left out of the request (SPEC W9)
 //	trace version          the installed version (also -version, --version)
 package main
@@ -60,7 +61,8 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "trace:", err)
 		if cmd == "hook" {
-			return // fail open: a hook must never block the host's turn; Claude Code reads exit 2 as "block"
+			beatError(o.home, readHookInput(os.Stdin), err, time.Now()) // a broken config.json is seen too (SPEC Y1)
+			return                                                      // fail open: a hook must never block the host's turn; Claude Code reads exit 2 as "block"
 		}
 		os.Exit(exitCode(err))
 	}
@@ -274,22 +276,32 @@ var commands = map[string]func(opts) error{
 }
 
 // runHook answers a host hook. Fail open: a hook error must never block or fail the host's turn.
+// The heartbeat is written before the hook runs, so the import it starts sees the request, and after, where its error
+// is visible (SPEC Y1).
 func runHook(o opts) {
+	var in hookInput
 	failOpen(func() {
 		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
-		in := readHookInput(os.Stdin)
+		in = readHookInput(os.Stdin)
+		beat, wrote := beatBefore(o.home, in, o.host, o.projects, time.Now())
 		var out strings.Builder
 		err := hook(in, os.Args[2:], o.dbPath, o.host, o.projects, run, &out)
 		os.Stdout.WriteString(out.String())
 		logHookOut(o.dbPath, in, out.String())
-		if h := (holdTurn{}); errors.As(err, &h) {
+		h := holdTurn{}
+		held := errors.As(err, &h)
+		if held {
+			err = nil // A8's hold is no error
+		}
+		beatAfter(o.home, in, o.host, o.projects, beat, wrote, err, time.Now())
+		if held {
 			fmt.Fprintln(os.Stderr, h.reason)
 			os.Exit(2) // the one exit 2 a hook gives: a Claude Code Stop that keeps the turn going (SPEC A8)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "trace hook:", err)
 		}
-	})
+	}, func(err error) { beatFailed(o.home, in, o.host, o.projects, err, time.Now()) })
 }
 
 // logHookOut records how many characters a hook call wrote to the agent (SPEC K2); a call that wrote nothing logs
@@ -311,12 +323,14 @@ func logHookOut(dbPath string, in hookInput, out string) {
 		time.Now().UTC().Format(storedTS), in.SessionID, event, len([]rune(out)))
 }
 
-// failOpen runs f and turns a panic into a line on stderr. A panic exits 2, which both hosts read as "block" on
-// UserPromptSubmit, PostToolUse and Stop; recovered, the hook returns to main and exits 0.
-func failOpen(f func()) {
+// failOpen runs f and turns a panic into a line on stderr, then passes it to onPanic, itself guarded (SPEC Y1). A panic
+// exits 2, which both hosts read as "block" on UserPromptSubmit, PostToolUse and Stop; recovered, the hook returns to
+// main and exits 0.
+func failOpen(f func(), onPanic func(error)) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintln(os.Stderr, "trace hook: internal error:", r)
+			failOpen(func() { onPanic(fmt.Errorf("internal error: %v", r)) }, func(error) {})
 		}
 	}()
 	f()
@@ -536,6 +550,7 @@ func cmdStats(o opts) error {
 	}
 	defer db.Close()
 	fmt.Print(backupStatus()) // SPEC V4
+	healthStats(o.home, os.Stdout, time.Now())
 	return stats(db, o.home)
 }
 
@@ -593,12 +608,24 @@ func folderTranscript(db *sql.DB, cwd string) string {
 // importOnce runs one import at a time per database (deja-vu and memsearch #788 for the lock kind). While
 // another holds the lock it retries for up to wait, then exits quietly; the next import reads everything new.
 func importOnce(dbPath string, wait time.Duration, run func(*sql.DB) error) error {
-	return importLocked(dbPath, func(path string) (*os.File, error) { return waitLock(path, wait) }, run)
+	return quietSkip(importLocked(dbPath, waitFor(wait), run))
 }
 
 // importNow is importOnce for search, which does not wait: one try at the lock, and the stored rows when it is held.
 func importNow(dbPath string, run func(*sql.DB) error) error {
-	return importLocked(dbPath, tryLock, run)
+	return quietSkip(importLocked(dbPath, tryLock, run))
+}
+
+// quietSkip is err, except that a skipped import is none: the next import reads everything new.
+func quietSkip(err error) error {
+	if errors.Is(err, errSkipped) {
+		return nil
+	}
+	return err
+}
+
+func waitFor(wait time.Duration) func(string) (*os.File, error) {
+	return func(path string) (*os.File, error) { return waitLock(path, wait) }
 }
 
 // waitLock tries the lock every half second until wait has passed; nil when another still holds it.
@@ -625,8 +652,8 @@ func importLocked(dbPath string, lockFn func(string) (*os.File, error), run func
 		return err
 	}
 	if lock == nil {
-		fmt.Fprintln(os.Stderr, "another import is running; skipped")
-		return nil
+		fmt.Fprintln(os.Stderr, errSkipped)
+		return errSkipped // so a skip is never taken for an import that ran (SPEC Y1)
 	}
 	defer lock.Close()
 	db, err := openDB(dbPath)
@@ -661,7 +688,8 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 		return err
 	}
 	runID, _ := res.LastInsertId()
-	im := &importer{db: db, archiveDir: archive, scope: scope, touched: map[string]struct{}{}, unmapped: map[string]int{}}
+	im := &importer{db: db, archiveDir: archive, scope: scope, touched: map[string]struct{}{}, unmapped: map[string]int{},
+		beats: newStamper(activeHome, time.Now())}
 	files, errs := im.importClaude(projects, history, archive, scope)
 	if codex != "" {
 		cf, cerrs := im.importAllCodex(codex)
@@ -711,10 +739,12 @@ func (im *importer) importTranscripts(files []string, history string) []string {
 		if filepath.Clean(f) == filepath.Clean(history) { // restore walks raw/, where the prompt log's copy sits (SPEC R1)
 			continue
 		}
-		if err := im.importFile(f, "claude-code"); err != nil {
+		err := im.importFile(f, "claude-code")
+		if err != nil {
 			errs = append(errs, err.Error())
 			im.db.Exec("update source_file set last_error = ? where path = ?", err.Error(), f)
 		}
+		im.beats.stamp(im.db, f, err) // SPEC Y1
 	}
 	return errs
 }

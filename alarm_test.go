@@ -522,7 +522,7 @@ func TestTaskAddStartsAlarm(t *testing.T) {
 		t.Helper()
 		var w strings.Builder
 		run := func(*sql.DB, string) error { return nil }
-		if err := sessionStart(hookInput{Event: "SessionStart", Source: "startup"}, dbPath, "r", "claude-code", "", false, run, &w); err != nil {
+		if err := sessionStart(hookInput{Event: "SessionStart", Source: "startup"}, nil, dbPath, "r", "claude-code", "", false, run, &w); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -605,7 +605,7 @@ func TestTaskAddSaysWhenAlarmFails(t *testing.T) {
 		}
 		run := func(*sql.DB, string) error { return nil }
 		got = alarmStderr(t, func() {
-			sessionStart(hookInput{Event: "SessionStart", Source: "startup"}, dbPath, "r", "claude-code", "", false, run, io.Discard)
+			sessionStart(hookInput{Event: "SessionStart", Source: "startup"}, nil, dbPath, "r", "claude-code", "", false, run, io.Discard)
 		})
 		if strings.Contains(got, "the alarm did not start: no breakaway") != (c.err != nil) {
 			t.Errorf("start hook, spawn error %v: stderr %q", c.err, got)

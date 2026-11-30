@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -275,8 +276,8 @@ func extrasHints(w io.Writer, exe, home string) {
 	if isOn(cfg.Guards) {
 		fmt.Fprintln(w, guardNote)
 	}
-	line, _ := json.Marshal(map[string]string{"type": "command", "command": `"` + exe + `" statusline -home "` + filepath.ToSlash(home) + `"`})
-	fmt.Fprintf(w, "for the model requests of each reply in Claude Code's status line, add to a settings file: \"statusLine\": %s\n", line)
+	line, _ := json.Marshal(map[string]string{"type": "command", "command": statuslineCmd(exe, home, runtime.GOOS)})
+	fmt.Fprintf(w, "for the model requests of each reply and TRACE's health in Claude Code's status line, add to a settings file: \"statusLine\": %s\n", line)
 }
 
 // forgetAdded drops from config.json what install recorded adding to the settings file at path, once uninstall has

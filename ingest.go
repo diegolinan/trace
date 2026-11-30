@@ -24,6 +24,7 @@ type importer struct {
 	added      int
 	touched    map[string]struct{} // sessions that got events this run
 	unmapped   map[string]int      // row kinds no rule stores, counted so a new format shows up
+	beats      stamper             // the sessions' import files (SPEC Y1)
 }
 
 // transcriptFiles lists every session and subagent transcript in scope: project folders whose name

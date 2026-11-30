@@ -73,12 +73,7 @@ func firstNudge(dir, session, uuid string) bool {
 		return false
 	}
 	f.Close()
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 7*24*time.Hour { // file times are the real clock's
-			os.Remove(filepath.Join(dir, e.Name()))
-		}
-	}
+	sweepOld(dir, 7*24*time.Hour)
 	return true
 }
 
@@ -136,6 +131,9 @@ func statusline(r io.Reader, w io.Writer, projects string) error {
 	in := readHookInput(r)
 	if ok, _ := admitted(in, "claude-code", projects); !ok {
 		return nil
+	}
+	if b := sessionBadge(activeHome, in.SessionID, time.Now()); b != "" { // SPEC Y3
+		fmt.Fprintf(w, "\x1b[31m%s\x1b[0m\n", b)
 	}
 	if n, uuid := requestsSinceTyped(in.Transcript); uuid != "" {
 		fmt.Fprintf(w, "TRACE %d requests this reply\n", n)

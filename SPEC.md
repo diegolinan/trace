@@ -138,7 +138,7 @@ breaks them all.
   home's hooks", each such folder with its sessions and the last start: a main session's folder in scope (not a
   subagent, not left out by I4) where neither the user settings nor that folder's `.claude/settings.json` or
   `.claude/settings.local.json` run this home's hooks. It is how a new worktree that was never installed shows up.
-  Test: `TestStatsFoldersWithoutHooks`.
+  Test: `TestStatsFoldersWithoutHooks`. Y leaves this list here: it stays out of the start block and the status line.
 - Not covered: Codex hooks (`hooks.json` in CODEX_HOME) stay per Codex home.
 
 ## U. Install: the person's name, what the memory keeps, where to start
@@ -945,7 +945,7 @@ says yes (W5), works only where this memory works (H, `admitted`), and fails ope
 - **W3. The count, for a status line.** `trace statusline` reads Claude Code's status line JSON on stdin and prints
   `TRACE <count> requests this reply`, the W2 count for its `transcript_path`; with none, or no typed message, it
   prints nothing. It never writes. Install never sets `statusLine` (H: it would run in every session): it prints the
-  line to add to one, with this trace's path quoted. Test: `TestStatusline`.
+  line to add to one, with this trace's path quoted. Test: `TestStatusline`. Y3 adds a health badge before that line.
 - **W4. Optional guard rules.** With a yes, install adds to `permissions` of the settings file the hooks go to:
   - `deny`: `Bash(*sed -i*)`, `Bash(*sed --in-place*)`, `Bash(*perl -pi*)`, `Bash(*perl -i*)`, against in-place edits
     from the shell, which corrupted files several times;
@@ -960,9 +960,9 @@ says yes (W5), works only where this memory works (H, `admitted`), and fails ope
 edit of a file beside it went through.
   Test: `TestGuardRules`.
 - **W5. Install asks each, once.** A Claude Code install with a person at the terminal (U2) asks yes or no for W1,
-  W2, W4, W6, W7, W9, W10 and W11, each with one line of what it does, only when config.json has no answer for it
+  W2, W4, W6, W7, W9, W10, W11 and X7, each with one line of what it does, only when config.json has no answer for it
   yet; a no is saved too. W8 has no question: none of its filters ships (W8, measured). `-extras <list>` (`cap`,
-  `nudge`, `guards`, `skills`, `reads`, `prune`, `loops`, `rereads`, comma-separated, or `none`) answers with or
+  `nudge`, `guards`, `skills`, `reads`, `prune`, `loops`, `rereads`, `curator`, comma-separated, or `none`) answers with or
   without a terminal and
   replaces saved answers, as `-user` does (U4). A part left out is turned off, and what install had added for it is
   removed. `prune` turned on keeps a `"tool_prune": "apply"` the person set by hand (W9). With no person and no `-extras`, nothing optional is installed and install says how to add each part.
@@ -1260,4 +1260,352 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
 - **Pending:** one ssh connection per mirrored file, so a first run over many raw files is slow (3,196 raw files on
   this machine on 2026-11-30); files deleted from the raw copies stay in the mirror; every SessionStart and Stop reads
   backup.json, file list included.
+
+## X. A curator for rules and lessons
+
+A lesson in force can be shown in every start block (L4) for 90 days, used or not. Hermes Agent's curator ages
+skills nobody uses (stale at 14 days, archived at 30, never deleted). Diego, 2026-11-30: "1 y 3" (candidate 3 of
+`system/research/2026-11-30_cora-agents`), and, for the rules: "mis reglas no se archivan, dale". So the curator
+handles lessons only, the one thing agents record. It never touches a rule or decision (D): those are all Diego's
+own words. "Archived" here has nothing to do with `-archive`, which is the raw copies folder (V).
+
+- **X1. His rules are untouched.** With the curator on, rules and decisions are shown exactly as they are with it
+  off: the rule section of the start block, the card (R), the lines before a tool call (D11), `rule list` and the
+  nets (D6, D7). D4's 14-day window for decisions and B2's cuts are older behaviour and stay as they are. The curator
+  only ever reads or writes the `lesson` table. Test: `TestCuratorLeavesRulesAlone`: rules and decisions of any age,
+  none used, and every lesson archived, give the same bytes with the curator on and off.
+- **X2. What counts as a use.** A lesson is used when, before a Claude Code tool call, its `-about` matches the call's
+  target as L5 matches it. This counts even when L5's cap of 3 leaves the lesson out. TRACE already works this match
+  out, so recording it costs one update.
+  - **Not uses:** being shown in the start block. That is an injection, and if it counted as a use, every lesson shown
+    would keep itself alive. `lesson list` and search are not uses either.
+  - **What TRACE cannot see:** whether the agent read the lesson or acted on it, a lesson that was needed but whose
+    `-about` did not match, and anything on Codex, which runs no PreToolUse (C5).
+  - **A lesson without `-about`** can never be used, so the curator ages it from when it was recorded or brought
+    back (X5).
+  - Test: `TestLessonUseAtTheAction`. A match counts as a use, a match the cap cuts counts too, the start block
+    counts as an injection only, a subagent's matching call counts, and Read gets no lessons, so it gives no use.
+- **X3. Recorded in the store.** New `lesson` columns, added by `addColumns` like every column added after the
+  first import, so no `user_version` mend is needed:
+  - `fresh_at`, the time the curator's clock starts: recording, the last use, a bring-back, or, for lessons older
+    than the column, the moment it was added (its fill). This keeps an old lesson from going stale on the first run;
+  - `used_at` and `uses`: the last use and how many;
+  - `shown`: how many times the start block hook or L5 carried it;
+  - `pinned_at`;
+  - `archived_at`.
+
+  `out_at` is not reused: `inForce`, `-replaces` and `lessonFree` read it, and an archived lesson stays in force.
+  - **Who writes them:** the SessionStart hook (not `trace resume`, B4) adds to `shown` for the lessons its block
+    prints. The PreToolUse hook writes uses and `shown` for each match. These writes are best-effort: an error or a
+    busy store skips the write and leaves the hook's answer unchanged.
+  - **Always recorded:** with the curator off too, since they put nothing in the context. Turning the curator on
+    then has data behind it.
+  - Test: `TestCuratorColumns`. An old store gains the columns once, its lessons get `fresh_at` from the
+    migration, a second open adds nothing, and a failed write leaves the PreToolUse answer unchanged.
+- **X4. Stale and archived.** These apply with the curator on (X7) to lessons that are in force and not pinned:
+  - **Stale:** `fresh_at` is more than 14 days ago. Worked out when read; nothing is stored. A stale lesson leaves the
+    start block (L4) and its "and N more" count.
+  - **Archived:** `fresh_at` is more than 30 days ago when the curator runs (X6), which then sets `archived_at`.
+    - It is not in the start block, nor in `lesson list`, which ends with "and N archived: trace lesson list -all".
+    - `lesson list -all` shows it with "(archived <date>, last used <date or never>, used <n> times)". A stale lesson
+      is marked "(stale)" there, and a pinned one "(pinned)".
+    - It stays in force: recording the same text again is refused, as L1 refuses a duplicate, and the error adds
+      "archived: trace lesson back <id>".
+  - **Searchable as today:** the `lesson` table is not indexed, but `trace search` finds the `trace lesson add` call
+    that recorded the lesson.
+  - **At the action (L5), the curator changes nothing.** A lesson there costs tokens only when it matches, which is
+    the use itself, and hiding it would hide it exactly when it is needed. So a stale or archived lesson whose
+    `-about` matches is shown, and the match brings it back: `archived_at` is cleared and `fresh_at` set.
+  - **L4 and L5's 90 days still apply,** counted from recording as now. They are about how old the evidence is, and
+    `-replaces` with new evidence renews a lesson. The curator only takes lessons out of the start block earlier.
+  - **The numbers 14 and 30 are Hermes's,** not measured here (X8).
+  - Test: `TestLessonStaleAndArchived`. Covers a lesson at 13, 15 and 31 days, a use that resets the clock, an
+    archived lesson brought back by a match, `list` and `list -all`, and refusing a duplicate of an archived lesson.
+- **X5. Never deleted; pin, bring back, dry run.** The curator deletes nothing and never sets `out_at`.
+  - **`trace lesson pin <id>` / `unpin <id>`:** a pinned lesson is never stale or archived. Only a person at a
+    terminal (U2) can run it, and an agent's call is refused, as for `trace tools apply` (W9): an agent that pins its
+    own claims would defeat the curator.
+  - **`trace lesson back <id>`:** clears `archived_at` and sets `fresh_at` to now. An agent may run it: needing a
+    lesson enough to bring it back is a use.
+  - **`trace lesson curate -dry`:** lists, without writing, each lesson that the next run would archive, and each one
+    that is stale, with its last use. It opens the store read-only, so a store without X3's columns shows nothing
+    changing. `trace lesson curate` runs the curator now.
+  - Test: `TestLessonPinBack`, where an agent cannot pin and a pinned lesson never ages, and `TestCuratorDryRun`,
+    where the dry run lists what the run then does and changes no byte of the store.
+- **X6. When it runs.** At the SessionStart of a main session, before the block is built, once a day. "Once a day"
+  means the exclusive create of `<home>/nudge/curator-<date>`, as W9 does. The run is one `update lesson set
+  archived_at` statement: no model call and no scan of events. Stale needs no run (X4). Test: `TestCuratorOncePerDay`
+  (two SessionStarts the same day run it once; a stale lesson needs no run).
+- **X7. Asked at install** (Diego: "recorda que esto es parte del installer"). This is one more of W5's parts: the
+  `-extras` word is `curator`, and config.json holds `"lesson_curator": true` for yes, `false` for no. The question
+  asked is: "Take out of the start block the lessons agents recorded that no tool call has needed in 14 days (they
+  are kept, listed, and come back when a tool call matches them; your rules and decisions are never touched)?
+  (yes/no)".
+  - **Off:** blocks and L5 are as they were before this section, and X3's columns are still recorded.
+  - **Codex:** no PreToolUse, so no uses, so on Codex every lesson would go stale. A Codex install does not ask
+    (W5), and a Codex-only home (`"claude": false`) keeps the curator off.
+  - **A store shared with Claude Code:** a Codex session's start block shows the same lessons Claude Code's does.
+  - Test: `TestInstallExtras`.
+- **X8. The measure before release.** Run against a copy of the real store (`D:/FarzaClaudeMemory/trace/trace.db`),
+  made with `VACUUM INTO` from a read-only open; the store itself is never migrated.
+  - **What it compares:** for each Claude Code session of the last 14 days, the lesson characters carried by its
+    start blocks (startup and each compaction; how many it got is in `hook_out`, K2) and by its L5 lines, with the
+    curator off and on. With the curator on, uses are recomputed from the stored action calls of each session.
+  - **What must hold:** X1's bytes are equal on the copy, so no rule or decision disappears from anywhere.
+  - **Worked out 2026-11-30 on the real store:** 3 lessons in force, all machine lessons with `-about`, 546
+    characters of text, recorded 2026-11-23. Matched against `toolTarget` of Claude Code's action calls since then:
+    #1 (`\.sh\b`) 262 matches in 23 sessions; #2 18 matches and #3 15, on 2026-11-23 and 2026-11-30 only. None would
+    be stale, so today the curator saves nothing.
+  - **The most it can save:** L4's section, at most 5 lessons of up to 300 characters plus the header, about 1.7k
+    characters (about 430 tokens) per start block. L5 is unchanged (X4).
+  - **Why 14 and 30 are not measured:** lessons have existed for 7 days, so the only gap seen between uses (7 days,
+    #2 and #3) is the length of the window itself, and says nothing about N.
+- **Diego's calls:** whether it ships now, for the lessons still to come, or waits, as W8 does, until a measure
+  shows a saving; 14 and 30; that only a person pins; that a lesson without `-about` leaves the start block after 14
+  days instead of L4's 90.
+
+## Y. A memory that fails is seen
+
+Item 6 of the architecture council (`system/research/2026-11-30_architecture-council/README.md`) found that every
+memory failure so far went unseen for hours or days, because `trace stats` only answers when someone asks. Three
+examples:
+- On 2026-11-25, sessions launched nested saved no transcript for 31 hours. Their hooks kept firing, but nothing was
+  written, so TRACE stored 0 events.
+- Defender deleted trace.exe once (2026-11-21), and the hooks had no program to run.
+- A folder in scope without the hooks shows up only in `trace stats` (H2).
+
+The goal: when TRACE is not storing what a session does, the person sees it soon, without asking. The requirements
+below stay silent when everything works, make no model call, and add no store row on a hook's path.
+
+- **Y1. A heartbeat per session, not a store row.** Two small files per session in `<home>/health/`, named by the
+  session id reduced as in W2, each with one kind of writer:
+  - `<id>.hook.json`, written only by that session's hooks: `version` (`trace version`'s text), `host`, `cwd`,
+    `transcript`, `last_hook_at` and `last_event`; `hook_error` and `hook_error_at` (Y2c); `asked_at` and
+    `asked_size` (Y2a); `stop_size`, `unwritten_turns` and `missing_since` (Y2b).
+  - `<id>.import.json`, written only by the import, which runs one at a time under the import lock: `stored_at`,
+    `stored_to`, `whole`, `import_error` and `import_error_at` (Y2a).
+
+  When the hooks write it:
+  - **Only at the lifecycle events,** SessionStart, Stop, SessionEnd and PreCompact, in a hook run that `admitted`
+    lets in (H), of either host. `runHook` writes it in two steps:
+    - before `hook` runs, the fields of Y2a and Y2b, so a request is on disk before the import it asks for starts
+      (Y2a);
+    - after `hook` returns, where its error is visible, the outcome of Y2c, only when it changes `hook_error`.
+
+    The second step comes before A8's `os.Exit(2)`.
+  - **The other events** (PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, SubagentStart and any other)
+    write only to record an error (Y2c). A run of one that ends well writes nothing.
+
+  How it is written:
+  - **Only a few lines of text.** Times, sizes and the version. An error is clipped to 200 characters and passes
+    through `redact` (P1). No event text, prompt or output goes in.
+  - **No lock.** The lifecycle hooks of one session do not run in parallel, and imports run one at a time. A writer
+    reads the file, changes its fields, writes its own `<file>.<random>.tmp`, then renames it over the file. Two
+    writers that do meet (an error from a parallel context hook) are last-writer-wins: one update is lost, never the
+    file.
+  - **Best-effort.** On Windows a rename over a file another process has open can fail: it is retried for up to
+    50 ms, then the tmp file is removed and the write skipped. A failed write never changes the hook's answer, its
+    output or its exit code (as X3's writes). Uncontended it is one small write (measured in the live checks below).
+  - **Swept.** A SessionStart deletes every file in `<home>/health/` last written more than 7 days ago, a `.tmp` or a
+    `.lock` left behind included.
+  - **A broken config.json** fails `parseArgs` before `runHook`. When the payload names a session and the home is
+    known (`-home` or the default; `parseArgs` resolves it before reading config.json), the hook still writes
+    `hook_error` with the session's id and event, but no `cwd` or `transcript`: scope cannot be read, so the session
+    may be outside it. A bad flag fails before the home is known and writes nothing. `trace statusline` fails on the
+    same config, so the status line shows Y3's fallback; once the config is fixed, Y4 names those sessions for their
+    24 hours, one outside scope by its id alone.
+  - **A panic** that `failOpen` recovers writes its error from inside `failOpen`'s deferred function, itself guarded,
+    so a second panic there cannot exit 2.
+
+  What the import writes:
+  - It lists `<home>/health/` once per run. For each Claude Code main transcript it reads without error (one it finds
+    unchanged counts; a raw copy that `trace restore` reads is not a transcript here) whose session has a `.hook.json` with an open request (Y2a), it sets `stored_at` (when the
+    import run started), `stored_to` (`read_to_byte`) and `whole` (`read_to_byte` reached the size it stored), and
+    clears `import_error`. When it fails on that file, it sets `import_error` and leaves the rest. A session with no
+    heartbeat or no open request gets no write: one whose hooks never ran is not live, and a closed request needs
+    nothing.
+  - **A skipped import stamps nothing.** `importLocked` returns a sentinel when another import holds the lock, which
+    `importOnce` and `importNow` turn back into the quiet skip they always were; SessionStart reads it (Y2a).
+
+  Tests:
+  - `TestHeartbeatWritten`: each lifecycle event writes one; a context event that ends well writes none, and one that
+    fails writes its error; the version and event are right; an outside-scope call writes none; nothing but the
+    health folder is written (no store); an error holding a secret is stored redacted.
+  - `TestHeartbeatRenameRetry`: a rename that fails twice, then works, writes it; one that keeps failing leaves the
+    old file and no `.tmp`.
+  - `TestHeartbeatSweep`: a SessionStart removes old `.json`, `.tmp` and `.lock` files and keeps new ones.
+  - `TestHeartbeatCommand`: `trace hook` writes it; a health folder it cannot write leaves the hook's output and exit
+    code unchanged.
+  - `TestStopHookExitsTwoForClaudeCode`: a Stop that holds the turn (A8) writes it before exit 2, with no error.
+  - `TestHeartbeatImportStamp`: a read, an unchanged and a failed transcript; a session with no heartbeat, or with no
+    open request, gets no write; with 500 heartbeats and one open request, a run writes one file; a raw copy stamps
+    nothing.
+  - `TestHeartbeatBrokenConfig` and `TestHeartbeatPanic`: the error is written and the hook still exits 0.
+  - `TestImportSkipSignal`: a held lock makes `importLocked` return the sentinel and `importOnce` and `importNow`
+    nil, and a SessionStart whose import is skipped starts a detached one.
+- **Y2. What counts as "not storing"** (Claude Code sessions; Codex under "Not covered").
+  - **a. Not stored.** A lifecycle hook (Y1) sets `asked_at` to now and `asked_size` to the transcript's size, by one
+    `os.Stat`, before `hook` runs. It does this only when:
+    - no earlier request is still open, so `asked_at` is the oldest open one;
+    - the transcript exists; and
+    - it lies under a project folder in scope (`ownTranscriptInScope`): a session admitted by its cwd alone has a
+      transcript no import reads.
+
+    The request and the import's answer live in different files, so whether it is open is worked out from both
+    each time it is read, never stored. A hook that finds it closed and opens no new one empties `asked_at`.
+    - **Closed** when the import file shows `stored_to >= asked_size`, or `stored_at >= asked_at` with `whole` (a
+      transcript rewritten smaller, I7, never reaches the old size). Any import closes it, from any session's hook or
+      run by hand. Times are UTC with nanoseconds, so a request and an import in the same instant compare equal.
+    - **Bad** when the open request is 10 minutes old or more.
+    - **Why it is counted from the request:** imports run only at the lifecycle events (`contextEvents` import
+      nothing), so a 30-minute turn grows the transcript with no import by design. Its clock starts only at the Stop
+      that ends it.
+    - **Why before `hook`:** SessionStart imports in the foreground, and the other lifecycle events start a detached
+      import inside `hook`. A request written after `hook` would be missed by the very import it asked for, and stay
+      open until the next one.
+    - **A skipped SessionStart import:** when its 5-second wait for the lock runs out (`importLocked`'s sentinel), it
+      starts a detached import (which waits a minute, `cmdImport`), so its request is not left open until the next
+      turn. A failure to start it is a hook error (Y2c).
+    - **Catches** an import that crashes, fails on the file (I8), or never starts (`spawnImport` fails, the store
+      cannot be opened, the disk is full).
+  - **b. Transcript not written.** At each Stop that carries no `agent_id` (a subagent's Stop names its parent's
+    transcript), the hook stats the transcript before `hook` runs:
+    - **No file:** `missing_since` is set at the first Stop that finds none, and the session is bad at once. A
+      one-shot `claude -p` session has a single Stop, so a second one would never come.
+    - **A file:** `missing_since` is emptied. Same size as `stop_size`: `unwritten_turns` goes up by one; a different
+      size: back to 0. Then `stop_size` takes the new size.
+    - **The first Stop** has no `stop_size` to compare with: it stores its size and counts nothing.
+    - **Bad** at 2 unwritten turns: two turns in a row ended with nothing written. Every turn writes at least its
+      prompt and a reply, so one odd Stop is forgiven. A hook count would mislead here: a long tool call fires few
+      hooks.
+    - **Catches** the nested launch of 2026-11-25, where hooks fired and the transcript stayed the same or never
+      appeared. Y2a cannot see that case: every import "stored" the unchanged file.
+  - **c. Hook error.** Set when `hook` returns an error other than A8's hold (`holdTurn`), when a panic is recovered
+    (`failOpen`), when `spawnImport` fails, or when config.json is broken (Y1).
+    - **Not an error here:** a store busy or locked (SQLite `BUSY` or `LOCKED`, wrapped or not), as when the rule card's
+      `begin immediate` meets an import holding the store. The hook fails open for that run and the next one does its
+      job, so it neither sets nor clears `hook_error`. Only an error that means TRACE cannot do its job counts: a store
+      it cannot open or migrate, an unreadable config.json, a panic, an import that cannot start. A missing transcript
+      is Y2b's. Errors the hook already prints and swallows (the rule card's own, a check's) never reach here.
+    - Test: `TestBusyStoreIsNoHookError`, with the driver's own busy error from a write lock another connection holds.
+    - **Cleared** by the next lifecycle hook of that session that ends without one. Other events that end well write
+      nothing, so an error from a context hook stays until the next Stop. An error on a session's last hook is never
+      cleared, so Y4 names it for 24 hours.
+    - **Bad** while it is set. An import's failure, in the foreground or detached, is not a hook error: one broken
+      file would mark every session. It shows as Y2a once it lasts.
+  - **The trace.exe that is gone** is caught by none of these, since no hook can run. Y3's fallback covers it on the
+    status line.
+  - **What brings no alarm:**
+    - **No session running:** the status line runs only inside a session, and Y4 speaks only at a SessionStart.
+    - **An idle session:** no hook runs, so Y2a opens no new request, Y2b counts only Stops, and Y2c needs a hook.
+    - **The first minutes after a start:** Y2a waits 10 minutes after a request, and Y2b needs two turns or a missing
+      file.
+
+    A request left open when the session goes idle stays bad, because then the memory really is behind.
+  - Test: `TestNotStoringStates`, one case per line above, including:
+    - a 30-minute turn with no Stop gives no alarm;
+    - a long tool call between two hooks gives none;
+    - a Stop's import that fails is bad after 10 minutes, and a later import by another session clears it;
+    - a request and an import in the same instant: closed;
+    - a SessionStart run as the hook runs it (request, foreground import, block) leaves no open request
+      (`TestSessionStartRequestClosedByItsImport`);
+    - a session admitted by its cwd with a transcript out of scope opens no request;
+    - a transcript rewritten smaller is cleared by the next import that reads it whole;
+    - two Stops with no growth are bad, and one is not;
+    - a Stop that finds no transcript is bad at once;
+    - a Stop with `agent_id` changes no count;
+    - A8's hold is not an error (`TestStopHookExitsTwoForClaudeCode`).
+- **Y3. The status line shows a red badge for its own session.** `trace statusline` (W3) prints a badge line before
+  W3's line, in red (ANSI `31`), only when its own session is bad. When all is well it prints nothing, so W3's output
+  stays as it is.
+  - **Which session:** the one whose `session_id` and `transcript_path` came on stdin, after the same `admitted`
+    check. A session outside scope gets nothing, as before.
+  - **The badges,** the first that applies, minutes as `25m`, over 99 minutes as `3h`, over 48 hours as `2d`:
+    - `TRACE: transcript not written <since the transcript's last write, or, with no file, since missing_since>`
+      (Y2b);
+    - `TRACE: not storing <since asked_at>` (Y2a);
+    - `TRACE: hook error` (Y2c).
+  - **When the program is gone or fails,** `trace statusline` cannot say so. The `statusLine` entry install prints
+    (W3) therefore ends, outside Windows, with `|| printf` of a red `TRACE: not running`, shown when the program cannot
+    start or exits non-zero (a broken config.json, Y1). A person with a status line script of their own calls `trace
+    statusline`, prints its output, and adds the same fallback.
+  - **Cost of one call, Y's part:** one read of each of the session's two files (under 2 KB each) and, only for Y2b's
+    badge, one `os.Stat` of the transcript. No store, no model, no write.
+    - W3's 512 KB tail read is W3's and is unchanged.
+    - A missing heartbeat, or one that cannot be read or parsed, prints nothing (fail open).
+  - **When the problem clears,** the badge goes at the status line's next call. Nothing forces that call: the badge
+    may stay on screen until the session's next event, and a refresh when it clears is not required.
+  - **How often Claude Code calls it,** read in the code of 2.1.326 (`~/.local/bin/claude.exe --version`):
+    - on a new assistant message;
+    - when one of these changes: token usage, permission mode, vim mode, model, fast mode, effort, thinking, PR
+      status, cwd, window size or session name;
+    - every `refreshInterval` seconds, only when the entry sets it (`Math.max(1, n)`).
+
+    The printed entry sets no `refreshInterval`, so an idle session calls nothing and a badge appears at the
+    session's next event. Not verified: whether a rate-limit reset or the prompt cache's expiry also reruns it (the
+    code works out those times; the rerun was not seen), whether `disableAllHooks` stops it (the code was seen only
+    warning), and a debounce. None is relied on.
+  - Tests:
+    - `TestStatuslineBadge`: each badge and its order; nothing when fine; nothing outside scope; nothing for a missing
+      or unparseable heartbeat; W3's line still follows.
+    - `TestStatuslineTouchesNoStore`: with the store missing, the badge is right and nothing is written.
+    - `TestInstallPrintsStatuslineFallback`: the printed entry and its fallback per OS.
+    - The payload is to be a status line JSON captured from Claude Code, not written by hand. Until one is captured
+      (a live check), the tests use the fields W3's test uses: `session_id`, `transcript_path`, `cwd`.
+- **Y4. The start block says it in one line.** At a SessionStart, after its own import, the block (both hosts) ends
+  its tail with one line, as S7, V4 and W9 do: no step cuts the tail, and the line counts inside B's 9,500.
+  - **What it names:** every session of this home whose heartbeat is bad (Y2a to Y2c) and was written in the last 24
+    hours, the session asking included on a resume, by its id's first 8 characters, its folder's last name (none when
+    the heartbeat has no folder, Y1) and the badge text.
+  - **The line** is `trace: not storing: <items>; see trace stats`, clipped to 200 characters like V4's. When nothing
+    is bad, there is no line.
+  - **Out-of-scope sessions do not appear:** heartbeats exist only for admitted calls (Y1), but for the broken
+    config.json of Y1.
+  - **Folders without the hooks** stay in `trace stats` (H2), which already lists them; the start block does not.
+  - **`trace stats`** shows every heartbeat of the last 7 days: session, folder, last hook, last stored, state,
+    version, and the last errors.
+  - Tests:
+    - `TestStartBlockSaysNotStoring`: the clip; a block built at B's maximum with S7's, V4's, W9's and this line all
+      present is still at most 9,500 bytes; an old heartbeat and a good one are not named.
+    - `TestStatsShowsHealth`.
+- **Y5. On by default, except the badge's entry.**
+  - **The heartbeat and Y4's line are always on, not a W5 part.** They cost:
+    - per lifecycle hook, one or two stats, two small reads and one small write; per other hook, nothing unless it
+      fails;
+    - per import, one directory read, and two small reads and one write per session with an open request whose
+      transcript it read;
+    - per SessionStart, a directory read and two small reads per heartbeat written in the last 24 hours.
+
+    They make no model call, and they put nothing in the context while all is well, as V4. A choice to turn them off
+    would only bring back the silence this section ends.
+  - **The badge is reached only through a `statusLine` entry,** which install never sets (W3, H: it would run in
+    every session). It stays the line install prints, now saying that it also shows TRACE's health.
+  - Test: `TestInstallExtras`: no new question, and Codex's hooks.json is unchanged.
+- **Live checks before release:**
+  - Hook time over 20 runs with and without the heartbeat: it must add under 5 ms.
+  - With trace.exe renamed aside for a minute in a live session, `TRACE: not running` shows at the next event. The
+    council's target is under 5 minutes, against 31 hours before.
+  - A nested launch reproduced in a throwaway session (no transcript written) shows `TRACE: transcript not written`
+    within two turns, and the next session's start block names it.
+  - Two live sessions with long turns show no badge.
+- **Not covered:**
+  - **Codex** has no status line, so the start block is its only surface. Its hooks write Y1's version, event and
+    Y2c. Y2a and Y2b are Claude Code only, since a Codex rollout's path and compression differ (I3).
+  - **A deleted trace.exe** stays unseen until the status line runs, and in no session without the status line
+    entry. The alarm, which runs on its own, does not check that its program still exists: it knows no session to
+    write a heartbeat for.
+  - **A session in scope with no hooks at all** writes no heartbeat, so Y raises nothing for it: H2 in `trace stats`
+    is where it shows.
+  - **A session run without a transcript on purpose** (`claude -p --no-session-persistence`) in scope is badged by
+    Y2b at its first Stop and named by Y4 for 24 hours.
+  - **Not verified:**
+    - which shell runs the `statusLine` command on Windows (the fallback's syntax depends on it; without a form that
+      works there, the entry is printed without it, and that OS stays not covered);
+    - that a nested session runs a status line at all.
+  - **Not specified:** the council's native notification for "a session is waiting on you".
+- **Diego's calls:**
+  - the thresholds: 10 minutes for Y2a, two turns for Y2b;
+  - that Y1 and Y4 are on with no question;
+  - whether install offers to set `statusLine` for a `-folder` install, where it would run only in that folder;
+  - whether a session run without a transcript on purpose needs a way out of Y2b.
 

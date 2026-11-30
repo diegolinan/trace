@@ -93,7 +93,7 @@ func hook(in hookInput, flags []string, dbPath, host, projects string, run func(
 		}
 		return contextHook(in, role, host, dbPath, cwdIn, w)
 	case in.Event == "SessionStart" && in.Source != "compact":
-		return sessionStart(in, dbPath, role, host, projects, mine, run, w)
+		return sessionStart(in, flags, dbPath, role, host, projects, mine, run, w)
 	}
 	return detachedHook(in, flags, dbPath, role, host, mine, w)
 }
@@ -120,19 +120,23 @@ func contextHook(in hookInput, role, host, dbPath string, cwdIn bool, w io.Write
 	return ruleHook(in, role, host, dbPath, cwdIn, w)
 }
 
-// sessionStart imports in the foreground, so the session that just ended is stored, then prints where it stopped.
-func sessionStart(in hookInput, dbPath, role, host, projects string, mine bool, run func(*sql.DB, string) error, w io.Writer) error {
+// sessionStart imports in the foreground, so the session that just ended is stored, then prints where it stopped. An
+// import skipped for the lock starts a detached one, so its request is not left open until the next turn (SPEC Y2a).
+func sessionStart(in hookInput, flags []string, dbPath, role, host, projects string, mine bool, run func(*sql.DB, string) error, w io.Writer) error {
 	trigger := hookTrigger(in)
-	if err := importOnce(dbPath, 5*time.Second, func(db *sql.DB) error { return run(db, trigger) }); err != nil {
+	var spawnErr error
+	if err := importLocked(dbPath, waitFor(5*time.Second), func(db *sql.DB) error { return run(db, trigger) }); errors.Is(err, errSkipped) {
+		spawnErr = spawnImport(flags, trigger)
+	} else if err != nil {
 		fmt.Fprintln(os.Stderr, "trace: import failed, showing what is stored:", err)
 	}
 	if err := wakeAlarm(dbPath); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: the alarm did not start:", err)
 	}
 	if !mine {
-		return nil
+		return spawnErr
 	}
-	return startBlock(in, dbPath, role, host, projects, w)
+	return errors.Join(spawnErr, startBlock(in, dbPath, role, host, projects, w))
 }
 
 // detachedHook starts a detached import for Stop, SessionEnd, Interrupt (Codex only), PreCompact and the

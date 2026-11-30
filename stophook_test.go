@@ -168,6 +168,13 @@ func TestStopHookExitsTwoForClaudeCode(t *testing.T) {
 	if code != 2 || out != "" || !strings.Contains(errOut, "trace-alarm:1:00112233aabbccdd") {
 		t.Errorf("held stop: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
+	// SPEC Y1, Y2c: the heartbeat is written before the exit, and the hold is no hook error.
+	writeBeat(filepath.Join(root, "trace", "health", "s1.hook.json"), hookBeat{HookError: "earlier"})
+	runTrace(t, root, payload("s1"), nil, "hook", "-db", dbPath)
+	var h hookBeat
+	if !readBeat(filepath.Join(root, "trace", "health", "s1.hook.json"), &h) || h.LastEvent != "Stop" || h.HookError != "" {
+		t.Errorf("held stop's heartbeat: %+v", h)
+	}
 	if out, errOut, code := runTrace(t, root, payload("s2"), nil, "hook", "-db", dbPath); code != 0 || out != "" || errOut != "" {
 		t.Errorf("a stop with nothing to hold: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
