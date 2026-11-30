@@ -959,11 +959,35 @@ says yes (W5), works only where this memory works (H, `admitted`), and fails ope
 edit of a file beside it went through.
   Test: `TestGuardRules`.
 - **W5. Install asks each, once.** A Claude Code install with a person at the terminal (U2) asks yes or no for W1,
-  W2 and W4, each with one line of what it does, only when config.json has no answer for it yet; a no is saved too.
-  `-extras <list>` (`cap`, `nudge`, `guards`, comma-separated, or `none`) answers with or without a terminal and
+  W2, W4, W6 and W7, each with one line of what it does, only when config.json has no answer for it yet; a no is saved
+  too. `-extras <list>` (`cap`, `nudge`, `guards`, `skills`, `reads`, comma-separated, or `none`) answers with or
+  without a terminal and
   replaces saved answers, as `-user` does (U4). A part left out is turned off, and what install had added for it is
   removed. With no person and no `-extras`, nothing optional is installed and install says how to add each part.
   install.sh and install.ps1 pass `TRACE_EXTRAS` as `-extras`. The setting and the rules go in the same settings
   write as the hooks, so U8's undo covers them, and a change to them alone still writes. A Codex install asks none
   of these. Test: `TestInstallExtras`, which checks that a first install writes them.
+- **W6. A shorter skill listing.** With a yes, install writes `"skillListingMaxDescChars": 80` into the settings file
+  the hooks go to, by W1's rules: only when the key is absent, recorded, and removed by uninstall only when install
+  wrote it and it still holds 80. Every skill stays listed, with its description cut to 80 characters. Measured on
+  2026-11-30 (Claude Code 2.1.332, Haiku, headless, a one-word request with Diego's user settings): 38.1k input tokens
+  per request without it and 30.6k with it. Diego, 2026-11-30, on making the token savings installable: "eso tiene
+  que estar en el installer". The risk is that an agent picks a skill less well from a short description; it is not
+  measured. Test: `TestSkillListingSetting`.
+- **W7. A large whole read is pointed out.** With `"read_hint_kb": <n>` in config.json (a yes writes 40), the
+  PreToolUse hook (its matcher gains `Read` while this is on) answers a Claude Code main-session Read that has no
+  `offset` and no `limit`, of a file over `<n>` KB, with one line of context and never a deny: "trace: <file name> is
+  <size> KB, and what is read stays in context for every later request until a compaction. If you need a conclusion
+  from it rather than its text, give the reading to a helper agent; otherwise read only the part you need (offset and
+  limit)." It is given once per file per session, by W2's exclusive create (`<home>/nudge/<session id>-read-<hash of
+  the path>`), so a re-read after a compaction gets none. The path is joined to the call's `cwd` when relative, and
+  hashed cleaned (and lower-cased on Windows), so one file written two ways is one file. Only text files: a Read with
+  `pages`, and images, PDFs and notebooks (by extension), get none, since their size on disk does not say what enters
+  context. A subagent gets none: helpers are where such reads belong. A file that cannot be stat'ed gets none. A Read
+  gets no rules, lessons (D11, L5) or nudge (W2) from the PreToolUse hook, so W7 adds no other text on reads; checks
+  the person set for Read (C3, C5) run as before, with W7 on or off. The matcher gains `Read` on the install that turns W7 on (cfg is
+  refreshed first, as for W1-W5). Why: whatever is read stays in the context, re-read by every later request; on
+  2026-11-30, 45 Read results held about 38k tokens in one stretch of C-OPS's session. A blind review proposed
+  Claude Code's own Read token limit instead; it refuses the Read rather than pointing it out, so the hint stays.
+  Test: `TestReadHint`.
 

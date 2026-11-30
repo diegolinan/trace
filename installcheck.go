@@ -210,7 +210,7 @@ func (in *claudeInstall) write() error {
 	}
 	cfg.Scope = scopeList(in.scope) // the first import keeps what config.json now says
 	// the optional parts' new answers; cfg.Added stays the records before this run, so what is no longer asked for comes out
-	cfg.OutputCap, cfg.NudgeAfter, cfg.Guards = in.next.OutputCap, in.next.NudgeAfter, in.next.Guards
+	cfg.wAnswers = in.next.wAnswers
 	if err := install(in.path, in.exe, o.home, optionalHooks(cfg), o.migrate, os.Stdout); err != nil {
 		undoConfig(in.plan, os.Stdout)
 		return err

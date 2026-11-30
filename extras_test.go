@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,51 +53,76 @@ func exInstall(t *testing.T, home, proj string, args ...string) string {
 // SPEC W1: a yes writes bashOutputMaxChars 8000 in the hooks' settings file only when it has no such key, and
 // config.json records it; uninstall removes it only when install wrote it and it still holds 8000.
 func TestOutputCapSetting(t *testing.T) {
+	exSettingPart(t, "cap", "output_cap", "bashOutputMaxChars", 8000)
+}
+
+// SPEC W6: the same for skillListingMaxDescChars 80.
+func TestSkillListingSetting(t *testing.T) {
+	exSettingPart(t, "skills", "skill_listing", "skillListingMaxDescChars", 80)
+}
+
+// exSettingPart checks a part that writes one settings key (W1's rules): -extras word writes key=value in the hooks'
+// settings file only when it has no such key, config.json saves the yes under configKey and records the key;
+// uninstall removes it only when install wrote it and it still holds value, beside another home's hooks too.
+func exSettingPart(t *testing.T, word, configKey, key string, value float64) {
+	t.Helper()
 	_, home, proj := icRoot(t)
 	local := filepath.Join(proj, ".claude", "settings.local.json")
-	exInstall(t, home, proj, "-extras", "cap")
-	if got := exSettings(t, local)["bashOutputMaxChars"]; got != float64(8000) {
-		t.Fatalf("bashOutputMaxChars %v, want 8000", got)
+	exInstall(t, home, proj, "-extras", word)
+	if got := exSettings(t, local)[key]; got != value {
+		t.Fatalf("%s %v, want %v", key, got, value)
 	}
-	if c := icConfig(t, home); c["output_cap"] != true || !strings.Contains(imRead(t, filepath.Join(home, "config.json")), "bashOutputMaxChars") {
-		t.Fatalf("config.json does not record the cap:\n%s", imRead(t, filepath.Join(home, "config.json")))
+	if c := icConfig(t, home); c[configKey] != true || !strings.Contains(imRead(t, filepath.Join(home, "config.json")), key) {
+		t.Fatalf("config.json does not record %s:\n%s", key, imRead(t, filepath.Join(home, "config.json")))
 	}
 	exInstall(t, home, proj, "uninstall")
-	if _, ok := exSettings(t, local)["bashOutputMaxChars"]; ok {
+	if _, ok := exSettings(t, local)[key]; ok {
 		t.Fatal("uninstall kept the key install wrote")
 	}
-	if strings.Contains(imRead(t, filepath.Join(home, "config.json")), "bashOutputMaxChars") {
+	if strings.Contains(imRead(t, filepath.Join(home, "config.json")), key) {
 		t.Fatal("config.json still records the key uninstall removed")
 	}
 
 	// with this home's hooks gone and another home's there, uninstall still takes out what install added
-	exInstall(t, home, proj, "-extras", "cap")
-	other := `{"bashOutputMaxChars": 8000, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "trace", "args": ["hook", "-home", "/other"]}]}]}}`
+	exInstall(t, home, proj, "-extras", word)
+	other := fmt.Sprintf(`{%q: %v, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "trace", "args": ["hook", "-home", "/other"]}]}]}}`, key, value)
 	mmWrite(t, local, other)
-	if out := exInstall(t, home, proj, "uninstall"); !strings.Contains(out, "left as they are") || exSettings(t, local)["bashOutputMaxChars"] != nil || exSettings(t, local)["hooks"] == nil {
+	if out := exInstall(t, home, proj, "uninstall"); !strings.Contains(out, "left as they are") || exSettings(t, local)[key] != nil || exSettings(t, local)["hooks"] == nil {
 		t.Fatalf("uninstall beside another home's hooks:\n%s\n%v", out, exSettings(t, local))
 	}
 
 	for _, c := range []struct {
 		name, before string
 		changeTo     float64
-	}{{"the person's own key", `{"bashOutputMaxChars": 3000}`, 0}, {"changed after install", `{}`, 5000}} {
+	}{{"the person's own key", fmt.Sprintf(`{%q: 3000}`, key), 0}, {"changed after install", `{}`, 5000}} {
 		_, home, proj := icRoot(t)
 		local := filepath.Join(proj, ".claude", "settings.local.json")
 		mmWrite(t, local, c.before)
-		exInstall(t, home, proj, "-extras", "cap")
+		exInstall(t, home, proj, "-extras", word)
 		s := exSettings(t, local)
 		if c.changeTo != 0 {
-			s["bashOutputMaxChars"] = c.changeTo
+			s[key] = c.changeTo
 			b, _ := json.Marshal(s)
 			mmWrite(t, local, string(b))
 		}
-		want := exSettings(t, local)["bashOutputMaxChars"]
+		want := exSettings(t, local)[key]
 		exInstall(t, home, proj, "uninstall")
-		if got := exSettings(t, local)["bashOutputMaxChars"]; got != want {
+		if got := exSettings(t, local)[key]; got != want {
 			t.Errorf("%s: %v after uninstall, want %v", c.name, got, want)
 		}
 	}
+}
+
+// exMatcher is the matcher of the last install's PreToolUse group: the test binary is not named trace, so a reinstall
+// does not replace the groups an earlier one wrote (isTraceCmd) and adds its own after them.
+func exMatcher(s map[string]any) string {
+	hooks, _ := s["hooks"].(map[string]any)
+	groups, _ := hooks["PreToolUse"].([]any)
+	if len(groups) == 0 {
+		return ""
+	}
+	m, _ := groups[len(groups)-1].(map[string]any)["matcher"].(string)
+	return m
 }
 
 // SPEC W4: a yes adds the deny rules against in-place shell edits and asks before edits to the settings file and
@@ -148,10 +174,10 @@ func TestInstallExtras(t *testing.T) {
 	local := filepath.Join(proj, ".claude", "settings.local.json")
 	out := exInstall(t, home, proj)
 	c := icConfig(t, home)
-	if _, ok := c["output_cap"]; ok || c["nudge_after"] != nil || c["guards"] != nil || exSettings(t, local)["bashOutputMaxChars"] != nil {
+	if _, ok := c["output_cap"]; ok || c["nudge_after"] != nil || c["guards"] != nil || c["skill_listing"] != nil || c["read_hint_kb"] != nil || exSettings(t, local)["bashOutputMaxChars"] != nil {
 		t.Fatalf("no person, no -extras: installed %v", c)
 	}
-	if !strings.Contains(out, "-extras") || strings.Contains(out, "another spelling passes") {
+	if !strings.Contains(out, "-extras") || !strings.Contains(out, "skills (") || !strings.Contains(out, "reads (") || strings.Contains(out, "another spelling passes") {
 		t.Errorf("does not say how to add the parts, or speaks of guard rules not installed:\n%s", out)
 	}
 
@@ -169,6 +195,9 @@ func TestInstallExtras(t *testing.T) {
 	if c["output_cap"] != true || c["nudge_after"] != float64(6) || c["guards"] != true || s["bashOutputMaxChars"] != float64(8000) || len(exRules(s, "deny")) != 4 || s["hooks"] == nil {
 		t.Fatalf("first install with every part: config %v settings %v", c, s)
 	}
+	if c["skill_listing"] != false || c["read_hint_kb"] != float64(0) || s["skillListingMaxDescChars"] != nil || strings.Contains(exMatcher(s), "Read") {
+		t.Fatalf("skills and reads left out: config %v settings %v", c, s)
+	}
 	exInstall(t, home, proj, "-extras", "nudge")
 	c, s = icConfig(t, home), exSettings(t, local)
 	if c["output_cap"] != false || c["nudge_after"] != float64(6) || c["guards"] != false || s["bashOutputMaxChars"] != nil || s["permissions"] != nil || s["hooks"] == nil {
@@ -179,6 +208,18 @@ func TestInstallExtras(t *testing.T) {
 		t.Fatalf("-extras none: nudge_after %v", c["nudge_after"])
 	}
 
+	// the install that turns W7 on already gives PreToolUse its Read matcher; turning it off takes Read out
+	_, home, proj = icRoot(t)
+	local = filepath.Join(proj, ".claude", "settings.local.json")
+	exInstall(t, home, proj, "-extras", "reads")
+	if c, m := icConfig(t, home), exMatcher(exSettings(t, local)); c["read_hint_kb"] != float64(40) || m != actionTools+"|Read" {
+		t.Fatalf("first -extras reads: read_hint_kb %v, matcher %q", c["read_hint_kb"], m)
+	}
+	exInstall(t, home, proj, "-extras", "none")
+	if m := exMatcher(exSettings(t, local)); m != actionTools {
+		t.Fatalf("reads off: matcher %q", m)
+	}
+
 	root, home2, proj2 := icRoot(t)
 	if out, err := icRun(t, false, "", "install", "-host", "claude-code", "-home", home2, "-folder", proj2, "-user", "Ana", "-extras", "cap,turbo"); err == nil || !strings.Contains(err.Error(), "turbo") {
 		t.Fatalf("an unknown part: %v\n%s", err, out)
@@ -187,11 +228,13 @@ func TestInstallExtras(t *testing.T) {
 
 	_, home, proj = icRoot(t)
 	local = filepath.Join(proj, ".claude", "settings.local.json")
-	if out, err := icRun(t, true, "yes\nno\ny\n", "install", "-host", "claude-code", "-home", home, "-folder", proj, "-user", "Ana"); err != nil || strings.Count(out, "(yes/no)") != 3 {
+	if out, err := icRun(t, true, "yes\nno\ny\nyes\nyes\n", "install", "-host", "claude-code", "-home", home, "-folder", proj, "-user", "Ana"); err != nil || strings.Count(out, "(yes/no)") != 5 {
 		t.Fatalf("at a terminal: %v\n%s", err, out)
 	}
-	if c = icConfig(t, home); c["output_cap"] != true || c["nudge_after"] != float64(0) || c["guards"] != true || exSettings(t, local)["bashOutputMaxChars"] != float64(8000) {
-		t.Fatalf("answers at a terminal: %v", c)
+	s = exSettings(t, local)
+	if c = icConfig(t, home); c["output_cap"] != true || c["nudge_after"] != float64(0) || c["guards"] != true || c["skill_listing"] != true || c["read_hint_kb"] != float64(40) ||
+		s["bashOutputMaxChars"] != float64(8000) || s["skillListingMaxDescChars"] != float64(80) || !strings.HasSuffix(exMatcher(s), "|Read") {
+		t.Fatalf("answers at a terminal: %v\n%v", c, s)
 	}
 	if out, err := icRun(t, true, "", "install", "-host", "claude-code", "-home", home, "-folder", proj); err != nil || strings.Contains(out, "(yes/no)") {
 		t.Fatalf("answered parts asked again: %v\n%s", err, out)
@@ -203,7 +246,7 @@ func TestInstallExtras(t *testing.T) {
 	if _, errOut, code := runTrace(t, codexRoot, "", map[string]string{"_DIR": work}, "install", "-host", "codex", "-mode", "agents", "-user", "Ana", "-extras", "cap"); code != 0 {
 		t.Fatalf("codex install: exit %d\n%s", code, errOut)
 	}
-	if c := icConfig(t, filepath.Join(codexRoot, "trace")); c["output_cap"] != nil || c["nudge_after"] != nil || c["guards"] != nil {
+	if c := icConfig(t, filepath.Join(codexRoot, "trace")); c["output_cap"] != nil || c["nudge_after"] != nil || c["guards"] != nil || c["skill_listing"] != nil || c["read_hint_kb"] != nil {
 		t.Fatalf("codex install saved parts: %v", c)
 	}
 

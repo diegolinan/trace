@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -31,7 +32,18 @@ func optionalHooks(c config) map[string]string {
 	} else if mt := checkMatcher(checksWhen(c.Checks, false)); mt != "" {
 		m["PostToolUse"] = mt
 	}
+	if positive(c.ReadHintKB) { // the hint before a large whole read (SPEC W7)
+		m["PreToolUse"] = withTool(m["PreToolUse"], "Read")
+	}
 	return m
+}
+
+// withTool is matcher with tool added, unless it already matches every tool or names this one.
+func withTool(matcher, tool string) string {
+	if matcher == "*" || slices.Contains(strings.Split(matcher, "|"), tool) {
+		return matcher
+	}
+	return matcher + "|" + tool
 }
 
 // claudeSettings is Claude Code's user settings file; CLAUDE_CONFIG_DIR moves it.
@@ -263,7 +275,7 @@ func installReport(w io.Writer, path, exe string, changed []string, extras, back
 		fmt.Fprintf(w, "hooks %s in %s: %s\n", verb, path, strings.Join(changed, ", "))
 	}
 	if extras {
-		fmt.Fprintf(w, "optional settings (cap, guard rules) updated in %s\n", path)
+		fmt.Fprintf(w, "optional settings updated in %s\n", path)
 	}
 	if backedUp {
 		fmt.Fprintf(w, "previous file kept as %s.trace-backup\n", path)

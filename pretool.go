@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -38,9 +39,9 @@ func preMatcher(cs []check) string {
 	return actionTools
 }
 
-// preToolHook answers Claude Code's PreToolUse (SPEC C3, D11, L5, W2): a failing check before the call denies it;
-// otherwise the rules and lessons about what the call touches, any check that could not judge, and the nudge about
-// many model requests reach the agent as context.
+// preToolHook answers Claude Code's PreToolUse (SPEC C3, D11, L5, W2, W7): a failing check before the call denies it;
+// otherwise any check that could not judge and callNotes reach the agent as context, in the one answer (a second
+// JSON object would not be read).
 func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) error {
 	store := &lazyStore{path: dbPath}
 	defer store.close()
@@ -48,21 +49,27 @@ func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) err
 	if cs := checksWhen(cfg.Checks, true); cwdIn && anyCheckApplies(in, cs) {
 		denied, notes = checkFindings(store.open(), in, cs, runShell)
 	}
-	if about := rulesAbout(store.open(), toolTarget(in.ToolInput), role, in.Cwd); about != "" {
-		notes = append(notes, about)
-	}
-	if learned := lessonsAbout(store.open(), toolTarget(in.ToolInput), role, in.Cwd); learned != "" {
-		notes = append(notes, learned)
-	}
-	if line := nudge(in, activeHome); line != "" { // in the one answer: a second JSON object would not be read
-		notes = append(notes, line)
-	}
+	notes = append(notes, callNotes(in, role, store)...)
 	if len(denied) > 0 {
 		return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]string{
 			"hookEventName": "PreToolUse", "permissionDecision": "deny",
 			"permissionDecisionReason": clip(strings.Join(append(denied, notes...), "\n\n"), 9500)}})
 	}
 	return contextOut(w, "PreToolUse", clip(strings.Join(notes, "\n\n"), 9500))
+}
+
+// callNotes is what the agent hears about the call besides the checks: for a Read only the hint about a large whole
+// read, opening no store (SPEC W7); for any other call the rules and lessons about what it touches and the nudge about
+// many model requests (D11, L5, W2).
+func callNotes(in hookInput, role string, store *lazyStore) []string {
+	var notes []string
+	if in.ToolName == "Read" {
+		notes = []string{readHint(in, activeHome)}
+	} else {
+		target := toolTarget(in.ToolInput)
+		notes = []string{rulesAbout(store.open(), target, role, in.Cwd), lessonsAbout(store.open(), target, role, in.Cwd), nudge(in, activeHome)}
+	}
+	return slices.DeleteFunc(notes, func(n string) bool { return n == "" })
 }
 
 // rulesAbout is each record in force whose -about matches target, in the block's line, or "" (SPEC D11).

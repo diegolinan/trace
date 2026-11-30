@@ -37,12 +37,18 @@ type config struct {
 	NotTypedByUser []period `json:"not_typed_by_user"`
 	// Keep are absolute folders inside the system temp folder that are projects all the same (SPEC I4, I19).
 	Keep []string `json:"keep"`
-	// The person's answers for SPEC W's optional parts; nil is no answer yet. NudgeAfter 0 is a no.
-	OutputCap  *bool `json:"output_cap"`
-	NudgeAfter *int  `json:"nudge_after"`
-	Guards     *bool `json:"guards"`
+	wAnswers
 	// Added is what install put in each settings file for W1 and W4, by the file's path, so uninstall removes only that.
 	Added map[string][]string `json:"added_to_settings"`
+}
+
+// wAnswers are the person's answers for SPEC W's optional parts (extraParts); nil is no answer yet. NudgeAfter 0 is a no.
+type wAnswers struct {
+	OutputCap    *bool `json:"output_cap"`
+	NudgeAfter   *int  `json:"nudge_after"`
+	Guards       *bool `json:"guards"`
+	SkillListing *bool `json:"skill_listing"`
+	ReadHintKB   *int  `json:"read_hint_kb"`
 }
 
 // period is a span of UTC dates, both included, with a note saying why.

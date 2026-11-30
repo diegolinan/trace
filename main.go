@@ -9,7 +9,7 @@
 //	                                  (uninstall removes them; -migrate takes over hooks that name no home;
 //	                                  -folder <dir>: that folder's .claude/settings.local.json instead, and its scope;
 //	                                  -user <name>: the name the agents call you, asked when none is saved;
-//	                                  -extras cap,nudge,guards|none: the optional parts, asked when not answered)
+//	                                  -extras cap,nudge,guards,skills,reads|none: the optional parts, asked when not answered)
 //	trace install -host codex   a Codex-only memory for the current folder: config.json and an AGENTS.md line
 //	-home <folder>          on any command: the TRACE home to use (default $TRACE_HOME, else ~/.trace)
 //	trace import            read new bytes of every transcript in scope; safe to run any time
@@ -177,7 +177,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.about, "about", "", "rule add, lesson add: a regexp of the files or commands the record is about; it comes back before such a tool call (SPEC D11, L5)")
 	fs.StringVar(&o.user, "user", "", "install: the name the agents call the person, saved as config.json's \"user\"; asked at the terminal when config.json has none (SPEC U1, U4)")
 	fs.BoolVar(&o.allProjects, "all-projects", false, "install -host claude-code: with no -folder and no scope, keep every conversation on this machine without asking (SPEC U5)")
-	fs.StringVar(&o.extras, "extras", "", "install -host claude-code: the optional parts, comma-separated: cap, nudge, guards, or none; replaces the saved answers, and a part left out is turned off (SPEC W5)")
+	fs.StringVar(&o.extras, "extras", "", "install -host claude-code: the optional parts, comma-separated: "+extraWords()+", or none; replaces the saved answers, and a part left out is turned off (SPEC W5)")
 	fs.BoolVar(&o.migrate, "migrate", false, "install, uninstall: take over TRACE hooks that name no home (installed before -home existed)")
 	fs.BoolVar(&o.verbose, "v", false, "check-ignore: say why (git's form; the answer always says why, SPEC I20)")
 	fs.String("repo", "", "ignored: kept so hooks written for an older TRACE still run (SPEC G5)")

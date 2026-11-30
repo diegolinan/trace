@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -78,6 +80,54 @@ func firstNudge(dir, session, uuid string) bool {
 		}
 	}
 	return true
+}
+
+// readHintLine is what a Claude Code main session hears before reading a large file whole (SPEC W7).
+const readHintLine = "trace: %s is %d KB, and what is read stays in context for every later request until a compaction. " +
+	"If you need a conclusion from it rather than its text, give the reading to a helper agent; otherwise read only the part you need (offset and limit)."
+
+// notText are the extensions Read does not take in as text, so their size on disk does not say what enters context.
+var notText = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".pdf": true, ".ipynb": true}
+
+// readHint is readHintLine for a main-session Read of a whole text file over config.json's read_hint_kb, the first time
+// this session reads that file; else "".
+func readHint(in hookInput, home string) string {
+	if !positive(cfg.ReadHintKB) || in.AgentID != "" || home == "" {
+		return ""
+	}
+	p, size := wholeRead(in)
+	if size <= int64(*cfg.ReadHintKB)<<10 || !firstNudge(filepath.Join(home, "nudge"), in.SessionID, "read-"+pathKey(p)) {
+		return ""
+	}
+	return fmt.Sprintf(readHintLine, filepath.Base(p), (size+1023)>>10)
+}
+
+// wholeRead is the file a Read takes in whole, joined to the call's cwd when relative, and its size; the size is 0 for
+// a part (offset, limit, pages), a file whose size does not say what enters context, and one that cannot be stat'ed.
+func wholeRead(in hookInput) (string, int64) {
+	var m map[string]any
+	json.Unmarshal(in.ToolInput, &m)
+	p, _ := m["file_path"].(string)
+	if m["offset"] != nil || m["limit"] != nil || m["pages"] != nil || notText[strings.ToLower(filepath.Ext(p))] {
+		return "", 0
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(in.Cwd, p)
+	}
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", 0
+	}
+	return p, fi.Size()
+}
+
+// pathKey names one file however its path is written: a hash of the cleaned path, without case on Windows.
+func pathKey(p string) string {
+	p = filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return sha(p)
 }
 
 // statusline prints, for Claude Code's status line JSON on r, the model requests since the last typed message of its

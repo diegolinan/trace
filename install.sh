@@ -89,7 +89,7 @@ if (: </dev/tty) 2>/dev/null; then tty=/dev/tty; fi
 # TRACE_ALL_PROJECTS=1 is the yes for a memory of every project given beforehand, for an install with no terminal.
 all_flag=
 if [ "${TRACE_ALL_PROJECTS:-}" = 1 ]; then all_flag=-all-projects; fi
-# TRACE_EXTRAS answers the optional parts for Claude Code: cap, nudge, guards (comma-separated) or none (SPEC W5).
+# TRACE_EXTRAS answers the optional parts for Claude Code: cap, nudge, guards, skills, reads (comma-separated) or none (SPEC W5).
 # shellcheck disable=SC2086 # mode_flag is two words or none, all_flag one word or none, both from fixed values above
 if ! "$exe" install -host "$TRACE_HOST" $mode_flag $all_flag ${TRACE_USER:+-user "$TRACE_USER"} ${TRACE_EXTRAS:+-extras "$TRACE_EXTRAS"} <"$tty"; then
   echo "trace: the binary is installed at $exe, but the $TRACE_HOST integration did not complete; see the messages above" >&2
