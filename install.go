@@ -17,12 +17,25 @@ import (
 var hookEvents = []struct {
 	name    string
 	timeout int
-}{{"SessionStart", 30}, {"Stop", 10}, {"PreCompact", 10}, {"SessionEnd", 5}, {"SubagentStart", 5}, {"PostToolUse", 60}, {"UserPromptSubmit", 10}, {"PreToolUse", 60}}
+}{{"SessionStart", 30}, {"Stop", 10}, {"PreCompact", 10}, {"SessionEnd", 5}, {"SubagentStart", 5}, {"PostToolUse", 60}, {"UserPromptSubmit", 10}, {"PreToolUse", 60}, {"PostToolUseFailure", 10}}
 
 // optional are the events installed only when config.json asks for them, with their matcher ("" for none): checks
 // need PostToolUse on their tools; the rule card needs every tool call and every prompt, since most context enters
 // between prompts.
-var optional = map[string]bool{"PostToolUse": true, "UserPromptSubmit": true, "PreToolUse": true}
+var optional = map[string]bool{"PostToolUse": true, "UserPromptSubmit": true, "PreToolUse": true, "PostToolUseFailure": true}
+
+// claudeHooks are optionalHooks with what Claude Code alone gets: PostToolUseFailure on the shell for the loop guard
+// (SPEC W10) and Read before and after the call for re-reads (W11). Codex's hooks.json reads optionalHooks only.
+func claudeHooks(c config) map[string]string {
+	m := optionalHooks(c)
+	if isOn(c.LoopGuard) {
+		m["PostToolUseFailure"] = "Bash|PowerShell"
+	}
+	if isOn(c.RereadHint) {
+		m["PreToolUse"], m["PostToolUse"] = withTool(m["PreToolUse"], "Read"), withTool(m["PostToolUse"], "Read")
+	}
+	return m
+}
 
 func optionalHooks(c config) map[string]string {
 	// always: the net that asks about rules not recorded (SPEC D6), and the checks before and rules at the action (C5)
@@ -38,8 +51,12 @@ func optionalHooks(c config) map[string]string {
 	return m
 }
 
-// withTool is matcher with tool added, unless it already matches every tool or names this one.
+// withTool is matcher with tool added, unless it already matches every tool or names this one; with no matcher yet
+// (the event not installed), just the tool.
 func withTool(matcher, tool string) string {
+	if matcher == "" {
+		return tool
+	}
 	if matcher == "*" || slices.Contains(strings.Split(matcher, "|"), tool) {
 		return matcher
 	}
@@ -252,6 +269,7 @@ func install(path, exe, home string, opt map[string]string, migrate bool, w io.W
 	}
 	before := normalize(settings)
 	setExtras(settings, path, home, cfg, exe != "")
+	dropPruned(settings, path, cfg, exe != "")
 	extras := !reflect.DeepEqual(before, normalize(settings))
 	if len(changed) == 0 && !extras {
 		fmt.Fprint(w, map[bool]string{true: "hooks already up to date in " + path + "\n"}[note == ""])

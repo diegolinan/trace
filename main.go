@@ -28,7 +28,8 @@
 //	trace keep <folder>     recall the sessions of a project inside the system temp folder (config.json "keep")
 //	trace check-ignore -v <folder>   whether sessions there are kept out of recall, and why
 //	trace statusline        for Claude Code's status line: the model requests since the last typed message
-//	trace version           the installed version (also -version, --version)
+//	trace tools refresh | apply [<tool>...] | restore [<tool>...]   tools left out of the request (SPEC W9)
+//	trace version          the installed version (also -version, --version)
 package main
 
 import (
@@ -44,7 +45,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | version")
+		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -95,6 +96,9 @@ func exitCode(err error) int {
 	return 1
 }
 
+// subcommands are the commands whose first word, a subcommand, comes before their flags.
+var subcommands = map[string]bool{"task": true, "rule": true, "lesson": true, "tools": true}
+
 // parseArgs reads the flags, then config.json from the home they name, then fills the defaults.
 func parseArgs(cmd string, args []string) (opts, error) {
 	o := opts{cmd: cmd}
@@ -104,7 +108,7 @@ func parseArgs(cmd string, args []string) (opts, error) {
 		onErr = flag.ContinueOnError
 	}
 	n := 0
-	if cmd == "task" || cmd == "rule" || cmd == "lesson" {
+	if subcommands[cmd] {
 		n = min(1, len(args)) // flag parsing stops at the first word, so the subcommand comes off first
 	}
 	sub := args[:n:n] // capped, so appending to it never writes over args
@@ -257,6 +261,7 @@ var commands = map[string]func(opts) error{
 	"alarm":        cmdAlarm,
 	"keep":         cmdKeep,
 	"check-ignore": cmdCheckIgnore,
+	"tools":        cmdTools,
 	"statusline":   func(o opts) error { return statusline(os.Stdin, os.Stdout, o.projects) },
 }
 

@@ -39,7 +39,8 @@ func preMatcher(cs []check) string {
 	return actionTools
 }
 
-// preToolHook answers Claude Code's PreToolUse (SPEC C3, D11, L5, W2, W7): a failing check before the call denies it;
+// preToolHook answers Claude Code's PreToolUse (SPEC C3, D11, L5, W2, W7, W11): a failing check before the call, or a
+// whole re-read of an unchanged file, denies it;
 // otherwise any check that could not judge and callNotes reach the agent as context, in the one answer (a second
 // JSON object would not be read).
 func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) error {
@@ -48,6 +49,9 @@ func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) err
 	var denied, notes []string
 	if cs := checksWhen(cfg.Checks, true); cwdIn && anyCheckApplies(in, cs) {
 		denied, notes = checkFindings(store.open(), in, cs, runShell)
+	}
+	if again := rereadDeny(in, activeHome); again != "" { // SPEC W11
+		denied = append(denied, again)
 	}
 	notes = append(notes, callNotes(in, role, store)...)
 	if len(denied) > 0 {

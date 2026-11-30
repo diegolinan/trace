@@ -40,15 +40,21 @@ type config struct {
 	wAnswers
 	// Added is what install put in each settings file for W1 and W4, by the file's path, so uninstall removes only that.
 	Added map[string][]string `json:"added_to_settings"`
+	// ToolPruneMCP names the MCP tools, or * patterns, that W9 may propose; Prune is what W9 recorded.
+	ToolPruneMCP []string     `json:"tool_prune_mcp"`
+	Prune        pruneRecords `json:"tool_prune_records"`
 }
 
 // wAnswers are the person's answers for SPEC W's optional parts (extraParts); nil is no answer yet. NudgeAfter 0 is a no.
 type wAnswers struct {
-	OutputCap    *bool `json:"output_cap"`
-	NudgeAfter   *int  `json:"nudge_after"`
-	Guards       *bool `json:"guards"`
-	SkillListing *bool `json:"skill_listing"`
-	ReadHintKB   *int  `json:"read_hint_kb"`
+	OutputCap    *bool   `json:"output_cap"`
+	NudgeAfter   *int    `json:"nudge_after"`
+	Guards       *bool   `json:"guards"`
+	SkillListing *bool   `json:"skill_listing"`
+	ReadHintKB   *int    `json:"read_hint_kb"`
+	ToolPrune    *string `json:"tool_prune"` // propose, apply or off
+	LoopGuard    *bool   `json:"loop_guard"`
+	RereadHint   *bool   `json:"reread_hint"`
 }
 
 // period is a span of UTC dates, both included, with a note saying why.

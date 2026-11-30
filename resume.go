@@ -39,7 +39,12 @@ func resumeBlock(db *sql.DB, sid, source, role, host, cwd string, w io.Writer) e
 // the empty block, which it reads as "no earlier session".
 // Claude Code's block is built again one step shorter while it is over its hook limit (SPEC B2, B3).
 func hookBlock(db *sql.DB, sid, source, role, host, cwd string, w io.Writer) error {
-	hint := keepHint(cwd) // in the tail, which no step cuts (SPEC S7)
+	return hookBlockWith(db, sid, source, role, host, cwd, "", w)
+}
+
+// hookBlockWith is hookBlock with note at the end of its tail.
+func hookBlockWith(db *sql.DB, sid, source, role, host, cwd, note string, w io.Writer) error {
+	hint := keepHint(cwd) + note // in the tail, which no step cuts (SPEC S7, W9)
 	if host != "claude-code" {
 		if err := startText(db, sid, source, role, host, cwd, true, fitNone, w, w); err != nil {
 			return err

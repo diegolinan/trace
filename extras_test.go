@@ -115,6 +115,17 @@ func exSettingPart(t *testing.T, word, configKey, key string, value float64) {
 
 // exMatcher is the matcher of the last install's PreToolUse group: the test binary is not named trace, so a reinstall
 // does not replace the groups an earlier one wrote (isTraceCmd) and adds its own after them.
+// exHook is TRACE's hook group on one event of a settings file, nil when there is none.
+func exHook(s map[string]any, event string) map[string]any {
+	hooks, _ := s["hooks"].(map[string]any)
+	groups, _ := hooks[event].([]any)
+	if len(groups) == 0 {
+		return nil
+	}
+	g, _ := groups[len(groups)-1].(map[string]any)
+	return g
+}
+
 func exMatcher(s map[string]any) string {
 	hooks, _ := s["hooks"].(map[string]any)
 	groups, _ := hooks["PreToolUse"].([]any)
@@ -174,10 +185,12 @@ func TestInstallExtras(t *testing.T) {
 	local := filepath.Join(proj, ".claude", "settings.local.json")
 	out := exInstall(t, home, proj)
 	c := icConfig(t, home)
-	if _, ok := c["output_cap"]; ok || c["nudge_after"] != nil || c["guards"] != nil || c["skill_listing"] != nil || c["read_hint_kb"] != nil || exSettings(t, local)["bashOutputMaxChars"] != nil {
+	if _, ok := c["output_cap"]; ok || c["nudge_after"] != nil || c["guards"] != nil || c["skill_listing"] != nil || c["read_hint_kb"] != nil ||
+		c["tool_prune"] != nil || c["loop_guard"] != nil || c["reread_hint"] != nil || exSettings(t, local)["bashOutputMaxChars"] != nil {
 		t.Fatalf("no person, no -extras: installed %v", c)
 	}
-	if !strings.Contains(out, "-extras") || !strings.Contains(out, "skills (") || !strings.Contains(out, "reads (") || strings.Contains(out, "another spelling passes") {
+	if !strings.Contains(out, "-extras") || !strings.Contains(out, "skills (") || !strings.Contains(out, "reads (") || !strings.Contains(out, "prune (") ||
+		!strings.Contains(out, "loops (") || !strings.Contains(out, "rereads (") || strings.Contains(out, "filters") || strings.Contains(out, "another spelling passes") {
 		t.Errorf("does not say how to add the parts, or speaks of guard rules not installed:\n%s", out)
 	}
 
@@ -195,8 +208,9 @@ func TestInstallExtras(t *testing.T) {
 	if c["output_cap"] != true || c["nudge_after"] != float64(6) || c["guards"] != true || s["bashOutputMaxChars"] != float64(8000) || len(exRules(s, "deny")) != 4 || s["hooks"] == nil {
 		t.Fatalf("first install with every part: config %v settings %v", c, s)
 	}
-	if c["skill_listing"] != false || c["read_hint_kb"] != float64(0) || s["skillListingMaxDescChars"] != nil || strings.Contains(exMatcher(s), "Read") {
-		t.Fatalf("skills and reads left out: config %v settings %v", c, s)
+	if c["skill_listing"] != false || c["read_hint_kb"] != float64(0) || s["skillListingMaxDescChars"] != nil || strings.Contains(exMatcher(s), "Read") ||
+		c["tool_prune"] != "off" || c["loop_guard"] != false || c["reread_hint"] != false || exHook(s, "PostToolUseFailure") != nil {
+		t.Fatalf("skills, reads, prune, loops and rereads left out: config %v settings %v", c, s)
 	}
 	exInstall(t, home, proj, "-extras", "nudge")
 	c, s = icConfig(t, home), exSettings(t, local)
@@ -220,6 +234,25 @@ func TestInstallExtras(t *testing.T) {
 		t.Fatalf("reads off: matcher %q", m)
 	}
 
+	// loops add PostToolUseFailure on Bash and PowerShell; rereads add Read to PreToolUse and PostToolUse
+	exInstall(t, home, proj, "-extras", "loops,rereads")
+	s = exSettings(t, local)
+	if c := icConfig(t, home); c["loop_guard"] != true || c["reread_hint"] != true || exHook(s, "PostToolUseFailure")["matcher"] != "Bash|PowerShell" ||
+		exMatcher(s) != actionTools+"|Read" || exHook(s, "PostToolUse")["matcher"] != "Read" {
+		t.Fatalf("-extras loops,rereads: %v\n%v", c, s["hooks"])
+	}
+	exInstall(t, home, proj, "-extras", "none")
+	saved, _ := loadConfig(home)
+	if m := claudeHooks(saved); m["PostToolUseFailure"] != "" || m["PostToolUse"] != "" || exMatcher(exSettings(t, local)) != actionTools {
+		t.Fatalf("loops and rereads off: %v", m)
+	}
+	// Codex's hooks come from optionalHooks, which no W part changes
+	yes, kb, propose := true, 40, "apply"
+	all := config{wAnswers: wAnswers{OutputCap: &yes, NudgeAfter: &kb, Guards: &yes, SkillListing: &yes, ReadHintKB: &kb, ToolPrune: &propose, LoopGuard: &yes, RereadHint: &yes}}
+	if a, b := codexHookEvents(all), codexHookEvents(config{wAnswers: wAnswers{ReadHintKB: &kb}}); !slices.Equal(a, b) {
+		t.Fatalf("Codex's hooks change with the W parts on:\n%v\n%v", a, b)
+	}
+
 	root, home2, proj2 := icRoot(t)
 	if out, err := icRun(t, false, "", "install", "-host", "claude-code", "-home", home2, "-folder", proj2, "-user", "Ana", "-extras", "cap,turbo"); err == nil || !strings.Contains(err.Error(), "turbo") {
 		t.Fatalf("an unknown part: %v\n%s", err, out)
@@ -228,11 +261,12 @@ func TestInstallExtras(t *testing.T) {
 
 	_, home, proj = icRoot(t)
 	local = filepath.Join(proj, ".claude", "settings.local.json")
-	if out, err := icRun(t, true, "yes\nno\ny\nyes\nyes\n", "install", "-host", "claude-code", "-home", home, "-folder", proj, "-user", "Ana"); err != nil || strings.Count(out, "(yes/no)") != 5 {
+	if out, err := icRun(t, true, "yes\nno\ny\nyes\nyes\nyes\nno\nyes\n", "install", "-host", "claude-code", "-home", home, "-folder", proj, "-user", "Ana"); err != nil || strings.Count(out, "(yes/no)") != 8 {
 		t.Fatalf("at a terminal: %v\n%s", err, out)
 	}
 	s = exSettings(t, local)
 	if c = icConfig(t, home); c["output_cap"] != true || c["nudge_after"] != float64(0) || c["guards"] != true || c["skill_listing"] != true || c["read_hint_kb"] != float64(40) ||
+		c["tool_prune"] != "propose" || c["loop_guard"] != false || c["reread_hint"] != true ||
 		s["bashOutputMaxChars"] != float64(8000) || s["skillListingMaxDescChars"] != float64(80) || !strings.HasSuffix(exMatcher(s), "|Read") {
 		t.Fatalf("answers at a terminal: %v\n%v", c, s)
 	}
@@ -246,7 +280,8 @@ func TestInstallExtras(t *testing.T) {
 	if _, errOut, code := runTrace(t, codexRoot, "", map[string]string{"_DIR": work}, "install", "-host", "codex", "-mode", "agents", "-user", "Ana", "-extras", "cap"); code != 0 {
 		t.Fatalf("codex install: exit %d\n%s", code, errOut)
 	}
-	if c := icConfig(t, filepath.Join(codexRoot, "trace")); c["output_cap"] != nil || c["nudge_after"] != nil || c["guards"] != nil || c["skill_listing"] != nil || c["read_hint_kb"] != nil {
+	if c := icConfig(t, filepath.Join(codexRoot, "trace")); c["output_cap"] != nil || c["nudge_after"] != nil || c["guards"] != nil || c["skill_listing"] != nil || c["read_hint_kb"] != nil ||
+		c["tool_prune"] != nil || c["loop_guard"] != nil || c["reread_hint"] != nil {
 		t.Fatalf("codex install saved parts: %v", c)
 	}
 

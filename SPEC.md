@@ -959,14 +959,17 @@ says yes (W5), works only where this memory works (H, `admitted`), and fails ope
 edit of a file beside it went through.
   Test: `TestGuardRules`.
 - **W5. Install asks each, once.** A Claude Code install with a person at the terminal (U2) asks yes or no for W1,
-  W2, W4, W6 and W7, each with one line of what it does, only when config.json has no answer for it yet; a no is saved
-  too. `-extras <list>` (`cap`, `nudge`, `guards`, `skills`, `reads`, comma-separated, or `none`) answers with or
+  W2, W4, W6, W7, W9, W10 and W11, each with one line of what it does, only when config.json has no answer for it
+  yet; a no is saved too. W8 has no question: none of its filters ships (W8, measured). `-extras <list>` (`cap`,
+  `nudge`, `guards`, `skills`, `reads`, `prune`, `loops`, `rereads`, comma-separated, or `none`) answers with or
   without a terminal and
   replaces saved answers, as `-user` does (U4). A part left out is turned off, and what install had added for it is
-  removed. With no person and no `-extras`, nothing optional is installed and install says how to add each part.
+  removed. `prune` turned on keeps a `"tool_prune": "apply"` the person set by hand (W9). With no person and no `-extras`, nothing optional is installed and install says how to add each part.
   install.sh and install.ps1 pass `TRACE_EXTRAS` as `-extras`. The setting and the rules go in the same settings
   write as the hooks, so U8's undo covers them, and a change to them alone still writes. A Codex install asks none
-  of these. Test: `TestInstallExtras`, which checks that a first install writes them.
+  of these, and the hooks W10 and W11 add go to Claude Code's settings only, never to Codex's hooks.json. Test:
+  `TestInstallExtras`, which checks that a first install writes them and that Codex's hooks.json is the same with
+  every part on.
 - **W6. A shorter skill listing.** With a yes, install writes `"skillListingMaxDescChars": 80` into the settings file
   the hooks go to, by W1's rules: only when the key is absent, recorded, and removed by uninstall only when install
   wrote it and it still holds 80. Every skill stays listed, with its description cut to 80 characters. Measured on
@@ -990,4 +993,204 @@ edit of a file beside it went through.
   2026-11-30, 45 Read results held about 38k tokens in one stretch of C-OPS's session. A blind review proposed
   Claude Code's own Read token limit instead; it refuses the Read rather than pointing it out, so the hint stays.
   Test: `TestReadHint`.
+- **W8. Shell output compacted: specified, measured, not shipped.** The design below was reviewed blind and corrected
+  by live checks. Measured on Diego's transcripts, every filter in it removes about nothing, so this release ships
+  none: install asks nothing for W8 (W5), and no hook rewrites a tool's output. Diego, 2026-11-30: "todo ahorro es
+  ahorro y suma... si ahorra, entra" (decision #37), after the RTK A/B (34% fewer input tokens on a shell task, but
+  truncated listings made the agent answer "at least 81" instead of 81, so nothing here truncates).
+  - **Measured 2026-11-30.** Every successful Bash result in this worktree's Claude Code project folder, streamed line
+    by line: its 8 main transcripts (7,985 calls, 11.06M characters of stdout and stderr), and with their 1,296
+    subagent transcripts (32,339 calls, 119.8M characters); results Claude Code persisted (W1) are left out. A filter
+    reads only one simple command (below), and 4.18% of the characters (3.76% with subagents) came from one. Each
+    filter's ceiling, the whole output of the calls it would read, as a share of all Bash output, main / with
+    subagents: carriage returns 0% / 0% removed (0.08% if every command were read, simple or not); ANSI 0% / 0%
+    (0.0002% over every command); repeated lines (`go`, `npm`) 0% / 0%, no call; `git status` 0% / 0%, no call;
+    `git log` 0% / 0%, no call; `git diff` and `git show` 0.068% (1 call) / 0.040% (4 calls); `go test -v` 0% / 0%,
+    no call; listings 0.002% (2 calls) / 0.008% (14 calls). The agents here chain commands (`cd … && …`, a pipe into
+    `head` or `tail`, `2>&1`); also reading a trailing `| head`, `| tail`, `2>&1` and `git -C <dir>` raises the share
+    read only to 4.2%, and no filter's ceiling past 0.05%. A filter removes part of its ceiling, so each saves about
+    nothing, and none ships. A later measure on other sessions that shows a saving reopens it.
+  - **The design, for a filter that ships later.**
+    - Fed by PostToolUse of a passing Bash call only. A failing call fires only PostToolUseFailure, whose `error` is
+      one string ("Exit code 2\n<output>", checked live 2026-11-30, Claude Code 2.1.33x), so failing output is never
+      rewritten. PowerShell output is not filtered. `Bash` joins the PostToolUse matcher in Claude Code's install
+      only, not in `optionalHooks`, whose PostToolUse Codex's hooks.json takes (codexhooks.go). With no PostToolUse
+      matcher yet, the matcher becomes `Bash`, not `|Bash` (`withTool`, fixed in this release for W11).
+    - The answer. `tool_response` is decoded as a map, so fields TRACE does not know survive, and only `stdout` and
+      `stderr` change; nothing is done when `isImage`, `backgroundTaskId` or `persistedOutputPath` is set, or a stream
+      is not a string. One `hookSpecificOutput` object holds `updatedToolOutput` (the whole map) and, when there is
+      any, the check text (C) of today, written by TRACE's own encoder, which does not escape `<`, `>` and `&`. When
+      that JSON would pass 9,500 characters, the rewrite is left out and the original output stays. (On 2026-11-30 a
+      test hook's `updatedToolOutput` on a passing Bash call reached the model.)
+    - Only simple commands: one command, optionally after a leading `cd <dir> &&`. A pipe, `&&`, `||`, `;`, `&`, a
+      newline, `$(`, a backtick, `<(`, parentheses, braces, a redirection, `sh -c`, `bash -c`, `pwsh`, `env`, a
+      `VAR=` prefix, `time`, `timeout`, `sudo`, `command`, `git -c` or `git --no-pager` passes the output unchanged.
+    - The filters, in order: carriage returns (a line keeps its last `\r` frame; `\r\n` is never touched); ANSI (CSI
+      removed, an OSC 8 link becomes `text (url)`; not with `--color-words`, `--word-diff=color`, nor for `cat`,
+      `type`, `head`, `tail`, `less`, `more`); repeated lines (3 or more identical adjacent lines become the line and
+      `[x<N>]`, for `go` and `npm` only, never in a diff or a file dump, nor when a line already ends in
+      `[x<digits>]`); `git status` (not `-v`: only exact `  (use "git ...")` hints and empty lines go; idea from RTK's
+      `filter_status_with_args`, not its trimming, substring test or "ok"); `git log` in the default format only
+      (the header lines of each commit fold into one line keeping every value; any other shape passes unchanged);
+      `git diff` and `git show` (`--- a/X` and `+++ b/Y` go only when they repeat the `diff --git` line's paths);
+      `go test -v` (`=== RUN`, `PAUSE`, `CONT` go only when the same test has its result line); listings (`find`,
+      `git ls-files`, `rg --files`, and `ls` printing one name per line for one folder: paths sharing a folder are
+      written as the folder once and their names, under the total count; idea and code from RTK's
+      `fold_ls_tree_paths`, keeping `./` as written). Every fold (repeated lines, `git log`, listings) is unfolded
+      and compared with the original at run time, and any difference passes the original.
+    - A filter ships only with a fixture captured from real output on this machine. On 2026-11-30 it has git 2.55.0,
+      go 1.27.0, npm, rg, find and ls, and no cargo, fd, make, pnpm, yarn, docker or pytest, so the `cargo test`
+      filter and the `fd`, `cargo`, `pnpm`, `yarn`, `make`, `docker` and `pytest` triggers are dropped.
+    - Cut after the blind review of the first draft: progress lines of `git push`, `git fetch` and `git clone`, npm
+      spinners and `> pkg@version script` echoes, pytest's session header, the un-indented `git log` body, and a
+      listing fold where no folder is shared.
+    - Not checked live: what the hook receives when Claude Code persisted an output (W1); the filters skip such a
+      result anyway.
+    - Credit, with the first filter ported from it: RTK (https://github.com/rtk-ai/rtk, `src/` only, Apache-2.0,
+      "Copyright 2026 RTK AI Labs") in TRACE's NOTICE, and a "ported from RTK, changed" comment at each ported
+      function; nothing from RTK's BUSL-licensed `engine/`. This release ports nothing from RTK, so NOTICE does not
+      name it yet.
+    - Test: `TestOutputFilters`, written with the first filter that ships: per filter a real fixture (tool version
+      noted) where it fires and one per trap that stays unchanged; line removals give an in-order subsequence; folds
+      round-trip and are fuzzed; no output grows; unknown `tool_response` fields survive; Codex's hooks.json is
+      unchanged.
+- **W9. Tools a folder never uses are left out of the request.** With a yes (`-extras` word `prune`, config
+  `"tool_prune": "propose"`; a no saves `"off"`), TRACE proposes deny entries for tools the folders it serves never
+  use; with `"tool_prune": "apply"`, set by hand in config.json, it writes them itself. Every request re-sends each
+  tool's definition. Measured 2026-11-30 here (Claude Code 2.1.33x, Haiku, headless, a one-word request, Diego's user
+  settings, 41.9k input tokens per request without any), a bare deny saved per request: `Skill` 5,026 tokens; `Glob`
+  and `Grep` 1,553; `WebFetch`, `WebSearch` and `NotebookEdit` 784, since they are deferred (listed by name only,
+  loaded through `ToolSearch`), so a deferred tool saves little; `Monitor` and `TaskStop` 11. Diego, 2026-11-30:
+  "quiero todo lo que ahorre algo" (decision #38), a minimal protected list, and propose by default. Ported from
+  TokenEconomizer ("TE": https://github.com/microsoft/TokenEconomizer, commit 747b801, MIT, "Copyright (c) 2026
+  Microsoft", credited in TRACE's NOTICE); the file:line references below are in its `tokeneconomizer/`.
+  - **The lever.** A bare-name `permissions.deny` entry (`"NotebookEdit"`) takes the tool out of the session's tool
+    list, not only refuses the call (`plugin/denylist.py:7-10`, verified there on Claude Code 2.1.286). TRACE writes
+    the entries to the settings file the hooks go to, which install records in config.json while `prune` is on. The
+    folders that file serves are the evidence: for `<folder>/.claude/settings.local.json`, that folder and the
+    folders in it; for the user settings, every folder in scope (`transcriptFiles`, as the import reads them). A deny
+    in the user settings reaches every folder on the machine, also those outside the scope, whose sessions are not
+    evidence.
+  - **What a session could call.** A transcript records only the tools used, so, as TE does
+    (`plugin/adapter.py:14-18`, `127-142`): the deferred tools named in the `deferred_tools_delta` attachments of its
+    transcript's first 256 KB, and the list `trace tools refresh` records from one headless request's `stream-json`
+    init event (`plugin/toolcheck.py:63-83`; `claude -p --output-format stream-json --verbose`, the prompt on stdin,
+    run in the settings file's folder: the project, or the home folder for the user settings). That refresh costs one
+    request, and no hook runs it. Without it, only deferred tools
+    are candidates.
+  - **Usage and prompts** come from TRACE's store, which the SessionStart hook has just imported: the tool calls of
+    the main sessions in the served folders and of their subagents (a deny takes the tool from subagents too,
+    `trace/claude.py:287-292`, `353-359`), stored sessions whose transcript Claude Code has since deleted included,
+    and the typed prompts (W2's definition: the store's prompts and suggestions) of the main sessions whose
+    transcript is there. A tool used once there is never a candidate (`toolprune/stage.py:94-98`).
+    `Skill` counts as used once a session holds a typed `/command`. `EnterPlanMode` and `ExitPlanMode` count as used
+    together, once a session called either or typed `/plan`: plan mode entered with Shift+Tab is not in the store,
+    and the model's `ExitPlanMode` call shows it.
+  - **Evidence** (`plugin/fold.py:143-152`, defaults `plugin/config.py:195-198`). A never-used tool is a candidate
+    after 10 or more typed prompts over 2 or more sessions in which it could be called, or after 5 such sessions
+    however short. `NotebookEdit` needs 3 times the prompts (30) and 3 times the sessions on the second route (15);
+    the 2-session floor stays (`plugin/adapter.py:59-62`).
+  - **Protected, never proposed:** `Bash`, `PowerShell`, `Read`, `Edit`, `Write`, `Agent`, `AskUserQuestion`,
+    `ToolSearch` and `SendMessage` (Diego's list); every tool named on the `tools:` line of an agent file
+    (`.claude/agents/*.md`) or the `allowed-tools:` line of a skill (`.claude/skills/*/SKILL.md`), in Claude Code's
+    folder and in the served folder, a name before `(` (`Bash(git:*)` names `Bash`); and an MCP tool (`mcp__...`)
+    unless the person names it, or a `*` pattern for it, in `"tool_prune_mcp"`. A tool the settings file already
+    denies is not proposed either. Everything else is a candidate by evidence. Plugins' agents and skills, and a YAML
+    list on its own lines, are not read.
+  - **Recorded** in config.json's own key `"tool_prune_records"`, not in `added_to_settings`, which install
+    rebuilds: the settings file, the refreshed list, the tools approved, the tools given back, and each entry TRACE
+    added, per settings file (as `plugin/denylist.py:170-236`). `trace uninstall`, turning `prune` off (W5) and
+    `trace tools restore [<tool>...]` remove only those, never an entry the person wrote, and `restore` says the
+    tools come back from the next session. A tool the person gives back (with `restore`, or by deleting TRACE's
+    entry from the file) is never proposed again (`plugin/denylist.py:189-216`); `trace tools apply <tool>` names it
+    back in.
+  - **When it is written.** A running session keeps the tools it started with, and a resumed conversation sent with a
+    new tool list writes its whole history to the cache again instead of reading it (`plugin/fold.py:43-51`). So
+    TRACE writes (with `apply`, the current candidates; else the tools `trace tools apply` approved) only when no
+    transcript file in the served folders, subagents' included, each by its own modification time, and other than
+    the starting session's own and its subagents', was written in the last 75 minutes: a margin over the 1-hour
+    cache lifetime. It is checked at each SessionStart of a main session; otherwise it waits for a later one. The
+    write takes a lock (`<home>/tools.lock`), reads the settings file again, and keeps the person's pre-TRACE
+    `.trace-backup`: one is written only when none exists, never over one; config.json is written first and put back
+    if the settings cannot be, and a write that adds nothing leaves the settings file as it is. While another trace
+    holds the lock, nothing is written (`restore` says to run again). A deny written during a session, its own
+    SessionStart included, applies from the next session. TE's write after 24 hours regardless (`plugin/fold.py:52`)
+    is not ported, and TE's default is to write (`plugin/denylist.py:26`); TRACE's is to propose. This wait is what
+    keeps W9 inside the W rule: a cache is rewritten only once it has gone cold anyway.
+  - **Propose.** The start block (S) ends with one short line, at most once a day (`<home>/nudge/tools-<date>`,
+    created exclusively): "trace: tools unused here: <tools>. To leave them out of later sessions, <user> runs:
+    trace tools apply", naming at most 10 tools and then "and <n> more". The candidates cost one pass over the store
+    (1.2 s for this worktree's folder and 2.2 s for every folder, measured 2026-11-30 on Diego's 968 MB store), so a
+    SessionStart works them out only for the day's line or with `apply`. `trace tools apply` with no tool approves
+    the current candidates; only a person at a terminal (U2) can run it, and an agent's call is refused, so no agent
+    approves its own tool list. After a write, the start block says "trace: left out of sessions from the next one:
+    <tools>. To give them back: trace tools restore". With `-extras prune`, a saved `"apply"` stays. A Codex install
+    neither asks nor writes.
+  - Test: `TestToolPruning`, with `TestPruneEvidence` for the thresholds, the 256 KB head and the agent and skill
+    lines: a protected, an agent's or a skill's, or a used tool (a subagent's use included) is
+    never proposed; `Skill` after a typed `/command` and the plan tools after `/plan` count as used; the evidence
+    thresholds and `NotebookEdit`'s 3 times; MCP only when named; a given-back tool, or one the person denies, is
+    never proposed; a tool used in a session whose transcript is gone stays used; restore and uninstall remove only
+    TRACE's entries, and W9's writes never replace a backup; `apply` waits for 75 quiet minutes and ignores the
+    session's own transcript; nothing is written under a held lock, nor when nothing would be added; the line at
+    most once a day, with at most 10 names; an agent cannot run `trace tools apply`; `propose` writes nothing;
+    `-extras prune` keeps `apply`; refresh records the init event's tools (`TestProbeTools`: the command and its
+    stdin).
+- **W10. A failure repeated in one turn is pointed out.** With a yes (`-extras` word `loops`, config
+  `"loop_guard": true`), Claude Code's install adds PostToolUseFailure with the matcher `Bash|PowerShell` (TRACE
+  installed no PostToolUseFailure before), outside `optionalHooks` as in W8, so Codex's hooks.json is unchanged. A
+  failing call fires only PostToolUseFailure (checked live 2026-11-30, Claude Code 2.1.33x), whose `error` string,
+  "Exit code <n>\n<output>", is what the guard reads. A call the person interrupted (`is_interrupt`) and a
+  subagent's (`agent_id`) are not counted.
+  - **The turn.** UserPromptSubmit writes a new turn key to `<home>/nudge/<session id>-turn`; the guard reads it
+    from there, not from the transcript. Failures before any key count under an empty one.
+  - **The signature.** The first line of `error` that matches the error pattern: TE's (`loopguard/state.py:20-28`),
+    a Go compile, vet or test line (`<file>.go:<line>:<col>: <message>`, the column optional, after a tool's name as
+    `vet.exe: ` writes it), or the first line of a PowerShell error record (`<command> : <message>` as 5.1 writes it,
+    `<Verb-Noun>: <message>` as 7 does). A line that names an error wins over a failing-test summary (TE's
+    `--- FAIL: `, `FAIL<tab>`, `not ok`, `N failing` and the like), which counts only when the output has no other,
+    so a test failing again with a different error is not the same failure. The
+    digits of a line:col (`:12:5:`, `:12:`) and hexadecimal numbers and addresses (`0x…`, 7 or more hex digits in a
+    row) are removed, nothing else, so the file name and the error text stay; TE removes every digit and path
+    (`loopguard/state.py:124-138`), which makes different failures one. An output with no such line, or whose line
+    is empty once normalised, is not counted (as TE, `loopguard/state.py:135-136`).
+  - **The line.** Each counted failure appends one line (turn key and hash; no output, which can hold secrets, P) to
+    `<home>/nudge/<session id>-loops`, and the count is read back from it, so parallel failing calls lose none. When
+    one hash is 3 of the turn's last 8 counted failures, the hook's context gets, once per turn (W2's exclusive
+    create, `<home>/nudge/<session id>-loop-<turn key>`): "trace: the same failure came back 3 times this turn:
+    <that line as it was, cut to 120 characters>. Try a materially different approach, or ask <user>." It never
+    stops a turn or denies a call.
+  - **The answer.** `hookEventName` is PostToolUseFailure: Claude Code drops a PostToolUseFailure answer labelled
+    PostToolUse (TE `plugin/controller.py:424-427`, seen on 2.1.306). Idea from TokenEconomizer's loop guard; its
+    paid judge, its turn-length envelope and its stopping of turns are not ported.
+  - Test: `TestLoopGuard`: three failures with one signature (line numbers differing) give one line, once per turn;
+    a new turn resets the count; only the last 8 failures count; a subagent's or an interrupted call gives none;
+    the same test failing while the other errors change gives none; two failures and a pass (a deliberate red run)
+    give none; failures differing in other digits are not one; the answer names PostToolUseFailure; the log holds no
+    output. `TestLoopSignature`: the line and signature of outputs captured on this machine on 2026-11-30 (go 1.27.0
+    build, vet and test; Windows PowerShell 5.1.26100) and of the patterns above.
+- **W11. A re-read of an unchanged file is refused once.** With a yes (`-extras` word `rereads`, config
+  `"reread_hint": true`), Claude Code's install adds `Read` to the PreToolUse and PostToolUse matchers, outside
+  `optionalHooks` as in W10. A re-read with Read returns the whole file again (checked live 2026-11-30: no
+  "unchanged" stub), and the first copy is still in context.
+  - **Recorded.** At PostToolUse of a successful whole Read (no offset, limit or pages; a text file by W7's rules) in
+    a main session (no `agent_id`), `<home>/nudge/<session id>-reread-<W7's hash of the path>` holds the file's size,
+    modification time and a hash of its first and last 4 KB, and the time. A failed Read fires PostToolUseFailure
+    and records nothing; a subagent's Read records nothing.
+  - **Refused once.** At PreToolUse, a main-session whole Read of a recorded file whose size, modification time and
+    hash are unchanged is denied with: "trace: <file name> was read whole at <HH:MM> and has not changed since; its
+    text is still in your context. Use it, or read only the part you need (offset and limit). If its text is no
+    longer in your context, read it again: this is refused once." The deny deletes the record, so the next whole Read
+    of that file, whenever it comes, goes through (the agent insists: the text may have been cleared), to be recorded
+    afresh; of parallel Reads only the one that deletes the record is denied.
+  - **A compaction** (PreCompact of a main session) deletes the session's records: the earlier text is gone then.
+  - Not covered: a file read through the shell (`cat`, `Get-Content`). Idea from OpenCode Dynamic Context Pruning
+    (deduplicating repeated reads), which rewrites history; Claude Code's history cannot be rewritten, so TRACE acts
+    before the read instead. Diego, 2026-11-30: "quiero todo lo que ahorre algo" (decision #38).
+  - Test: `TestRereadHint`: an unchanged re-read is denied once and the insisted one passes; a failed read, a
+    subagent's read, a part read and a same-size edit are not denied; PreCompact clears the records; the matchers
+    gain `Read`, starting from none (`withTool`).
+- **W rule: only new output is touched.** Every W part changes only what enters the context next (a tool's output,
+  one line of context, a setting): nothing already in the conversation is rewritten, so the cached prefix of every
+  later request stays byte-identical and keeps its cache reads (Headroom's principle: compress the live zone only).
 

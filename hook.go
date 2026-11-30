@@ -15,15 +15,17 @@ import (
 
 // hookInput is the part of the host's hook payload trace reads (Claude Code and Codex share these names).
 type hookInput struct {
-	Event      string          `json:"hook_event_name"`
-	SessionID  string          `json:"session_id"`
-	Source     string          `json:"source"` // SessionStart: startup, resume, clear, compact
-	Transcript string          `json:"transcript_path"`
-	Cwd        string          `json:"cwd"`
-	ToolName   string          `json:"tool_name"`        // PostToolUse
-	ToolInput  json.RawMessage `json:"tool_input"`       // PostToolUse
-	AgentID    string          `json:"agent_id"`         // set inside a subagent, whose payload names the parent's transcript
-	StopActive bool            `json:"stop_hook_active"` // Stop: a stop hook already kept this turn going
+	Event       string          `json:"hook_event_name"`
+	SessionID   string          `json:"session_id"`
+	Source      string          `json:"source"` // SessionStart: startup, resume, clear, compact
+	Transcript  string          `json:"transcript_path"`
+	Cwd         string          `json:"cwd"`
+	ToolName    string          `json:"tool_name"`        // PostToolUse
+	ToolInput   json.RawMessage `json:"tool_input"`       // PostToolUse
+	AgentID     string          `json:"agent_id"`         // set inside a subagent, whose payload names the parent's transcript
+	StopActive  bool            `json:"stop_hook_active"` // Stop: a stop hook already kept this turn going
+	Error       string          `json:"error"`            // PostToolUseFailure: "Exit code <n>\n<output>"
+	IsInterrupt bool            `json:"is_interrupt"`     // PostToolUseFailure: the person stopped the call
 }
 
 func readHookInput(r io.Reader) hookInput {
@@ -84,31 +86,41 @@ func hook(in hookInput, flags []string, dbPath, host, projects string, run func(
 	// ignores it on PreCompact (schema.rs, stop.rs, compact.rs, rust-v0.169.0), so it gets context only as JSON, and
 	// only on the events that carry it (contextOut).
 	switch {
-	case in.Event == "PostToolUse" || in.Event == "UserPromptSubmit" || in.Event == "SubagentStart" || in.Event == "PreToolUse":
+	case contextEvents[in.Event]:
 		if !mine {
 			return nil
 		}
 		return contextHook(in, role, host, dbPath, cwdIn, w)
 	case in.Event == "SessionStart" && in.Source != "compact":
-		return sessionStart(in, dbPath, role, host, mine, run, w)
+		return sessionStart(in, dbPath, role, host, projects, mine, run, w)
 	}
 	return detachedHook(in, flags, dbPath, role, host, mine, w)
 }
 
-// contextHook answers the events that import nothing: a tool call, before (SPEC C3, D11) or after it, or a prompt (an
-// import runs at every Stop) and a subagent's start (the parent's Stop covers it).
+// contextEvents are the events that import nothing (contextHook).
+var contextEvents = map[string]bool{"PostToolUse": true, "UserPromptSubmit": true, "SubagentStart": true, "PreToolUse": true, "PostToolUseFailure": true}
+
+// contextHook answers the events that import nothing: a tool call, before (SPEC C3, D11) or after it, failed (W10), or
+// a prompt (an import runs at every Stop) and a subagent's start (the parent's Stop covers it). A prompt starts a turn
+// for the loop guard, and a Read that went through is recorded for re-reads (W10, W11).
 func contextHook(in hookInput, role, host, dbPath string, cwdIn bool, w io.Writer) error {
 	switch in.Event {
 	case "SubagentStart":
 		return contextOut(w, "SubagentStart", fmt.Sprintf(helperLine, roleLabel(role, "your parent agent"), userName()))
 	case "PreToolUse":
 		return preToolHook(in, role, dbPath, cwdIn, w)
+	case "PostToolUseFailure":
+		return contextOut(w, in.Event, loopGuard(in, activeHome))
+	case "UserPromptSubmit":
+		markTurn(in, activeHome)
+	case "PostToolUse":
+		noteRead(in, activeHome)
 	}
 	return ruleHook(in, role, host, dbPath, cwdIn, w)
 }
 
 // sessionStart imports in the foreground, so the session that just ended is stored, then prints where it stopped.
-func sessionStart(in hookInput, dbPath, role, host string, mine bool, run func(*sql.DB, string) error, w io.Writer) error {
+func sessionStart(in hookInput, dbPath, role, host, projects string, mine bool, run func(*sql.DB, string) error, w io.Writer) error {
 	trigger := hookTrigger(in)
 	if err := importOnce(dbPath, 5*time.Second, func(db *sql.DB) error { return run(db, trigger) }); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: import failed, showing what is stored:", err)
@@ -119,7 +131,7 @@ func sessionStart(in hookInput, dbPath, role, host string, mine bool, run func(*
 	if !mine {
 		return nil
 	}
-	return startBlock(in, dbPath, role, host, w)
+	return startBlock(in, dbPath, role, host, projects, w)
 }
 
 // detachedHook starts a detached import for Stop, SessionEnd, Interrupt (Codex only), PreCompact and the
@@ -132,6 +144,7 @@ func detachedHook(in hookInput, flags []string, dbPath, role, host string, mine 
 	}
 	switch {
 	case in.Event == "PreCompact" && host != "codex": // Codex drops PreCompact stdout, and its hooks.json gets no PreCompact
+		forgetReads(in, activeHome) // the text read before is gone from context now (SPEC W11)
 		fmt.Fprintf(w, compactSteer, userName())
 	case in.Event == "SessionStart":
 		return errors.Join(err, compactCard(in, dbPath, role, host, w))
@@ -194,16 +207,16 @@ func compactCard(in hookInput, dbPath, role, host string, w io.Writer) error {
 	return err
 }
 
-// startBlock prints where the last session stopped. Codex reads SessionStart context from JSON on stdout
-// (hooks/src/schema.rs, rust-v0.169.0); never continue:false.
-func startBlock(in hookInput, dbPath, role, host string, w io.Writer) error {
+// startBlock prints where the last session stopped; for Claude Code it ends with what W9 proposed or wrote. Codex reads
+// SessionStart context from JSON on stdout (hooks/src/schema.rs, rust-v0.169.0); never continue:false.
+func startBlock(in hookInput, dbPath, role, host, projects string, w io.Writer) error {
 	db, err := openReadOnly(dbPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	if host != "codex" {
-		return hookBlock(db, in.SessionID, in.Source, role, host, in.Cwd, w)
+		return hookBlockWith(db, in.SessionID, in.Source, role, host, in.Cwd, pruneAtStart(in, projects, dbPath), w)
 	}
 	var buf strings.Builder
 	if err := hookBlock(db, in.SessionID, in.Source, role, host, in.Cwd, &buf); err != nil {

@@ -33,6 +33,12 @@ var extraParts = []extraPart{
 		true, false, 80, []string{"skillListingMaxDescChars"}},
 	{"reads", "point out a whole read of a large file", "read_hint_kb", "Point out, once per file, a whole read of a file over 40 KB, so a helper agent reads it or only a part is read? (yes/no) ",
 		40, 0, 0, nil},
+	{"prune", "propose leaving out tools these folders never use", "tool_prune", "Propose leaving out of every request the tools the sessions here never use (you approve with trace tools apply)? (yes/no) ",
+		"propose", "off", 0, nil},
+	{"loops", "point out a shell failure repeated 3 times in a turn", "loop_guard", "Point out, once per turn, a shell failure that came back 3 times? (yes/no) ",
+		true, false, 0, nil},
+	{"rereads", "refuse once a whole re-read of an unchanged file", "reread_hint", "Refuse, once, a whole re-read of a file that has not changed since this session read it? (yes/no) ",
+		true, false, 0, nil},
 }
 
 func (p extraPart) answer(yes bool) any {
@@ -86,6 +92,9 @@ func (o opts) extraAnswers(saved config) (map[string]any, error) {
 		on, err := extrasList(o.extras)
 		for _, p := range extraParts {
 			set[p.key] = p.answer(on[p.word])
+		}
+		if on["prune"] && saidIn(saved)["tool_prune"] == "apply" { // a hand-set apply stays (SPEC W9)
+			set["tool_prune"] = "apply"
 		}
 		return set, err
 	}
@@ -144,7 +153,23 @@ func planExtras(saved config, set map[string]any, path, home string) config {
 	if !maps.EqualFunc(added, saved.Added, slices.Equal) {
 		set["added_to_settings"] = added
 	}
+	if rec, changed := pruneRecordsFor(next, path); changed {
+		set["tool_prune_records"] = rec
+	}
 	return next
+}
+
+// pruneRecordsFor are W9's records once install has run for the settings file at path: with prune on, that file is
+// where W9 writes; with prune off, what W9 added there is taken out (dropPruned), so it is no longer recorded.
+func pruneRecordsFor(c config, path string) (pruneRecords, bool) {
+	rec := c.Prune
+	if pruneOn(c) {
+		rec.Settings = path
+		return rec, rec.Settings != c.Prune.Settings
+	}
+	rec.Added = maps.Clone(rec.Added)
+	delete(rec.Added, path)
+	return rec, len(rec.Added) != len(c.Prune.Added)
 }
 
 // setExtras puts in settings what c's answers ask for (none when on is false: uninstall), leaving alone what is already
@@ -257,12 +282,19 @@ func extrasHints(w io.Writer, exe, home string) {
 // forgetAdded drops from config.json what install recorded adding to the settings file at path, once uninstall has
 // taken it out.
 func forgetAdded(home, path string) error {
-	if len(cfg.Added[path]) == 0 {
+	set := map[string]any{}
+	if len(cfg.Added[path]) > 0 {
+		added := maps.Clone(cfg.Added)
+		delete(added, path)
+		set["added_to_settings"] = added
+	}
+	if len(cfg.Prune.Added[path]) > 0 { // SPEC W9
+		set["tool_prune_records"], _ = pruneRecordsFor(config{Prune: cfg.Prune}, path)
+	}
+	if len(set) == 0 {
 		return nil
 	}
-	added := maps.Clone(cfg.Added)
-	delete(added, path)
-	p, err := planConfig(home, map[string]any{"added_to_settings": added})
+	p, err := planConfig(home, set)
 	if err != nil {
 		return err
 	}
