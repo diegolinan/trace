@@ -912,3 +912,58 @@ took only a day and a hit could not be opened (Diego: "hagalas!!!").
   the newer comes first. Idea from Stanford's Generative Agents (recency in retrieval). Not measured on Diego's
   searches: there is no set of searches with known right answers yet. Test: `TestSearchPrefersRecent`.
 
+## W. Fewer tokens per message (Claude Code only, each part optional)
+
+Measured 2026-11-30 in one long Claude Code session: 10.9 model requests per typed message, a mean context of 278k
+tokens, 3.04M input tokens per message. Every request re-reads the whole context, so input tokens are requests times
+context; a long tool output stays in that context, re-read by every later request until a compaction. Diego,
+2026-11-30: "Lo que estamos intentando hacer ahora es bajar el uso de tokens, no de tiempo" (decision #32), "por
+ahora solo nos concetramos en claude code" (#33), and that the guard rules, "si bien depende de ellos, podemos
+ponerlo en el installer como opcional". A blind review of the first draft found that Claude Code caps long shell
+output itself (`bashOutputMaxChars`), so W1 sets that instead of adding a hook. Every part is off until the person
+says yes (W5), works only where this memory works (H, `admitted`), and fails open.
+
+- **W1. Long shell output is capped by Claude Code.** With a yes, install writes `"bashOutputMaxChars": 8000` into
+  the settings file the hooks go to, only when that file has no such key, and records in config.json that it wrote
+  it. Claude Code then sends a Bash or PowerShell output over 8,000 characters as a 2 KB preview from its start and
+  the path of the whole output, kept in the session's tool-results (measured 2026-11-30 on 2.1.331: 23.3 KB in, 2 KB
+  and a path out). The preview is the head only. `trace uninstall` removes the key only when install wrote it and it
+  still holds 8000. Test: `TestOutputCapSetting`.
+- **W2. Many requests since the last typed message are pointed out once.** With `"nudge_after": <n>` in config.json
+  (a yes writes 6), the PreToolUse hook (installed on the action tools, C5) of a Claude Code main session (no
+  `agent_id`) counts the model requests (distinct assistant message ids) in the transcript after the person's last
+  typed message. A typed message is a user entry with text that is not a tool result, not meta, not a compaction
+  summary and not a sidechain, and that `typed` takes as a prompt. It reads the transcript's last 512 KB (`fileTail`)
+  and drops the first, partial line; with no typed message there it says nothing. When the count passes `<n>`, the
+  hook's context gets, once per typed message: "trace: <count> model requests since <user>'s last message, and each
+  re-reads the whole context. Put the remaining independent steps in one turn: parallel tool calls, one command for
+  steps with nothing to look at in between." Once means that a file `<home>/nudge/<session id>-<message uuid>` (both
+  reduced to letters, digits, `-` and `_`) is created exclusively: parallel calls race on the create, and only the
+  winner adds the line. Files there older than 7 days are deleted when one is created. The transcript lags a step,
+  so the count can be one short. Test: `TestNudgeRequests`, where parallel calls give one line.
+- **W3. The count, for a status line.** `trace statusline` reads Claude Code's status line JSON on stdin and prints
+  `TRACE <count> requests this reply`, the W2 count for its `transcript_path`; with none, or no typed message, it
+  prints nothing. It never writes. Install never sets `statusLine` (H: it would run in every session): it prints the
+  line to add to one, with this trace's path quoted. Test: `TestStatusline`.
+- **W4. Optional guard rules.** With a yes, install adds to `permissions` of the settings file the hooks go to:
+  - `deny`: `Bash(*sed -i*)`, `Bash(*sed --in-place*)`, `Bash(*perl -pi*)`, `Bash(*perl -i*)`, against in-place edits
+    from the shell, which corrupted files several times;
+  - `ask`: `Edit(<that settings file>)` and `Edit(<home>/config.json)`, in Claude Code's absolute form (`//` then the
+    path with forward slashes; on Windows the drive letter lowercase, without its colon).
+
+  A rule already there is neither added nor recorded. config.json records each rule install added, and
+  `trace uninstall` removes exactly those, so the person's own rules stay. Install says that the rules match the
+  command's text: another spelling passes, and a command that only mentions an in-place edit is stopped too (seen on
+  2026-11-30: a script whose text quoted one was denied). The path form was checked live on 2026-11-30 (Claude Code
+2.1.332, headless, accept-edits mode): `Edit(//d/Temp/guardtest/x.txt)` denied the edit of that file while the same
+edit of a file beside it went through.
+  Test: `TestGuardRules`.
+- **W5. Install asks each, once.** A Claude Code install with a person at the terminal (U2) asks yes or no for W1,
+  W2 and W4, each with one line of what it does, only when config.json has no answer for it yet; a no is saved too.
+  `-extras <list>` (`cap`, `nudge`, `guards`, comma-separated, or `none`) answers with or without a terminal and
+  replaces saved answers, as `-user` does (U4). A part left out is turned off, and what install had added for it is
+  removed. With no person and no `-extras`, nothing optional is installed and install says how to add each part.
+  install.sh and install.ps1 pass `TRACE_EXTRAS` as `-extras`. The setting and the rules go in the same settings
+  write as the hooks, so U8's undo covers them, and a change to them alone still writes. A Codex install asks none
+  of these. Test: `TestInstallExtras`, which checks that a first install writes them.
+

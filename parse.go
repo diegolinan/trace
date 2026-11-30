@@ -25,6 +25,7 @@ type row struct {
 	PromptSource     string          `json:"promptSource"`
 	IsMeta           bool            `json:"isMeta"`
 	IsCompactSummary bool            `json:"isCompactSummary"`
+	IsSidechain      bool            `json:"isSidechain"`
 	ToolDenialKind   string          `json:"toolDenialKind"`
 	Message          *message        `json:"message"`
 	ToolUseResult    json.RawMessage `json:"toolUseResult"`
@@ -40,6 +41,7 @@ type row struct {
 }
 
 type message struct {
+	ID      string          `json:"id"` // one model request; its blocks come in several rows
 	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
 }

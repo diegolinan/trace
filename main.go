@@ -8,7 +8,8 @@
 //	trace install -host claude-code   add hooks that run this home to Claude Code's user settings, then import
 //	                                  (uninstall removes them; -migrate takes over hooks that name no home;
 //	                                  -folder <dir>: that folder's .claude/settings.local.json instead, and its scope;
-//	                                  -user <name>: the name the agents call you, asked when none is saved)
+//	                                  -user <name>: the name the agents call you, asked when none is saved;
+//	                                  -extras cap,nudge,guards|none: the optional parts, asked when not answered)
 //	trace install -host codex   a Codex-only memory for the current folder: config.json and an AGENTS.md line
 //	-home <folder>          on any command: the TRACE home to use (default $TRACE_HOME, else ~/.trace)
 //	trace import            read new bytes of every transcript in scope; safe to run any time
@@ -26,6 +27,7 @@
 //	trace alarm [-stop]     fires tasks at their time; started by the start hook and task add -at (-stop: stop it)
 //	trace keep <folder>     recall the sessions of a project inside the system temp folder (config.json "keep")
 //	trace check-ignore -v <folder>   whether sessions there are kept out of recall, and why
+//	trace statusline        for Claude Code's status line: the model requests since the last typed message
 //	trace version           the installed version (also -version, --version)
 package main
 
@@ -42,7 +44,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | version")
+		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | version")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -74,7 +76,7 @@ func main() {
 // opts are one command's settings: its flags, with what config.json and the defaults fill in for the flags not given.
 type opts struct {
 	cmd, home, dbPath, projects, history, codexDir, host, notID, archive, scope, trigger, who, since, until, mode string
-	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user                    string
+	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
 	n                                                                                                             int
 	all, migrate, stop, self, decision, machine, allProjects, verbose                                             bool
 	after, needs, then                                                                                            listFlag
@@ -175,6 +177,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.about, "about", "", "rule add, lesson add: a regexp of the files or commands the record is about; it comes back before such a tool call (SPEC D11, L5)")
 	fs.StringVar(&o.user, "user", "", "install: the name the agents call the person, saved as config.json's \"user\"; asked at the terminal when config.json has none (SPEC U1, U4)")
 	fs.BoolVar(&o.allProjects, "all-projects", false, "install -host claude-code: with no -folder and no scope, keep every conversation on this machine without asking (SPEC U5)")
+	fs.StringVar(&o.extras, "extras", "", "install -host claude-code: the optional parts, comma-separated: cap, nudge, guards, or none; replaces the saved answers, and a part left out is turned off (SPEC W5)")
 	fs.BoolVar(&o.migrate, "migrate", false, "install, uninstall: take over TRACE hooks that name no home (installed before -home existed)")
 	fs.BoolVar(&o.verbose, "v", false, "check-ignore: say why (git's form; the answer always says why, SPEC I20)")
 	fs.String("repo", "", "ignored: kept so hooks written for an older TRACE still run (SPEC G5)")
@@ -254,6 +257,7 @@ var commands = map[string]func(opts) error{
 	"alarm":        cmdAlarm,
 	"keep":         cmdKeep,
 	"check-ignore": cmdCheckIgnore,
+	"statusline":   func(o opts) error { return statusline(os.Stdin, os.Stdout, o.projects) },
 }
 
 // runHook answers a host hook. Fail open: a hook error must never block or fail the host's turn.
@@ -337,7 +341,11 @@ func (o opts) installClaude() error {
 		o.folder = filepath.Clean(o.folder) // with a trailing separator the project would be outside its own scope (SPEC U6)
 	}
 	if o.cmd != "install" {
-		return install(settingsFor(o.folder), "", o.home, nil, o.migrate, os.Stdout) // no name, no folder check (SPEC U10)
+		path := settingsFor(o.folder)
+		if err := install(path, "", o.home, nil, o.migrate, os.Stdout); err != nil { // no name, no folder check (SPEC U10)
+			return err
+		}
+		return forgetAdded(o.home, path)
 	}
 	if !claudeOn(cfg) {
 		fmt.Println("note: this home's config.json says claude: false, so Claude Code will see this memory but its own sessions are not imported")

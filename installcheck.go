@@ -72,7 +72,7 @@ func (o opts) agreeEveryProject() error {
 			"If you are an agent: ask the person whether it should keep every project or one; pass -all-projects only if they say every project, else -folder <their project folder>.\n" +
 			"If you are the person, run again with -all-projects, or with -folder <project folder>.")
 	}
-	if a := strings.ToLower(strings.TrimSpace(ask("Store every conversation on this machine? (yes/no) "))); a == "y" || a == "yes" {
+	if saidYes(ask("Store every conversation on this machine? (yes/no) ")) {
 		return nil
 	}
 	return errors.New("not installed: to keep one project only, install with -folder <project folder>; nothing done")
@@ -104,6 +104,7 @@ type claudeInstall struct {
 	scope      string   // what the memory keeps after the install
 	everywhere bool     // the user settings already run this home's hooks
 	plan       filePlan // config.json with the name, and the scope when it had none
+	next       config   // the optional parts' answers once config.json is written (SPEC W)
 }
 
 // checkClaude runs every check of a Claude Code install, asks what only the person can say, and plans config.json.
@@ -122,15 +123,15 @@ func (o opts) checkClaude(exe string) (*claudeInstall, error) {
 	if in.scope, err = in.keptScope(saved.Scope); err != nil {
 		return nil, err
 	}
-	if err := in.askAndPlan(saved.Scope); err != nil {
+	if err := in.askAndPlan(saved); err != nil {
 		return nil, err
 	}
 	return in, nil
 }
 
-// askAndPlan gets what only the person can say, the name and a yes for a memory of every project, then plans
-// config.json: the name, and the scope when it had none.
-func (in *claudeInstall) askAndPlan(saved scopeList) (err error) {
+// askAndPlan gets what only the person can say, the name, a yes for a memory of every project and the optional parts,
+// then plans config.json: the name, the scope when it had none, and the optional parts' answers and records.
+func (in *claudeInstall) askAndPlan(saved config) (err error) {
 	if in.o.user, err = in.o.name(); err != nil {
 		return err
 	}
@@ -139,10 +140,15 @@ func (in *claudeInstall) askAndPlan(saved scopeList) (err error) {
 			return err
 		}
 	}
-	set := map[string]any{"user": in.o.user}
-	if saved == "" && in.scope != "" {
+	set, err := in.o.extraAnswers(saved)
+	if err != nil {
+		return err
+	}
+	set["user"] = in.o.user
+	if saved.Scope == "" && in.scope != "" {
 		set["scope"] = in.scope
 	}
+	in.next = planExtras(saved, set, in.path, in.o.home)
 	in.plan, err = planConfig(in.o.home, set)
 	return err
 }
@@ -203,6 +209,8 @@ func (in *claudeInstall) write() error {
 		return err
 	}
 	cfg.Scope = scopeList(in.scope) // the first import keeps what config.json now says
+	// the optional parts' new answers; cfg.Added stays the records before this run, so what is no longer asked for comes out
+	cfg.OutputCap, cfg.NudgeAfter, cfg.Guards = in.next.OutputCap, in.next.NudgeAfter, in.next.Guards
 	if err := install(in.path, in.exe, o.home, optionalHooks(cfg), o.migrate, os.Stdout); err != nil {
 		undoConfig(in.plan, os.Stdout)
 		return err
@@ -215,6 +223,7 @@ func (in *claudeInstall) write() error {
 		where = fmt.Sprintf("Claude Code runs this memory in every folder, and it keeps the sessions that run in %s", in.scope)
 	}
 	startHint(os.Stdout, cfg.User, o.user, where)
+	extrasHints(os.Stdout, in.exe, o.home)
 	return o.firstImport(o.projects, o.history, in.scope)
 }
 

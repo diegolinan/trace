@@ -38,8 +38,9 @@ func preMatcher(cs []check) string {
 	return actionTools
 }
 
-// preToolHook answers Claude Code's PreToolUse (SPEC C3, D11, L5): a failing check before the call denies it; otherwise
-// the rules and lessons about what the call touches, and any check that could not judge, reach the agent as context.
+// preToolHook answers Claude Code's PreToolUse (SPEC C3, D11, L5, W2): a failing check before the call denies it;
+// otherwise the rules and lessons about what the call touches, any check that could not judge, and the nudge about
+// many model requests reach the agent as context.
 func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) error {
 	store := &lazyStore{path: dbPath}
 	defer store.close()
@@ -52,6 +53,9 @@ func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) err
 	}
 	if learned := lessonsAbout(store.open(), toolTarget(in.ToolInput), role, in.Cwd); learned != "" {
 		notes = append(notes, learned)
+	}
+	if line := nudge(in, activeHome); line != "" { // in the one answer: a second JSON object would not be read
+		notes = append(notes, line)
 	}
 	if len(denied) > 0 {
 		return json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]string{

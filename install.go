@@ -222,36 +222,49 @@ func normalize(v any) any {
 // install adds (exe != "") or removes the hooks that run this TRACE home in Claude Code's user settings; one home per
 // settings file. A file that does not parse, holds another home's hooks (install) or hooks that name no home
 // (without migrate) is left untouched. An existing file is copied to settings.json.trace-backup first, and nothing is
-// written if the file changed while trace was working on it.
+// written if the file changed while trace was working on it. The optional cap and guard rules (SPEC W) that cfg asks
+// for go in the same write; uninstall takes out those install added even when no hooks of this home are left.
 func install(path, exe, home string, opt map[string]string, migrate bool, w io.Writer) error {
 	settings, b, err := readSettings(path)
 	if err != nil {
 		return err
 	}
-	if note, err := settingsFit(settings, b != nil, path, exe, home, migrate); note != "" || err != nil {
-		fmt.Fprint(w, note)
+	note, err := settingsFit(settings, b != nil, path, exe, home, migrate)
+	fmt.Fprint(w, note)
+	if err != nil {
 		return err
 	}
-	changed := setHooks(settings, exe, home, opt, migrate)
-	if len(changed) == 0 {
-		fmt.Fprintf(w, "hooks already up to date in %s\n", path)
+	var changed []string
+	if note == "" {
+		changed = setHooks(settings, exe, home, opt, migrate)
+	}
+	before := normalize(settings)
+	setExtras(settings, path, home, cfg, exe != "")
+	extras := !reflect.DeepEqual(before, normalize(settings))
+	if len(changed) == 0 && !extras {
+		fmt.Fprint(w, map[bool]string{true: "hooks already up to date in " + path + "\n"}[note == ""])
 		return nil
 	}
 	if err := writeSettings(path, b, settings); err != nil {
 		return err
 	}
-	installReport(w, path, exe, changed, b != nil)
+	installReport(w, path, exe, changed, extras, b != nil)
 	return nil
 }
 
-// installReport says what install did: the events whose hooks it added or removed, and the backup when there was a
-// file to keep.
-func installReport(w io.Writer, path, exe string, changed []string, backedUp bool) {
+// installReport says what install did: the events whose hooks it added or removed, whether the optional settings
+// changed, and the backup when there was a file to keep.
+func installReport(w io.Writer, path, exe string, changed []string, extras, backedUp bool) {
 	verb := "added"
 	if exe == "" {
 		verb = "removed"
 	}
-	fmt.Fprintf(w, "hooks %s in %s: %s\n", verb, path, strings.Join(changed, ", "))
+	if len(changed) > 0 {
+		fmt.Fprintf(w, "hooks %s in %s: %s\n", verb, path, strings.Join(changed, ", "))
+	}
+	if extras {
+		fmt.Fprintf(w, "optional settings (cap, guard rules) updated in %s\n", path)
+	}
 	if backedUp {
 		fmt.Fprintf(w, "previous file kept as %s.trace-backup\n", path)
 	}

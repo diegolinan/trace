@@ -81,6 +81,7 @@ Options, set before the command on both systems:
 | `TRACE_HOME` | the memory's folder: `config.json`, `trace.db`, the raw copies | `~/.trace` |
 | `TRACE_USER` | the name the agents call you, saved as `user` in `config.json` (passed as `-user`); it replaces a name saved before | asked at the terminal when none is saved |
 | `TRACE_ALL_PROJECTS=1` | your yes, given beforehand, for a memory of every project (passed as `-all-projects`); for an install with no terminal, such as an agent or CI | asked at the terminal |
+| `TRACE_EXTRAS` | Claude Code's optional parts (passed as `-extras`): `cap`, `nudge`, `guards`, comma-separated, or `none`; see below | asked at the terminal; with no terminal, none |
 | `TRACE_NO_PATH=1` | Windows: leave your user PATH alone (otherwise the binary's folder is added to it) | off |
 | `TRACE_UPDATE=1` | replace an existing binary that differs from the release | off |
 
@@ -222,6 +223,12 @@ Each memory is one folder, its home: `config.json`, `trace.db` and the raw copie
    - With `-folder <dir>` the hooks go to `<dir>/.claude/settings.local.json` instead, so only sessions started in that folder run TRACE; sessions in other projects never start it. Claude Code reads a project's hooks only from the folder a session starts in (not from a folder above it; a git worktree only from its own `.claude`), so install each folder you start sessions in. `<dir>` must exist and be in scope, and must be a project: not a drive root, your home folder or the memory's home. `trace stats` lists the folders in scope where sessions started in the last 30 days without this home's hooks.
 2. It saves in the home's `config.json` the name the agents call you (`user`) and, when the file has no `scope`, the scope it works in: `-scope <folders>` if you give it, else the `-folder`. The name is asked at the terminal when none is saved, never taken from your computer's account, git or another memory; `-user "<name>"` gives it without a question and replaces a saved one (install says so). With no `-folder`, no `-scope` and no saved scope, the memory keeps every project: install says how many conversations and how many MB that is now and asks you to agree, or takes `-all-projects`. With no terminal (an agent running it), a missing name or a missing yes stops install before anything is written, and the message tells the agent to ask you. Other keys in `config.json` are kept, and it is rewritten only when a value changes. A home that install creates gets a `.gitignore` holding `*`, so a home inside a repository is not committed.
    - Everything is checked before the first write. Install refuses a `-folder` for a memory whose hooks already run in every folder from the user settings with no scope (it would narrow it in silence), and a new scope while the memory already holds sessions that ran outside it (delete the home and install again). If the hooks cannot be written, `config.json` is put back as it was.
+   - Optional parts, to spend fewer tokens per message, each asked yes or no once at the terminal (a no is saved too), or given with `-extras cap,nudge,guards` or `-extras none`, which replaces the saved answers and removes what install added for a part left out. With no terminal and no `-extras`, none is installed and install says how to add them:
+     - `cap`: `"bashOutputMaxChars": 8000` in the same settings file, when it has no such key, so a long shell output reaches the context as its first 2 KB and the path of the whole.
+     - `nudge`: `"nudge_after": 6` in `config.json`; past 6 model requests since your last message, PreToolUse tells the agent once to put independent steps in one turn.
+     - `guards`: deny rules against in-place edits from the shell (`sed -i`, `sed --in-place`, `perl -pi`, `perl -i`) and ask rules before edits to that settings file and `config.json`. They match the command's text, so another spelling passes and a command that only mentions one is stopped. A rule already there is left as yours.
+
+     `config.json` records what install added (`added_to_settings`), and uninstall removes only that. For the request count in Claude Code's status line, install prints a `statusLine` entry running `trace statusline` to add by hand; it never sets one.
 3. It prints your name and where to open your sessions, then runs the first import of your existing transcripts into the home, with the scope just saved. If that fails, the hooks stay installed and the command exits with an error that says how to retry. A new session there starts with a TRACE block; if you see none, you are in another folder or did not restart Claude Code.
 
 The hooks are user-wide, so they fire in every project. Outside the home's `scope` they do nothing: no import, no output. A session that started in scope keeps its memory after it `cd`s elsewhere.
@@ -259,7 +266,7 @@ A Codex thread reads `hooks.json` when it starts, so hooks installed while a ses
 ### Uninstall
 
 ```sh
-trace uninstall -host claude-code   # removes this home's hooks, and only those (-folder <dir>: from that folder's settings)
+trace uninstall -host claude-code   # removes this home's hooks, and only those, plus the cap and guard rules install added (-folder <dir>: from that folder's settings)
 trace uninstall -host codex -mode hooks|agents       # removes this home's hooks from hooks.json and its block from AGENTS.md in the current folder
 ```
 
