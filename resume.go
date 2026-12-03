@@ -206,6 +206,7 @@ func startText(db *sql.DB, sid, source, role, host, cwd string, first bool, f fi
 		return b.err
 	}
 	fmt.Fprintf(tail, "Everything else said or done: %s (-all widens it). Search before saying you cannot confirm something; if nothing comes up, search again in the other language and with synonyms.\n", traceCmd("search", " <words>"))
+	io.WriteString(tail, nowLine())
 	return nil
 }
 
@@ -218,7 +219,11 @@ func firstText(db *sql.DB, w io.Writer, user, cwd string, wrote, first bool, f f
 	if !wrote {
 		writeInstructions(w, user)
 	}
-	return fitTasks(db, w, w, user, cwd, f)
+	if err := fitTasks(db, w, w, user, cwd, f); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, nowLine())
+	return err
 }
 
 // shownSession is the session a start block shows.

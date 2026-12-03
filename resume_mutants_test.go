@@ -399,7 +399,8 @@ func TestCompactCardNeedsReinjectAndMine(t *testing.T) {
 		if err := hook(in, nil, filepath.Join(dir, "none.db"), "claude-code", filepath.Join(dir, "projects"), nil, &out); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if got := strings.Contains(out.String(), "NONCE_CARD_RULE"); got != c.card || (!c.card && out.Len() != 0) {
+		rest := strings.TrimPrefix(out.String(), nowLine()) // the hour comes with every card (SPEC A11)
+		if got := strings.Contains(out.String(), "NONCE_CARD_RULE"); got != c.card || (!c.card && rest != "") {
 			t.Errorf("%s: card printed %v, want %v; output %q", c.name, got, c.card, out.String())
 		}
 		if *calls != before+1 {

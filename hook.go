@@ -194,7 +194,7 @@ func hookRole(in hookInput, host string) (role string, mine bool) {
 // files then, but not the user's rules from conversation. The card's budget shrinks so the whole stays under hookLimit.
 func compactCard(in hookInput, dbPath, role, host string, w io.Writer) error {
 	db, _ := openReadOnly(dbPath)
-	text := compactNet(db, in.SessionID) + compactNotes(db, in.Cwd)
+	text := nowLine() + compactNet(db, in.SessionID) + compactNotes(db, in.Cwd)
 	if room := hookLimit - len(text) - cardFrame(); cfg.Reinject != nil && !withheld(clockNow()) && room > 0 {
 		card, _ := sessionCard(db, in.Cwd, in.Transcript, role, host, min(reinjectBudget(), room))
 		text += card

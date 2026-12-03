@@ -739,6 +739,13 @@ reason (A9 matches the marker in every shape listed there).
   `TestRFC3339OffsetMustMatchZone`, `TestTaskAddEchoesNowAndDistance`, `TestTimesShownWithOffset`,
   `TestStartBlockNamesTheZone`, `TestNoZoneLookupOnline`.
 
+- **A11. The agent knows what time it is.** A session gets only the date from its host, so the start block and the
+  card after a compaction (Claude Code and Codex) carry, in the part no fit step cuts: "Now: Thursday 2026-12-03
+  16:55 (UTC-03:00), by this computer's clock; the other times TRACE shows without an offset are in this zone too."
+  Why: on 2026-12-03 a compacted session told Diego it was 7:40 in the morning at 4:40 UTC-3; it had read his
+  messages' times in UTC from another hook and nothing said the hour or the zone (Diego: "estamos mal o no tenemos
+  reloj"). Test: `TestSessionKnowsTheTime`.
+
 Not decided yet: repeating tasks, and with them times that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
 (`claude -p`, `codex exec`) for tasks the agent should do alone; an MCP entry point for adding tasks.
 

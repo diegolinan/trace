@@ -104,6 +104,11 @@ func showAt(t time.Time, loc *time.Location) string {
 	return t.Format("Monday 2006-01-02 15:04") + " (" + offsetName(off) + ")"
 }
 
+// nowLine tells the agent the hour, which its host does not give (SPEC A11).
+func nowLine() string {
+	return "Now: " + showAt(clockNow(), time.Local) + ", by this computer's clock; the other times TRACE shows without an offset are in this zone too.\n"
+}
+
 // addEcho is what task add prints after the id: the time in the zone it was read in, now in that zone and how far
 // away it is, and the computer's time when its offset then differs (SPEC A10); a repeated hour says so (SPEC A3).
 func addEcho(due time.Time, loc *time.Location, now time.Time, here *time.Location, repeated bool) string {
