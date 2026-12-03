@@ -1,0 +1,49 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// SPEC D1b: a quote of 1 or 2 words is taken only as the user's whole message and with the agent's -text, which is
+// shown apart from the quote and named as the agent's.
+func TestShortAnswerRecordedWithTheAgentsReading(t *testing.T) {
+	root := tkRoot(t, mutLines(
+		mutUser("u1", 0, "mirá, sí, eso lo vemos después"),
+		mutUser("u2", 1, "Sí"),
+		mutUser("u3", 2, "sí, pero otro día"),
+	))
+	refused := func(why string, args ...string) {
+		t.Helper()
+		if out, errOut, code := rdRun(t, root, append([]string{"rule", "add"}, args...)...); code == 0 {
+			t.Errorf("%s: accepted: %s", why, out)
+		} else if !strings.Contains(errOut, "nothing stored") {
+			t.Errorf("%s: %q", why, errOut)
+		}
+	}
+	refused("short quote without -text", "-quote", "sí")
+	refused("short quote inside a longer message", "-quote", "eso lo", "-text", "verlo después")
+	refused("-text over 200 characters", "-quote", "sí", "-text", strings.Repeat("x", 201))
+	reading := "Arreglar ahora el mínimo de 3 palabras de rule add"
+	if out := tkTrace(t, root, "rule", "add", "-decision", "-quote", "sí", "-text", reading); !strings.Contains(out, `rule 1 recorded: "Sí"`) {
+		t.Fatalf("short answer: %q", out)
+	}
+	db := tkStore(t, root)
+	if got := mutStr(t, db, `select e.text from rule r join event e on e.id = r.event_id where r.id = 1`); got != "Sí" {
+		t.Errorf("tied to %q, want the whole message Sí", got)
+	}
+	shown := `"Sí" (the agent's reading: "` + reading + `")`
+	if out := tkTrace(t, root, "rule", "list"); !strings.Contains(out, shown) {
+		t.Errorf("rule list: %q", out)
+	}
+	var b strings.Builder
+	if _, _, err := ruleSection(db, &b, "Diego", mutStr(t, db, `select coalesce(role, '') from session limit 1`), ""); err != nil || !strings.Contains(b.String(), shown) {
+		t.Errorf("start block (%v): %q", err, b.String())
+	}
+	if out := tkTrace(t, root, "rule", "add", "-quote", "pero otro día", "-text", "otro día"); !strings.Contains(out, "rule 2 recorded") {
+		t.Errorf("-text with a quote of 3 words: %q", out)
+	}
+	if !strings.Contains(ruleInstruction, "-text") {
+		t.Error("the agent is not told how to record a short answer (D9)")
+	}
+}

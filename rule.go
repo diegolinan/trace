@@ -26,7 +26,7 @@ var recordCmds = map[string]struct {
 	usage string
 }{
 	"rule": {map[string]func(*sql.DB, opts, io.Writer) error{"add": ruleAdd, "drop": ruleDrop, "list": ruleList},
-		`rule needs add -quote "<the user's words>" [-decision] [-replaces <id>], drop <id> or list [-all]`},
+		`rule needs add -quote "<the user's words>" [-text "<what a short answer decided>"] [-decision] [-replaces <id>], drop <id> or list [-all]`},
 	"lesson": {map[string]func(*sql.DB, opts, io.Writer) error{"add": lessonAdd, "drop": lessonDrop, "list": lessonList},
 		`lesson needs add -text "<the lesson>" -evidence "<words of a tool result>" [-machine] [-about "<regexp>"] [-replaces <id>], drop <id> or list [-all]`},
 }
@@ -59,16 +59,14 @@ func first(args []string) string {
 // ruleAdd ties a record to the newest message of the user in the calling session that holds the quote (SPEC D1).
 func ruleAdd(db *sql.DB, o opts, w io.Writer) error {
 	quote := ruleWords(o.quote)
-	if len(quote) < 3 {
-		return usageError{errors.New(`rule add needs -quote "<the user's words>", at least 3 words of one message; nothing stored`)}
-	}
-	session := callerSession(db)
-	ev, said, err := ruleMessage(db, session, quote)
-	if err != nil {
+	short := len(quote) < 3 // only as the whole message, with the agent's reading (SPEC D1b)
+	if err := ruleFlagsCheck(o, len(quote), short); err != nil {
 		return err
 	}
-	if _, err := regexp.Compile(o.about); err != nil {
-		return usageError{fmt.Errorf("-about %q is not a regexp (%v); nothing stored", o.about, err)}
+	session := callerSession(db)
+	ev, said, err := ruleMessage(db, session, quote, short)
+	if err != nil {
+		return err
 	}
 	if o.replaces != "" && !inForce(db, "rule", o.replaces) {
 		return fmt.Errorf("rule %s is not in force; nothing stored", o.replaces)
@@ -80,9 +78,23 @@ func ruleAdd(db *sql.DB, o opts, w io.Writer) error {
 		return fmt.Errorf("those words are already recorded in force as #%d (trace rule list); nothing stored", id)
 	}
 	now := clockNow().UTC().Format(time.RFC3339)
-	res, err := db.Exec(`insert into rule(event_id, quote, decision, session_id, added_at, about)
-		values (?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from rule where id = ?)))`, ev, said, o.decision, session, now, o.about, o.replaces)
+	res, err := db.Exec(`insert into rule(event_id, quote, decision, session_id, added_at, about, reading)
+		values (?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from rule where id = ?)), nullif(?, ''))`, ev, said, o.decision, session, now, o.about, o.replaces, o.text)
 	return recorded(db, "rule", res, err, said, session, now, o.replaces, w)
+}
+
+// ruleFlagsCheck is why rule add's flags store nothing, or nil (SPEC D1, D1b, D11).
+func ruleFlagsCheck(o opts, words int, short bool) error {
+	switch {
+	case words == 0 || short && o.text == "":
+		return usageError{errors.New(`rule add needs -quote "<the user's words>", at least 3 words of one message, or a whole message of 1 or 2 words with -text "<what it decided>"; nothing stored`)}
+	case len([]rune(o.text)) > 200:
+		return usageError{errors.New(`rule add -text is at most 200 characters; nothing stored`)}
+	}
+	if _, err := regexp.Compile(o.about); err != nil {
+		return usageError{fmt.Errorf("-about %q is not a regexp (%v); nothing stored", o.about, err)}
+	}
+	return nil
 }
 
 // recorded says what an insert into table (rule or lesson) recorded and puts the one it replaces out of force (SPEC
@@ -100,19 +112,20 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 	return nil
 }
 
-// ruleMessage is the newest message of the user in the session whose words hold quote, as its id and the quoted span
-// in the user's own spelling; when none does, an error with the start of the user's last 3 messages.
-func ruleMessage(db *sql.DB, session string, quote []string) (int64, string, error) {
-	id, said, last, err := quotedEvent(db, `speaker = 'user' and kind in `+ruleTypedKinds, session, quote)
+// ruleMessage is the newest message of the user in the session whose words hold quote (with whole, are quote), as its
+// id and the quoted span in the user's own spelling; when none does, an error with the start of the user's last 3
+// messages.
+func ruleMessage(db *sql.DB, session string, quote []string, whole bool) (int64, string, error) {
+	id, said, last, err := quotedEvent(db, `speaker = 'user' and kind in `+ruleTypedKinds, session, quote, whole)
 	if err != nil || said != "" {
 		return id, said, err
 	}
 	return 0, "", fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))
 }
 
-// quotedEvent is the newest event of the session matching where whose words hold quote, as its id and the quoted span
-// in the event's own spelling; when none does, said is "" and last has the start of the newest 3.
-func quotedEvent(db *sql.DB, where, session string, quote []string) (id int64, said string, last []string, err error) {
+// quotedEvent is the newest event of the session matching where whose words hold quote (with whole, are quote), as its
+// id and the quoted span in the event's own spelling; when none does, said is "" and last has the start of the newest 3.
+func quotedEvent(db *sql.DB, where, session string, quote []string, whole bool) (id int64, said string, last []string, err error) {
 	rows, err := db.Query(`select id, text from event where session_id = ? and `+where+` order by ts desc, id desc limit 500`, session)
 	if err != nil {
 		return 0, "", nil, err
@@ -121,7 +134,7 @@ func quotedEvent(db *sql.DB, where, session string, quote []string) (id int64, s
 	for rows.Next() {
 		var text string
 		rows.Scan(&id, &text)
-		if said := quoteIn(text, quote); said != "" {
+		if said := quoteIn(text, quote); said != "" && (!whole || len(ruleWords(text)) == len(quote)) {
 			return id, said, nil, nil
 		}
 		if len(last) < 3 {
@@ -234,7 +247,7 @@ func ruleList(db *sql.DB, o opts, w io.Writer) error {
 	if o.all {
 		where = "1"
 	}
-	rows, err := db.Query(`select r.id, e.ts, r.decision, r.quote, coalesce(r.replaced_by, 0), coalesce(r.out_at, ''), coalesce(r.about, '')
+	rows, err := db.Query(`select r.id, e.ts, r.decision, r.quote, coalesce(r.replaced_by, 0), coalesce(r.out_at, ''), coalesce(r.about, ''), coalesce(r.reading, '')
 		from rule r join event e on e.id = r.event_id where ` + ruleUsersSQL + ` and ` + where + ` order by r.out_at is not null, r.id desc`)
 	if err != nil {
 		return err
@@ -242,10 +255,10 @@ func ruleList(db *sql.DB, o opts, w io.Writer) error {
 	defer rows.Close()
 	for rows.Next() {
 		var id, by int64
-		var at, quote, out, about string
+		var at, quote, out, about, reading string
 		var decision bool
-		rows.Scan(&id, &at, &decision, &quote, &by, &out, &about)
-		fmt.Fprintf(w, "#%d %s %s: %q%s%s\n", id, local(at), ruleKind(decision), quote, aboutNote(about), ruleOut(by, out))
+		rows.Scan(&id, &at, &decision, &quote, &by, &out, &about, &reading)
+		fmt.Fprintf(w, "#%d %s %s: %s%s%s\n", id, local(at), ruleKind(decision), ruleQuoted(fmt.Sprintf("%q", quote), reading), aboutNote(about), ruleOut(by, out))
 	}
 	return rows.Err()
 }
@@ -277,6 +290,7 @@ const ruleInstruction = "When %[1]s gives you a rule or a decision, record it wi
 	"Do not record a hold for the moment, an approval or go for one step, a request for one task, a question, a complaint, an opinion, " +
 	"or a restatement of one already recorded. When %[1]s reverses or replaces one, record the new one with -replaces <id>; when %[1]s lifts one, %[3]s. " +
 	"A message with two rules gets two records, each with its own quote. " +
+	"When %[1]s decides with a short answer to your question (\"sí\"), quote the whole message and add -text \"<what it decided>\". " +
 	"When it is about certain files or commands, add -about \"<regexp>\" (for example -about \"publish\\.sh|git push\"): it then comes back right before such a tool call.\n"
 
 // ruleRecord is a record in force as the block shows it.
@@ -286,6 +300,7 @@ type ruleRecord struct {
 	seq                     int
 	decision                bool
 	cwd, role, about        string
+	reading                 string
 }
 
 // ruleSection writes the records in force for a session of role in cwd, with the instruction, when there are any. It
@@ -319,7 +334,7 @@ func writeRuleInstruction(w io.Writer, user string) {
 // ruleRecords are the records in force whose message is still the user's, from sessions in scope (SPEC D4): with roles,
 // of the same role; without, in cwd, inside it or above it; any host. Newest first.
 func ruleRecords(db *sql.DB, role, cwd string) ([]ruleRecord, error) {
-	rows, err := db.Query(`select r.id, r.added_at, e.ts, r.quote, r.decision, e.session_id, e.seq, coalesce(s.cwd, ''), coalesce(s.role, ''), coalesce(r.about, '')
+	rows, err := db.Query(`select r.id, r.added_at, e.ts, r.quote, r.decision, e.session_id, e.seq, coalesce(s.cwd, ''), coalesce(s.role, ''), coalesce(r.about, ''), coalesce(r.reading, '')
 		from rule r join event e on e.id = r.event_id left join session s on s.id = e.session_id
 		where r.out_at is null and ` + ruleUsersSQL + ` order by r.added_at desc, r.id desc`)
 	if err != nil {
@@ -329,7 +344,7 @@ func ruleRecords(db *sql.DB, role, cwd string) ([]ruleRecord, error) {
 	var out []ruleRecord
 	for rows.Next() {
 		var r ruleRecord
-		rows.Scan(&r.id, &r.added, &r.said, &r.quote, &r.decision, &r.sid, &r.seq, &r.cwd, &r.role, &r.about)
+		rows.Scan(&r.id, &r.added, &r.said, &r.quote, &r.decision, &r.sid, &r.seq, &r.cwd, &r.role, &r.about, &r.reading)
 		if ruleInScope(r, role, cwd) {
 			out = append(out, r)
 		}
@@ -374,8 +389,17 @@ func writeRules(db *sql.DB, w io.Writer, user string, recs []ruleRecord, c caps)
 // ruleLine is a record as the block shows it: id, when, kind, the quote, and the end of the reply it answered.
 func ruleLine(db *sql.DB, r ruleRecord) string { return refusalLine(db, ruleHit(r)) }
 
+// ruleQuoted is the user's quote, quoted, with the agent's reading of a short answer apart and named as the agent's
+// (SPEC D1b).
+func ruleQuoted(quoted, reading string) string {
+	if reading == "" {
+		return quoted
+	}
+	return quoted + ` (the agent's reading: "` + reading + `")`
+}
+
 func ruleHit(r ruleRecord) lastingHit {
-	return lastingHit{sid: r.sid, seq: r.seq, ts: r.said, text: `"` + r.quote + `"`, label: fmt.Sprintf("#%d %s", r.id, ruleKind(r.decision))}
+	return lastingHit{sid: r.sid, seq: r.seq, ts: r.said, text: ruleQuoted(`"`+r.quote+`"`, r.reading), label: fmt.Sprintf("#%d %s", r.id, ruleKind(r.decision))}
 }
 
 // ruleNetQuestion asks the agent about messages it may not have recorded from (SPEC D6, D7).

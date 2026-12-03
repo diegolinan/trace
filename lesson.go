@@ -28,7 +28,7 @@ func lessonAdd(db *sql.DB, o opts, w io.Writer) error {
 	if err := lessonCaller(db, session, &l); err != nil {
 		return err
 	}
-	ev, said, _, err := quotedEvent(db, `kind = 'tool_result'`, session, ruleWords(o.evidence))
+	ev, said, _, err := quotedEvent(db, `kind = 'tool_result'`, session, ruleWords(o.evidence), false)
 	if err != nil {
 		return err
 	}

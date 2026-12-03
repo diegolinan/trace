@@ -203,6 +203,31 @@ func TestHeartbeatCommand(t *testing.T) {
 	}
 }
 
+// SPEC Y1, Y3, live check of v0.3.63: a home whose config.json moves the data elsewhere and scopes by a folder name
+// with a space, as KENT's does. A Stop writes the heartbeat in the home, not the data folder, and the status line
+// still prints W3's count for a session with a typed message.
+func TestHeartbeatRealConfig(t *testing.T) {
+	root := t.TempDir()
+	home, data := filepath.Join(root, "home"), filepath.Join(root, "data")
+	proj := filepath.Join(root, "BUSQUEDAS LABORALES", ".claude", "worktrees", "h-replay-executor")
+	os.MkdirAll(proj, 0o755)
+	cfgJSON, _ := json.Marshal(map[string]any{"data": filepath.ToSlash(data), "scope": "BUSQUEDAS-LABORALES"})
+	mmWrite(t, filepath.Join(home, "config.json"), string(cfgJSON))
+	tr := filepath.Join(root, "claude", "projects", notAlnum.ReplaceAllString(proj, "-"), "2fb287f6.jsonl")
+	ndRows(t, tr, ndTyped("u1", "go"), ndAsked("a1"))
+	payload, _ := json.Marshal(map[string]any{"hook_event_name": "Stop", "session_id": "2fb287f6", "transcript_path": tr, "cwd": proj, "stop_hook_active": false})
+	if _, errOut, code := runTrace(t, root, string(payload), nil, "hook", "-home", home); code != 0 {
+		t.Fatalf("hook: exit %d %q", code, errOut)
+	}
+	var h hookBeat
+	if !readBeat(filepath.Join(home, "health", "2fb287f6.hook.json"), &h) || h.AskedAt == "" || h.LastEvent != "Stop" || exists(filepath.Join(data, "health")) {
+		t.Fatalf("heartbeat in the home: %+v", h)
+	}
+	if out, errOut, code := runTrace(t, root, string(payload), nil, "statusline", "-home", home); code != 0 || out != "TRACE 1 requests this reply\n" {
+		t.Errorf("statusline: exit %d %q %q", code, out, errOut)
+	}
+}
+
 // SPEC Y1, Y2c: a broken config.json still leaves the hook's error for the session it names, and the hook exits 0.
 func TestHeartbeatBrokenConfig(t *testing.T) {
 	root := t.TempDir()

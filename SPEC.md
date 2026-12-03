@@ -748,7 +748,7 @@ The agent, which understands what the user meant, records each rule or decision 
 
 - **D1. Recording.** `trace rule add -quote "<his words>" [-decision] [-replaces <id>]` records a rule, or a decision with `-decision`.
   - **The message:** the newest message the user typed in the session that runs the command (prompt, steering, refusal or answer; never a program's or an accepted suggestion, I9, I12, I16) whose text contains the quote.
-    - The quote must have at least 3 words.
+    - The quote must have at least 3 words, or be the whole message (D1b).
     - Accents and case do not count when matching.
   - **What is stored:** the message's event id, the quote as matched in the message, the kind, the session and the time.
   - **What is shown** is always the user's text, never the agent's: the quote as matched in the message, clipped to 250 characters. The rest of the message is not shown; the context is the end of the reply it answered (D4).
@@ -773,6 +773,21 @@ The agent, which understands what the user meant, records each rule or decision 
       was already recorded, and it was lost. A blind review of the design chose spans over one record per message.
     - **Test:** `TestTwoRulesInOneMessage`.
   - **On success** it prints `rule <id> recorded: "<quote>"`, and `replaces <id>` when it replaced one.
+  - **A short answer** (D1b). The user often decides by answering the agent's question with one or two words ("sí",
+    "arreglalo ahora").
+    - A quote of 1 or 2 words is taken only when it is the user's whole message, so "sí" never matches inside a longer
+      one; it needs `-text "<what the answer decided>"`, written by the agent.
+    - `-text` (at most 200 characters) is stored with the record, with any quote. It is the agent's reading, so it is
+      always shown apart from the user's quote and named as the agent's: `"sí" (the agent's reading: "<text>")`, in
+      `rule list`, the start block, the card and before a tool call (D11). The end of the reply the answer answered is
+      shown as for any record (D4).
+    - It refuses and stores nothing when a quote of 1 or 2 words has no `-text`, or matches no whole message, and when
+      `-text` is longer than 200 characters.
+    - **Why:** Diego, 2026-12-03: an agent asked "¿lo guardo?", he answered "sí", and the record was refused for having
+      fewer than 3 words; "podes inventar vos la respuesta ... vos por detras create la respuesta que quieras". D's
+      rule that TRACE shows the user's words, never the agent's, still holds for the quote: the agent's text is
+      labeled as its own.
+    - **Test:** `TestShortAnswerRecordedWithTheAgentsReading`.
 - **D2. Out of force.**
   - `-replaces <old>` puts the old one out of force, pointing to the new one.
   - `trace rule drop <id>` puts one out of force with nothing replacing it: the user lifted it.
