@@ -298,7 +298,7 @@ func TestLessonInstruction(t *testing.T) {
 	ev := ruleEvent(t, db, "old", 1, "2026-11-10T08:01:00Z", "parches no, lo hablamos mil veces")
 	ruleRow(t, db, ev, "parches no, lo hablamos", false, "2026-11-10T08:02:00Z", "")
 	check("with records", rzBlock(t, db, f))
-	if card, _ := sessionCard(db, f, "", projectRole(f), "claude-code", reinjectBudget()); strings.Contains(card, say) || !strings.Contains(card, "rule add -quote") {
+	if card, _ := sessionCard(db, f, "", projectRole(f), "claude-code", reinjectBudget()); strings.Contains(card, say) || strings.Contains(card, "rule add -quote") { // D9 is in the start block (SPEC D4)
 		t.Errorf("card:\n%s", card)
 	}
 	var w strings.Builder

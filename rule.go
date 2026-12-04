@@ -303,15 +303,23 @@ type ruleRecord struct {
 	reading                 string
 }
 
-// ruleSection writes the records in force for a session of role in cwd, with the instruction, when there are any. It
-// says whether the store has any record at all (until it does, the caller shows the word-pattern section instead) and
-// whether it wrote (SPEC D4).
+// ruleSection writes the card's records in force for a session of role in cwd, when there are any: each without the
+// reply it answered, and no instruction, which the start block gave (SPEC D4). It says whether the store has any
+// record at all (until it does, the caller shows the word-pattern section instead) and whether it wrote.
 func ruleSection(db *sql.DB, w io.Writer, user, role, cwd string) (recorded, wrote bool, err error) {
-	return rulesIn(db, w, user, role, cwd, capsAt(fitNone))
+	return recordsIn(db, w, user, role, cwd, capsAt(fitNoAnswering))
 }
 
-// rulesIn is ruleSection with the caps of a step that fits the hook limit (SPEC B2).
+// rulesIn is the start block's section: the records with the caps of a step that fits the hook limit (SPEC B2), then
+// the instruction.
 func rulesIn(db *sql.DB, w io.Writer, user, role, cwd string, c caps) (recorded, wrote bool, err error) {
+	if recorded, wrote, err = recordsIn(db, w, user, role, cwd, c); wrote {
+		writeRuleInstruction(w, user)
+	}
+	return recorded, wrote, err
+}
+
+func recordsIn(db *sql.DB, w io.Writer, user, role, cwd string, c caps) (recorded, wrote bool, err error) {
 	var n int
 	db.QueryRow(`select count(*) from rule`).Scan(&n)
 	if n == 0 {
@@ -322,7 +330,6 @@ func rulesIn(db *sql.DB, w io.Writer, user, role, cwd string, c caps) (recorded,
 		return true, false, err
 	}
 	writeRules(db, w, user, recs, c)
-	writeRuleInstruction(w, user)
 	return true, true, nil
 }
 

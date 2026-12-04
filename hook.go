@@ -196,7 +196,12 @@ func compactCard(in hookInput, dbPath, role, host string, w io.Writer) error {
 	db, _ := openReadOnly(dbPath)
 	text := nowLine() + compactNet(db, in.SessionID) + compactNotes(db, in.Cwd)
 	if room := hookLimit - len(text) - cardFrame(); cfg.Reinject != nil && !withheld(clockNow()) && room > 0 {
+		var how strings.Builder // the card leaves out how to record; a compaction may have dropped the start block's (SPEC D4)
+		writeRuleInstruction(&how, userName())
 		card, _ := sessionCard(db, in.Cwd, in.Transcript, role, host, min(reinjectBudget(), room))
+		if card != "" && len(text)+len(card)+how.Len() <= hookLimit {
+			card += how.String()
+		}
 		text += card
 	}
 	if db != nil {

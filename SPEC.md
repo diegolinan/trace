@@ -806,6 +806,11 @@ The agent, which understands what the user meant, records each rule or decision 
     - rules in force, newest first, up to 8;
     - then decisions recorded in the last 14 days, up to 5.
   - **Each** shows when the user said it (not when it was recorded), its id, its quote, and the end of the reply it answered.
+    The card leaves out that end of the reply, which was about half of each line, and D9's text, which the start block
+    already gave; the card after a compaction keeps D9's text. Why: on 2026-12-03 the card was about 4,300
+    characters and came 13 times between two compactions of one session, the largest part of what TRACE kept in its
+    context; `trace rule list` still shows the reply. Diego, 2026-12-04: "hace todo lo que propusiste". Test:
+    `TestCardIsShort`.
   - **Then** "and N more: trace rule list" when there are more.
   - **Scope:** records from sessions of any host, in the session's folder, in a folder inside it or in a folder above it. With roles, of the same role.
   - **Where:**
@@ -821,7 +826,7 @@ The agent, which understands what the user meant, records each rule or decision 
   UserPromptSubmit is installed by default for this, not only with `reinject`. A subagent never gets the net.
 - **D7. Net at compaction.** The block printed after a compaction carries the same question with the user's messages since the last record in this session, whatever the reinject setting.
 - **D8.** Retired before it was built: a Rules view on the board page. A blind review of the design found that `trace rule list -all` already covers it (Diego: "si el revisor dice que está mal, sacala"). The number is not reused.
-- **D9. What the agent is told** (start block guidance and card):
+- **D9. What the agent is told** (start block guidance and the card after a compaction; D4):
   - "When <user> gives you a rule or a decision, record it with trace rule add -quote "<his words>" [-decision], then tell him in one line what you recorded."
   - "A rule is how you must work from now on, beyond the task at hand; a decision is a choice about the work that later sessions must keep."
   - "Do not record a hold for the moment, an approval or go for one step, a request for one task, a question, a complaint, an opinion, or a restatement of one already recorded."
