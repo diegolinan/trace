@@ -25,8 +25,8 @@ var recordCmds = map[string]struct {
 	subs  map[string]func(*sql.DB, opts, io.Writer) error
 	usage string
 }{
-	"rule": {map[string]func(*sql.DB, opts, io.Writer) error{"add": ruleAdd, "drop": ruleDrop, "list": ruleList},
-		`rule needs add -quote "<the user's words>" [-text "<what a short answer decided>"] [-decision] [-replaces <id>], drop <id> or list [-all]`},
+	"rule": {map[string]func(*sql.DB, opts, io.Writer) error{"add": ruleAdd, "drop": ruleDrop, "list": ruleList, "text": ruleText},
+		`rule needs add -quote "<the user's words>" -text "<what it is about or decides>" [-decision] [-replaces <id>], text -text "<words>" <id>, drop <id> or list [-all]`},
 	"lesson": {map[string]func(*sql.DB, opts, io.Writer) error{"add": lessonAdd, "drop": lessonDrop, "list": lessonList},
 		`lesson needs add -text "<the lesson>" -evidence "<words of a tool result>" [-machine] [-about "<regexp>"] [-replaces <id>], drop <id> or list [-all]`},
 }
@@ -223,6 +223,22 @@ func inForce(db *sql.DB, table, id string) bool {
 // ruleDrop puts a record out of force with nothing replacing it: the user lifted it (SPEC D2).
 func ruleDrop(db *sql.DB, o opts, w io.Writer) error { return dropRecord(db, "rule", o, w) }
 
+// ruleText sets or replaces the agent's reading of a record in force (SPEC D1c).
+func ruleText(db *sql.DB, o opts, w io.Writer) error {
+	if n := len([]rune(o.text)); len(o.args) < 2 || n == 0 || n > 200 {
+		return usageError{errors.New(`rule text needs a rule id and -text "<what it is about or decides>", at most 200 characters; nothing changed`)}
+	}
+	res, err := db.Exec(`update rule set reading = ? where id = ? and out_at is null`, o.text, o.args[1])
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("rule %s is not in force; nothing changed", o.args[1])
+	}
+	fmt.Fprintf(w, "rule %s: the agent's reading is now %q\n", o.args[1], o.text)
+	return nil
+}
+
 // dropRecord puts a rule or a lesson (table) out of force with nothing replacing it (SPEC D2, L2).
 func dropRecord(db *sql.DB, table string, o opts, w io.Writer) error {
 	if len(o.args) < 2 {
@@ -286,6 +302,7 @@ func ruleOut(by int64, out string) string {
 
 // ruleInstruction tells the agent when to record (SPEC D9).
 const ruleInstruction = "When %[1]s gives you a rule or a decision, record it with %[2]s, then tell %[1]s in one line what you recorded. " +
+	"The quote alone often does not say what it is about: give every record -text \"<what it is about or decides, in a few words>\". " +
 	"A rule is how you must work from now on, beyond the task at hand; a decision is a choice about the work that later sessions must keep. " +
 	"Do not record a hold for the moment, an approval or go for one step, a request for one task, a question, a complaint, an opinion, " +
 	"or a restatement of one already recorded. When %[1]s reverses or replaces one, record the new one with -replaces <id>; when %[1]s lifts one, %[3]s. " +

@@ -195,13 +195,13 @@ func lessonSection(db *sql.DB, w io.Writer, user, role, cwd string, n int) {
 }
 
 // lessonsAbout is up to 3 fresh lessons in scope whose -about matches target, or "" (SPEC L5).
-func lessonsAbout(db *sql.DB, target, role, cwd string) string {
+func lessonsAbout(db *sql.DB, target, role, cwd string, seen func(kind string, id int64) bool) string {
 	if db == nil { // no about matches "" (L1 refuses those), so an empty target needs no case of its own
 		return ""
 	}
 	var lines []string
 	for _, l := range freshLessons(lessonsInScope(db, role, cwd)) {
-		if re, err := regexp.Compile("(?i)" + l.about); l.about != "" && err == nil && re.MatchString(target) && len(lines) < 3 {
+		if aboutMatches(l.about, target) && len(lines) < 3 && seen("lesson", l.id) {
 			lines = append(lines, lessonLine(l))
 		}
 	}

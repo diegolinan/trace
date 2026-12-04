@@ -70,14 +70,44 @@ func callNotes(in hookInput, role string, store *lazyStore) []string {
 	if in.ToolName == "Read" {
 		notes = []string{readHint(in, activeHome)}
 	} else {
-		target := toolTarget(in.ToolInput)
-		notes = []string{rulesAbout(store.open(), target, role, in.Cwd), lessonsAbout(store.open(), target, role, in.Cwd), nudge(in, activeHome)}
+		target, seen := toolTarget(in.ToolInput), firstShow(store.open(), in)
+		notes = []string{rulesAbout(store.open(), target, role, in.Cwd, seen), lessonsAbout(store.open(), target, role, in.Cwd, seen), nudge(in, activeHome)}
 	}
 	return slices.DeleteFunc(notes, func(n string) bool { return n == "" })
 }
 
-// rulesAbout is each record in force whose -about matches target, in the block's line, or "" (SPEC D11).
-func rulesAbout(db *sql.DB, target, role, cwd string) string {
+// firstShow says whether a rule or lesson is to be shown to this session or subagent now, and records it: not when
+// it was shown already and the context has not shrunk since (SPEC D11). Without a store everything is shown.
+func firstShow(db *sql.DB, in hookInput) func(kind string, id int64) bool {
+	ctx := -1
+	return func(kind string, id int64) bool {
+		if db == nil || in.SessionID == "" {
+			return true
+		}
+		if ctx < 0 { // read the transcript only when something matches
+			ctx = contextTokens(in.Transcript, "claude-code")
+		}
+		var last int
+		err := db.QueryRow("select ctx_tokens from about_shown where session_id = ? and agent_id = ? and kind = ? and item_id = ?", in.SessionID, in.AgentID, kind, id).Scan(&last)
+		if err == nil && ctx >= last {
+			return false
+		}
+		db.Exec(`insert into about_shown(session_id, agent_id, kind, item_id, ctx_tokens) values (?, ?, ?, ?, ?)
+			on conflict(session_id, agent_id, kind, item_id) do update set ctx_tokens = excluded.ctx_tokens`, in.SessionID, in.AgentID, kind, id, ctx)
+		return true
+	}
+}
+
+// aboutMatches says whether a record's or lesson's -about regexp matches target, without case; an empty or broken one
+// matches nothing.
+func aboutMatches(about, target string) bool {
+	re, err := regexp.Compile("(?i)" + about)
+	return about != "" && err == nil && re.MatchString(target)
+}
+
+// rulesAbout is each record in force whose -about matches target and seen lets through, in the block's line, or ""
+// (SPEC D11).
+func rulesAbout(db *sql.DB, target, role, cwd string, seen func(kind string, id int64) bool) string {
 	if db == nil || target == "" {
 		return ""
 	}
@@ -87,7 +117,7 @@ func rulesAbout(db *sql.DB, target, role, cwd string) string {
 	}
 	var lines []string
 	for _, r := range recs {
-		if re, err := regexp.Compile("(?i)" + r.about); r.about != "" && err == nil && re.MatchString(target) {
+		if aboutMatches(r.about, target) && seen("rule", r.id) {
 			lines = append(lines, ruleLine(db, r))
 		}
 	}

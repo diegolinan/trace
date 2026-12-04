@@ -795,6 +795,14 @@ The agent, which understands what the user meant, records each rule or decision 
       rule that TRACE shows the user's words, never the agent's, still holds for the quote: the agent's text is
       labeled as its own.
     - **Test:** `TestShortAnswerRecordedWithTheAgentsReading`.
+  - **What it is about** (D1c). The agent adds `-text` to every record, saying in a few words what it is about or
+    what it decides, since the quote alone often does not ("el tema es que esto va a seguir creciendo..." says nothing
+    of what grows). `trace rule text -text "<words>" <id>` sets or replaces the reading of a record in force, so older
+    records get one; it refuses a record out of force, an unknown id, an empty or over-200-character text.
+    - **Why:** Diego, 2026-12-04: "La decision esta, sin embargo yo te tengo que recordar que la decision existe...";
+      #41 was in the card but its quote did not say it was about bringing RELAY into CORA, and the end of the reply
+      that said it had just left the card (D4). Then "dale, andá con las dos".
+    - **Test:** `TestRuleTextSetsTheReading`.
 - **D2. Out of force.**
   - `-replaces <old>` puts the old one out of force, pointing to the new one.
   - `trace rule drop <id>` puts one out of force with nothing replacing it: the user lifted it.
@@ -824,10 +832,17 @@ The agent, which understands what the user meant, records each rule or decision 
   - those messages, verbatim and clipped.
 
   UserPromptSubmit is installed by default for this, not only with `reinject`. A subagent never gets the net.
+- **D6a. What was decided about this, at the prompt.** When the user's message shares at least 2 words with a record in
+  force and in scope (D4), of any age, its quote and reading together, the prompt hook adds up to 3 of them, those
+  sharing most words first, under "What <user> set before about this (recorded; check it before you answer):", in the
+  block's line. A word here is 4 letters or more, lowercased, accents folded, not a common word of Spanish or English.
+  Each comes once between compactions, as at the action (D11), and the two share that count. Why: the card shows
+  only the newest records, and the agent did not search before proposing what #15 and #41 had settled (D1c). Test:
+  `TestDecidedBeforeAtThePrompt`.
 - **D7. Net at compaction.** The block printed after a compaction carries the same question with the user's messages since the last record in this session, whatever the reinject setting.
 - **D8.** Retired before it was built: a Rules view on the board page. A blind review of the design found that `trace rule list -all` already covers it (Diego: "si el revisor dice que está mal, sacala"). The number is not reused.
 - **D9. What the agent is told** (start block guidance and the card after a compaction; D4):
-  - "When <user> gives you a rule or a decision, record it with trace rule add -quote "<his words>" [-decision], then tell him in one line what you recorded."
+  - "When <user> gives you a rule or a decision, record it with trace rule add -quote "<his words>" -text "<what it is about or decides, in a few words>" [-decision], then tell him in one line what you recorded." (D1c)
   - "A rule is how you must work from now on, beyond the task at hand; a decision is a choice about the work that later sessions must keep."
   - "Do not record a hold for the moment, an approval or go for one step, a request for one task, a question, a complaint, an opinion, or a restatement of one already recorded."
   - "When he reverses or replaces one, record the new one with -replaces <id>; when he lifts one, trace rule drop <id>."
@@ -837,6 +852,11 @@ The agent, which understands what the user meant, records each rule or decision 
 - **D10. Hosts.** Codex Desktop runs no hooks, so its sessions get no block and no nets; there, `trace rule list` is the way to see them.
 - **D11. A rule at the moment of the action.** `rule add -about "<regexp>"` ties a record to the files or commands it is about, for example `-about "publish\.sh|git push"`.
   - **When:** before a Claude Code tool call whose file or command (as a check's `match` sees it) the regexp matches, without case, the agent gets each matching record in force again, verbatim, in the same line the block uses, under "What <user> said about what you are about to do:". Subagents too: the rule holds for them.
+  - **Once between compactions:** a record (and a lesson, L5) comes at most once per session, or per subagent, until
+    the context shrinks below what it was when it came (a compaction or a clear), then once more. The store keeps
+    when each came, with the context size from the transcript as the card does. Why: in the week to 2026-12-04 these
+    reminders were 264 hook calls and 176,000 characters, almost all the same three records shown before every
+    command on TRACE's files (Diego, 2026-12-04: "si, dale, vamos con eso"). Test: `TestAboutOnceBetweenCompactions`.
   - **Kept:** a record that replaces another without `-about` keeps the replaced one's. `trace rule list` shows it.
   - **Refused:** an `-about` that does not compile, with nothing stored.
   - Found 2026-11-21 (Diego: "hagalas!!!"). Not measured: whether a rule shown at the action is broken less is open; the checks log is the baseline. Test: `TestRuleAboutAtTheAction`.

@@ -221,6 +221,15 @@ create table if not exists rule_ask (
   session_id text primary key,
   at text not null
 );
+-- A rule or lesson shown before a tool call, with the context size then, per session and subagent (SPEC D11).
+create table if not exists about_shown (
+  session_id text not null,
+  agent_id text not null,
+  kind text not null,
+  item_id integer not null,
+  ctx_tokens integer not null,
+  primary key (session_id, agent_id, kind, item_id)
+);
 -- A sprint (SPEC T18): a set of stories the user gave one date, its goal in the user's words, and the task that is its
 -- review, due at its end. At most one is open.
 create table if not exists sprint (

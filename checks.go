@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -158,26 +159,21 @@ func anyCheckApplies(in hookInput, cs []check) bool {
 func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer) error {
 	store := &lazyStore{path: dbPath}
 	defer store.close()
-	var parts []string
-	if text := dueTasks(in, host, store); text != "" {
-		parts = append(parts, text)
-	}
-	if after := checksWhen(cfg.Checks, false); checks && in.Event == "PostToolUse" && anyCheckApplies(in, after) {
-		// In the session's own folder (SPEC G6), not a repository root above it.
-		if text := runChecks(store.open(), in, after, runShell); text != "" {
-			parts = append(parts, text)
-		}
-	}
-	if text := promptNet(in, store); text != "" {
-		parts = append(parts, text)
-	}
-	if text := dueCard(in, role, host, store); text != "" {
-		parts = append(parts, text)
-	}
+	parts := slices.DeleteFunc([]string{dueTasks(in, host, store), checksAfter(in, checks, store), promptNet(in, store),
+		decidedBefore(in, role, store), dueCard(in, role, host, store)}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
 		return nil
 	}
 	return contextOut(w, in.Event, clip(strings.Join(parts, "\n\n"), 9500))
+}
+
+// checksAfter is what the checks after a tool call found, when checks run in this folder (SPEC G6: the session's own
+// folder, not a repository root above it).
+func checksAfter(in hookInput, checks bool, store *lazyStore) string {
+	if after := checksWhen(cfg.Checks, false); checks && in.Event == "PostToolUse" && anyCheckApplies(in, after) {
+		return runChecks(store.open(), in, after, runShell)
+	}
+	return ""
 }
 
 // dueCard is the rule card when enough new context has come in since it was last shown, else "". Subagents get no
