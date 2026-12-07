@@ -27,7 +27,10 @@ func cmdTask(o opts) error {
 		run = taskCommands[o.args[0]]
 	}
 	if run == nil {
-		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>", start <id> or list`)}
+		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id> or list`)}
+	}
+	if o.args[0] == "at" && len(o.args) == 3 {
+		o.at = o.args[2] // read as task add reads -at, with -zone (SPEC T31)
 	}
 	t, err := taskFromFlags(o)
 	if err != nil {
@@ -67,8 +70,10 @@ var taskCommands = map[string]taskCommand{
 	"stop":   func(db *sql.DB, o opts, t newTask) error { return taskStop(db, o.args, os.Stdout) },
 	"sizes":  func(db *sql.DB, o opts, t newTask) error { return taskSizes(db, os.Stdout) },
 	"help":   func(db *sql.DB, o opts, t newTask) error { return taskHelp(os.Stdout, userName()) },
-	"note":   func(db *sql.DB, o opts, t newTask) error { return taskNote(db, o.args, os.Stdout) },
-	"done":   func(db *sql.DB, o opts, t newTask) error { return taskClose(db, o.args, os.Stdout) },
+	"note":   func(db *sql.DB, o opts, t newTask) error { return taskNote(db, noteArgs(o), os.Stdout) },
+	"show":   func(db *sql.DB, o opts, t newTask) error { return taskShow(db, o.args, os.Stdout) },
+	"at":     func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskAt(db, o.args, t, os.Stdout)) },
+	"done":   func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskClose(db, o.args, os.Stdout)) },
 	"drop":   func(db *sql.DB, o opts, t newTask) error { return taskClose(db, o.args, os.Stdout) },
 }
 
@@ -92,6 +97,15 @@ func taskFromFlags(o opts) (newTask, error) {
 			return t, err
 		}
 	}
+	if o.every != "" || o.given["every"] {
+		if o.at == "" {
+			return t, errors.New("-every needs -at: the first time it comes; nothing stored")
+		}
+		if _, err := everyStep(o.every); err != nil {
+			return t, err
+		}
+		t.every = o.every
+	}
 	if o.at == "" {
 		return t, nil
 	}
@@ -111,18 +125,13 @@ type newTask struct {
 	under    string // -under, "" for none (SPEC T11)
 	kind     string // -kind, "" for none (SPEC T14)
 	points   int    // -points, 0 for none (SPEC T15)
+	every    string // -every, "" for a task that does not repeat (SPEC T32)
 }
 
 // taskAddWake adds the task, then starts the alarm when it is not running (SPEC A1). A start that fails is said and the
 // task stays stored: the next session start starts the alarm.
 func taskAddWake(db *sql.DB, dbPath string, t newTask) error {
-	if err := taskAdd(db, t, os.Stdout); err != nil {
-		return err
-	}
-	if err := wakeAlarm(dbPath); err != nil {
-		fmt.Fprintln(os.Stderr, "trace: the task is stored; the alarm did not start, the next session start will start it:", err)
-	}
-	return nil
+	return woken(dbPath, taskAdd(db, t, os.Stdout))
 }
 
 // taskAdd stores an open task tied to the message that asked for it (none with -self) and to the session that ran the
@@ -142,15 +151,10 @@ func taskAdd(db *sql.DB, t newTask, w io.Writer) error {
 	if err := sized(level, t.kind, t.points); err != nil {
 		return fmt.Errorf("%v; nothing stored", err)
 	}
-	at, zone := "", ""
-	if !t.due.IsZero() {
-		at = t.due.UTC().Format(time.RFC3339) // UTC, so times compare as text
-		_, off := t.due.Zone()
-		zone = offsetName(off) // the offset it was said in (SPEC A10)
-	}
-	res, err := db.Exec(`insert into task(text, due, zone, self, asked_event, created_at, added_session, level, parent_id, kind, points, rank)
-		values (?1, nullif(?2, ''), nullif(?6, ''), ?3, case when ?3 then null else `+newestTyped("?5")+` end, ?4, nullif(?5, ''), ?7, nullif(?8, 0), nullif(nullif(?9, ''), 'story'), nullif(?10, 0), `+rankSQL+`)`,
-		redacted(t.text), at, t.self, clockNow().UTC().Format(time.RFC3339), callerSession(db), zone, level, parent, t.kind, t.points)
+	at, zone := dueZone(t.due)
+	res, err := db.Exec(`insert into task(text, due, zone, self, asked_event, created_at, added_session, level, parent_id, kind, points, rank, every)
+		values (?1, nullif(?2, ''), nullif(?6, ''), ?3, case when ?3 then null else `+newestTyped("?5")+` end, ?4, nullif(?5, ''), ?7, nullif(?8, 0), nullif(nullif(?9, ''), 'story'), nullif(?10, 0), `+rankSQL+`, nullif(?11, ''))`,
+		redacted(t.text), at, t.self, clockNow().UTC().Format(time.RFC3339), callerSession(db), zone, level, parent, t.kind, t.points, t.every)
 	if err != nil {
 		return err
 	}
@@ -198,7 +202,10 @@ func taskClose(db *sql.DB, args []string, w io.Writer) error {
 		return fmt.Errorf("task %s is not an open task; nothing changed", args[1])
 	}
 	fmt.Fprintf(w, "task %s closed: %s\n", args[1], args[0])
-	return afterClose(db, args[0], args[1], w)
+	if err := afterClose(db, args[0], args[1], w); err != nil || args[0] != "done" {
+		return err
+	}
+	return nextOf(db, args[1], w) // a repeating task comes back (SPEC T32)
 }
 
 // afterClose meets the conditions on a task closed as done, or names the tasks that wait on one dropped (SPEC T5, T6).
@@ -282,7 +289,9 @@ func openTaskRows(db *sql.DB, and string, v noteView) (lines []string, idParent 
 
 // taskSection is the start block's list of open tasks, left out when there is none like any empty section, and what
 // the agent does with tasks, always, or the first task is never added (SPEC T3).
-func taskSection(db *sql.DB, w io.Writer, user string) error { return fitTasks(db, w, w, user, "", fitNone) }
+func taskSection(db *sql.DB, w io.Writer, user string) error {
+	return fitTasks(db, w, w, user, "", fitNone)
+}
 
 // fitTasks is taskSection with at most 5 open and every late task, or 3 of each from fitFewTasks on (SPEC B2), then
 // the short instruction, to tail, which the hook limit never cuts; the full guide is trace task help's (SPEC B1, B3).
@@ -334,6 +343,8 @@ func taskHelp(w io.Writer, user string) error {
 		"task then <id> \"<criterion>\" adds one later; task met <id> <n> meets one when the user says so, and task done needs every criterion met. "+
 		"task start <id> also puts a ready task in progress, and task stop <id> puts it back to to do. "+
 		"%s%s"+
+		"task show <id> prints a task whole, with every note; task at <id> \"<when>\" changes its time (\"\" for none). "+
+		"-every day|week|<n>d|<n>h with -at repeats a task: task done adds the next one, task drop ends it. "+
 		"When a sprint's review fires, go over each story left with the user "+
 		"(done, back to the backlog with task sprint out <id>, or into the next sprint), then task sprint close. "+
 		"Most conversations put nothing on the board: a question answered or work finished in the conversation is no task; "+

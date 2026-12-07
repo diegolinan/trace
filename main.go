@@ -83,7 +83,7 @@ func main() {
 type opts struct {
 	cmd, home, dbPath, projects, history, codexDir, host, notID, archive, scope, trigger, who, since, until, mode string
 	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
-	backupTo, from                                                                                                string
+	backupTo, from, every                                                                                         string
 	n                                                                                                             int
 	all, migrate, stop, self, decision, machine, allProjects, verbose, check                                      bool
 	after, needs, then                                                                                            listFlag
@@ -180,6 +180,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.under, "under", "", "task add: the open task one level up this one goes under (SPEC T11)")
 	fs.StringVar(&o.kind, "kind", "", "task add: a story's kind: story (default), bug, chore, spike or impediment (SPEC T14)")
 	fs.StringVar(&o.points, "points", "", "task add: a story's points: 1, 2, 3, 5, 8 or 13 (SPEC T15)")
+	fs.StringVar(&o.every, "every", "", "task add -at: repeat it: day, week, <n>d or <n>h; task done adds the next one (SPEC T32)")
 	fs.BoolVar(&o.self, "self", false, "task add: the agent adds it on its own; no message of the user asked for it")
 	fs.StringVar(&o.quote, "quote", "", "rule add: the user's words that set the rule, at least 3 or the whole message, as he typed them (SPEC D1)")
 	fs.BoolVar(&o.decision, "decision", false, "rule add: a decision about the work, not a rule of how to work (SPEC D1)")

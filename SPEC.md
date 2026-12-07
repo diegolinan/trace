@@ -606,6 +606,33 @@ code, not a model: it never infers, rewrites or summarises a note.
     launched them.
   - Test: `TestAgentToldAboutTaskNotes`.
 
+T29 to T32 came from a session on 2026-12-07: its agent tried `task note` with `-text`, as `task add` takes it, could
+not read a task's whole text or change its time, and re-created 9 tasks from clipped list lines, losing text; a daily
+check of parcel shipments was re-created by hand every day.
+
+- **T29. `task note -text`.** `trace task note -text "<what; where>" <id>` stores the same note as `task note <id>
+  "<what; where>"` (T25), refused the same way. `-text` and a quoted note together are refused, nothing stored. Flags
+  still go before the words (E6). Test: `TestTaskNoteTextFlag`.
+- **T30. `trace task show <id>`.** It prints one task whole, one field per line, open or closed: `task <id> (<open,
+  done or dropped>[, in progress]): <its whole text>`; then, when set, `due <time>` (in its stored offset, A10),
+  `level <level>` when not `task`, `kind <kind>`, `under task <parent>`, `every <interval>` (T32); then every note,
+  oldest first, `- <added, YYYY-MM-DD HH:MM in the computer's zone> <note>`. An unknown id fails: `task <id>: no such
+  task`. It records nothing. Test: `TestTaskShow`.
+- **T31. `trace task at <id> "<when>"`.** It changes an open task's time, read as `task add` reads `-at` and `-zone`
+  (A10, same refusals); `""` removes it. It clears the fire (announced_at, told_at, fire_state, fire_session,
+  fire_reason, holds, marker, and the sessions it was named in), so the alarm and the prompt hook fire it again at the
+  new time: this amends "a task fires once" (A1, A2, T4) for a task given a new time; the claim itself is unchanged. It
+  starts the alarm as `task add` does. A closed or unknown task, and `""` on a repeating task (T32), are refused and
+  nothing changes. It prints `task <id> at <time>`, or `task <id>: no time`. Not handled: a fire the alarm is
+  delivering at that very moment records its result afterwards. Tests: `TestTaskAt`, `TestTaskAtAndDoneStartAlarm`.
+- **T32. Repeating tasks.** `task add -every day|week|<n>d|<n>h` (n from 1 to 9999) needs `-at`; without it, or with any
+  other value, it is refused and nothing is stored. When `task done` closes a task with an interval, a new open task is
+  added with its text, level, kind, parent, zone, interval and the ask of the old one (asking message, `-self`, adding
+  session); its time is the old time advanced by the interval as many times as needed to be after now, at least once.
+  It prints `task <new id> added for <time> (every <interval>)` and starts the alarm. Conditions, criteria and points
+  are not carried. `task drop` ends the series. Each time is a fixed instant in the stored offset (A10): a daily time
+  does not follow daylight saving or travel. Tests: `TestTaskEvery`, `TestTaskAtAndDoneStartAlarm`.
+
 Pending, not built (2026-11-26): a "recently closed" section in the start block, with each closed task's outcome; and
 a Stop-hook reminder for a task worked on without a note.
 
@@ -722,7 +749,7 @@ reason (A9 matches the marker in every shape listed there).
   Settings > Date & Time > Automatic Time Zone), or tells the agent their zone. The README states this as a
   requirement, and says that a server or container's clock is not the user's zone. A one-time task is a fixed
   instant: 11:00 said at UTC-3 fires at 14:00 UTC wherever the user is then. (A time that follows the user matters
-  only for repeating tasks, which do not exist yet; it comes with them.) The echo of `task add` shows the time in
+  only for repeating tasks; T32's times are fixed instants too, and following the user is not decided yet.) The echo of `task add` shows the time in
   its offset, the time it is now in that offset, and how far away it is: "Tuesday 2026-11-18 11:00 (UTC-03:00);
   now Monday 23:00, in 12h", so a wrong day or zone is seen when the task is added; when the computer's offset at
   that instant differs, it adds the computer's time too: "here 06:00 (UTC-08:00)". `task list`, the start block,
@@ -746,7 +773,7 @@ reason (A9 matches the marker in every shape listed there).
   messages' times in UTC from another hook and nothing said the hour or the zone (Diego: "estamos mal o no tenemos
   reloj"). Test: `TestSessionKnowsTheTime`.
 
-Not decided yet: repeating tasks, and with them times that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
+Not decided yet: times of repeating tasks (T32) that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
 (`claude -p`, `codex exec`) for tasks the agent should do alone; an MCP entry point for adding tasks.
 
 ## D. The user's rules and decisions, recorded by the agent

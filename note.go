@@ -19,7 +19,7 @@ const noteCap = 3
 // taskNote stores a note on a task, open or closed, with when and the calling session; every note is kept (SPEC T25).
 func taskNote(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) != 3 || strings.TrimSpace(args[2]) == "" {
-		return usageError{errors.New(`task note needs a task id and the note, quoted: task note <id> "<what; where>"; nothing stored`)}
+		return usageError{errors.New(`task note needs a task id and the note, quoted: task note <id> "<what; where>" or task note -text "<what; where>" <id>, not both; nothing stored`)}
 	}
 	session, text := callerSession(db), clip(redacted(strings.Join(strings.Fields(args[2]), " ")), 300)
 	var n int
@@ -37,6 +37,15 @@ func taskNote(db *sql.DB, args []string, w io.Writer) error {
 	}
 	_, err = fmt.Fprintf(w, "task %s noted: %s\n", args[1], strconv.Quote(text))
 	return err
+}
+
+// noteArgs is task note's words, with -text as the note after the id (SPEC T29); -text with a quoted note too makes
+// one word too many, which taskNote refuses.
+func noteArgs(o opts) []string {
+	if !o.given["text"] {
+		return o.args
+	}
+	return append(o.args[:len(o.args):len(o.args)], o.text)
 }
 
 // noteView is which task lines show their task's newest note, and how (SPEC T26). The zero view shows none.
