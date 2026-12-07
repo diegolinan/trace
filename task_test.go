@@ -23,7 +23,7 @@ func tkRoot(t *testing.T, lines string) string {
 func tkWrite(t *testing.T, root, name, lines string) {
 	t.Helper()
 	dir := filepath.Join(root, "claude", "projects", "C--work-acme") // runTrace sets CLAUDE_CONFIG_DIR to root/claude (SPEC I13)
-	os.MkdirAll(dir, 0o755)
+	os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755) // a name may be s1/subagents/agent-a.jsonl
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(lines), 0o644); err != nil {
 		t.Fatal(err)
 	}

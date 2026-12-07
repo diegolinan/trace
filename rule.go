@@ -116,7 +116,7 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 // id and the quoted span in the user's own spelling; when none does, an error with the start of the user's last 3
 // messages.
 func ruleMessage(db *sql.DB, session string, quote []string, whole bool) (int64, string, error) {
-	id, said, last, err := quotedEvent(db, `speaker = 'user' and kind in `+ruleTypedKinds, session, quote, whole)
+	id, said, last, err := quotedEvent(db, `speaker = 'user' and kind in `+ruleTypedKinds, session, quote, whole, false)
 	if err != nil || said != "" {
 		return id, said, err
 	}
@@ -125,8 +125,10 @@ func ruleMessage(db *sql.DB, session string, quote []string, whole bool) (int64,
 
 // quotedEvent is the newest event of the session matching where whose words hold quote (with whole, are quote), as its
 // id and the quoted span in the event's own spelling; when none does, said is "" and last has the start of the newest 3.
-func quotedEvent(db *sql.DB, where, session string, quote []string, whole bool) (id int64, said string, last []string, err error) {
-	rows, err := db.Query(`select id, text from event where session_id = ? and `+where+` order by ts desc, id desc limit 500`, session)
+// The sessions searched are session alone, or with subagents also its subagents: a lesson's evidence may be a tool result a
+// subagent saw (SPEC L1); a rule's quote never comes from a subagent, whose prompt is the agent's words.
+func quotedEvent(db *sql.DB, where, session string, quote []string, whole, subagents bool) (id int64, said string, last []string, err error) {
+	rows, err := db.Query(`select id, text from event where (session_id = ? or (? and session_id in (select id from session where parent_id = ?))) and `+where+` order by ts desc, id desc limit 500`, session, subagents, session)
 	if err != nil {
 		return 0, "", nil, err
 	}

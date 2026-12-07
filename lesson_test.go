@@ -47,6 +47,21 @@ func TestLessonAdd(t *testing.T) {
 	}
 }
 
+// SPEC L1: a tool result of one of the calling session's subagents is evidence too (glofy-timeshift, 2026-12-07: a
+// subagent checked cordelia_get and the lesson was refused); a subagent's prompt is not a tool result, so rules keep
+// taking only the user's words.
+func TestLessonEvidenceFromSubagent(t *testing.T) {
+	root := lessonRoot(t)
+	tkWrite(t, root, "s1/subagents/agent-a.jsonl", mutLines(mutWith(mutToolResult("a1", 3, "y1", "path: raw/entries/2026-10-16_4ea60accd0b1.md version abc", false), "cwd", lsDir)))
+	out := tkTrace(t, root, "lesson", "add", "-text", "cordelia_get takes a bare raw id", "-evidence", "raw/entries/2026-10-16_4ea60accd0b1.md version abc")
+	if !strings.Contains(out, "recorded") {
+		t.Errorf("a subagent's tool result is evidence: %q", out)
+	}
+	if _, errOut, code := rdRun(t, root, "rule", "add", "-quote", "path: raw/entries/2026-10-16_4ea60accd0b1.md version abc"); code == 0 {
+		t.Errorf("a rule never quotes a subagent's tool result: %q", errOut)
+	}
+}
+
 // SPEC L1: every refusal stores nothing.
 func TestLessonRefusals(t *testing.T) {
 	root := lessonRoot(t)
