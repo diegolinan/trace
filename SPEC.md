@@ -794,6 +794,9 @@ The agent, which understands what the user meant, records each rule or decision 
   - **The message:** the newest message the user typed in the session that runs the command (prompt, steering, refusal or answer; never a program's or an accepted suggestion, I9, I12, I16) whose text contains the quote.
     - The quote must have at least 3 words, or be the whole message (D1b).
     - Accents and case do not count when matching.
+    - Nor does a word of punctuation only, such as `¡`, `¿.` or `—`, on either side; the quote as matched keeps it
+      (2026-12-08: TIMESHIFT could not quote Diego's "ya no usamos ni ¡ ni ¿", because the quote dropped those words
+      and the message kept them). Test: `TestQuoteSkipsPunctuationOnlyWords`.
   - **What is stored:** the message's event id, the quote as matched in the message, the kind, the session and the time.
   - **What is shown** is always the user's text, never the agent's: the quote as matched in the message, clipped to 250 characters. The rest of the message is not shown; the context is the end of the reply it answered (D4).
   - **It refuses and stores nothing when:**

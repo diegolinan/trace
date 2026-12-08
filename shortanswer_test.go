@@ -64,3 +64,14 @@ func TestTextTooLongSaysByHowMuch(t *testing.T) {
 		t.Errorf("200 characters with accents: %q", out)
 	}
 }
+
+// SPEC D1: a quote matches the message's words, and a word that is only punctuation ("¡", "¿.", "—") counts on
+// neither side; the recorded quote keeps the message's own spelling, signs included.
+func TestQuoteSkipsPunctuationOnlyWords(t *testing.T) {
+	msg := "Regla: EN CASTELLANO y en los mensajes a gente, en Argentina ya no usamos ni ¡ ni ¿. Hasta en los mails profesionales"
+	root := tkRoot(t, mutLines(mutUser("u1", 0, msg)))
+	out := tkTrace(t, root, "rule", "add", "-quote", msg)
+	if !strings.Contains(out, "rule 1 recorded") || !strings.Contains(out, "ni ¡ ni ¿. Hasta") {
+		t.Errorf("the whole message as the quote: %q", out)
+	}
+}

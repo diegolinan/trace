@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -147,19 +148,27 @@ func quotedEvent(db *sql.DB, where, session string, quote []string, whole, subag
 	return 0, "", last, rows.Err()
 }
 
-// quoteIn is the run of text's words that matches quote, folded, in text's own spelling, or "".
+// quoteIn is the run of text's words that matches quote, folded, in text's own spelling, or "". A word of punctuation
+// only ("¡", "¿.") counts on neither side, as in ruleWords; inside the run it is kept.
 func quoteIn(text string, quote []string) string {
-	if i := quoteAt(text, quote); i >= 0 {
-		return strings.Join(strings.Fields(text)[i:i+len(quote)], " ")
+	if i := quoteAt(text, quote); i >= 0 && len(quote) > 0 {
+		fields := strings.Fields(text)
+		var at []int // the fields that fold to a word
+		for j, f := range fields {
+			if ruleFold(f) != "" {
+				at = append(at, j)
+			}
+		}
+		return strings.Join(fields[at[i]:at[i+len(quote)-1]+1], " ")
 	}
 	return ""
 }
 
-// quoteAt is the index of the first of text's words where quote matches, folded, or -1.
+// quoteAt is the index, among text's folded words (ruleWords), of the first where quote matches, or -1.
 func quoteAt(text string, quote []string) int {
-	words := strings.Fields(text)
+	words := ruleWords(text)
 	for i := 0; i+len(quote) <= len(words); i++ {
-		if ruleMatch(words[i:i+len(quote)], quote) {
+		if slices.Equal(words[i:i+len(quote)], quote) {
 			return i
 		}
 	}
@@ -193,14 +202,6 @@ func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, 
 	return 0, rows.Err()
 }
 
-func ruleMatch(words, quote []string) bool {
-	for j, q := range quote {
-		if ruleFold(words[j]) != q {
-			return false
-		}
-	}
-	return true
-}
 
 // ruleWords are a quote's words, folded, with empty ones left out.
 func ruleWords(s string) []string {
