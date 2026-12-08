@@ -6,6 +6,35 @@ import (
 	"testing"
 )
 
+// SPEC E6: the refusal shows the command in the order trace takes it. The three forms agents ran in relay-store
+// between 2026-11-24 and 2026-12-06.
+func TestFlagAfterWordsShowsTheOrder(t *testing.T) {
+	root := t.TempDir()
+	h := filepath.ToSlash(filepath.Join(root, "other"))
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"task", "note", "751", "-home", h, "Cambio de Diego: es el 7/12"},
+			"trace task note -home " + h + " 751 'Cambio de Diego: es el 7/12'"},
+		{[]string{"task", "note", "-home", h, "521", "-text", "4/12: duda contestada"},
+			"trace task note -home " + h + " -text '4/12: duda contestada' 521"},
+		{[]string{"rule", "-home", h, "add", "-decision", "-quote", "Aparte no nos define eso... it's"},
+			"trace rule add -home " + h + ` -decision -quote 'Aparte no nos define eso... it'\''s'`},
+	} {
+		_, errOut, code := runTrace(t, root, "", nil, c.args...)
+		if code != 2 {
+			t.Errorf("%q: exit %d, want 2: %s", c.args, code, errOut)
+		}
+		if !strings.Contains(errOut, c.want) {
+			t.Errorf("%q: the message does not show\n  %s\ngot:\n  %s", c.args, c.want, errOut)
+		}
+		if exists(filepath.Join(root, "other")) || exists(filepath.Join(root, "trace")) {
+			t.Fatalf("%q: a home was created before the refusal", c.args)
+		}
+	}
+}
+
 // SPEC E6: a flag after the words is refused with exit 2, before any home is read or written; a word that only
 // starts with "-" stays a word; a hook still exits 0 with nothing on stdout.
 func TestFlagAfterWordsRefused(t *testing.T) {

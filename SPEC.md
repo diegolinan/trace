@@ -338,6 +338,15 @@ the project folder; nothing ran, and nothing said so.
     `--home`, `-home=X` and `-who=user`.
     - The command exits 2 before it reads config.json or opens a store, so nothing is read or written in any home.
     - The message names the flag and says where it goes.
+    - **It shows the command in the order trace takes it**, ready to run: `trace`, the command, its subcommand
+      (for task, rule and lesson, the first word that is not a flag or a flag's value), every flag with its value,
+      then the other words, each in its place. A word with anything but letters, digits and `_ . / : # = @ % + , -`
+      goes in single quotes. It is on the message's one line, so `2>&1 | tail -1`, which agents use, still shows
+      "nothing done". The refusal stays: nothing runs until the agent runs the command shown.
+    - **Why:** "right after the subcommand" sent agents to the wrong place. From 2026-11-24 to 2026-12-06, 10
+      commands in 6 relay-store sessions were refused, each costing a retry. One agent read the subcommand as `rule`
+      and put `-home` before `add` (`rule -home "$H" add -quote ...`). Two others put a flag after the task's id
+      (`task note 751 -home ...`, `task note -home ... 521 -text ...`). Test: `TestFlagAfterWordsShowsTheOrder`.
   - **What stays words:**
     - a word that starts with `-` but names no flag: `-5%`, `-5`, `-foo`, `-`;
     - one quoted word with a space in it, like `"-who user"`;

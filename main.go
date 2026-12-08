@@ -113,7 +113,7 @@ func parseArgs(cmd string, args []string) (opts, error) {
 	if cmd == "hook" {
 		onErr = flag.ContinueOnError
 	}
-	n := 0
+	given, n := args, 0
 	if subcommands[cmd] {
 		n = min(1, len(args)) // flag parsing stops at the first word, so the subcommand comes off first
 	}
@@ -124,7 +124,7 @@ func parseArgs(cmd string, args []string) (opts, error) {
 		return o, usageError{err} // only a hook gets here (ContinueOnError)
 	}
 	if f := flagAfterWords(fs); f != "" { // before any home is read (SPEC E6)
-		return o, usageError{fmt.Errorf("-%s comes after the words; put flags before them (for task, rule and lesson, right after the subcommand); nothing done", f)}
+		return o, usageError{fmt.Errorf("-%s comes after the words; put flags before them (for task, rule and lesson, right after the subcommand); nothing done; in that order it is: %s", f, inOrder(fs, cmd, given))}
 	}
 	o.args = append(sub, fs.Args()...)
 	o.given = map[string]bool{}
