@@ -236,7 +236,7 @@ Each memory is one folder, its home: `config.json`, `trace.db` and the raw copie
      - No part compacts shell output: the filters specified for that removed about nothing on measured sessions (SPEC W8).
 
      `config.json` records what install added (`added_to_settings`), and uninstall removes only that. For the request count and TRACE's health in Claude Code's status line, install prints a `statusLine` entry running `trace statusline` to add by hand; it never sets one.
-3. It prints your name and where to open your sessions, then runs the first import of your existing transcripts into the home, with the scope just saved. If that fails, the hooks stay installed and the command exits with an error that says how to retry. A new session there starts with a TRACE block; if you see none, you are in another folder or did not restart Claude Code.
+3. It prints your name and where to open your sessions, then runs the first import of your existing transcripts into the home, with the scope just saved. If that fails, the hooks stay installed and the command exits with an error that says how to retry. A new session there starts with TRACE's block. You do not see it yourself: ask the agent for its "Now:" line, which names TRACE. If it has none, you are in another folder or did not restart Claude Code.
 
 The hooks are user-wide, so they fire in every project. Outside the home's `scope` they do nothing: no import, no output. A session that started in scope keeps its memory after it `cd`s elsewhere.
 

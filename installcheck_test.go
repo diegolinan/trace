@@ -401,7 +401,7 @@ func TestInstallSaysWhereToStart(t *testing.T) {
 			}
 		}
 	}
-	const block = "a new session there starts with a TRACE block; if you see none, you are in another folder or did not restart the agent"
+	const block = `a new session there starts with TRACE's block (ask the agent for its "Now:" line, which names TRACE); if it has none, you are in another folder or did not restart the agent`
 	root := t.TempDir()
 	env := map[string]string{"_EXE": mmTraceExe(t, root)}
 	proj := filepath.Join(root, "proj")

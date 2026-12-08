@@ -238,7 +238,7 @@ func startHint(w io.Writer, old, name, where string) {
 	}
 	fmt.Fprintf(w, "the agents call you %s (config.json \"user\"; change it with install -user)\n", name)
 	fmt.Fprintln(w, where)
-	fmt.Fprintln(w, "a new session there starts with a TRACE block; if you see none, you are in another folder or did not restart the agent")
+	fmt.Fprintln(w, `a new session there starts with TRACE's block (ask the agent for its "Now:" line, which names TRACE); if it has none, you are in another folder or did not restart the agent`)
 }
 
 // planConfig is home's config.json with the keys in set changed and every other key kept; no change when each key

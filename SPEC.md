@@ -196,8 +196,12 @@ the project folder; nothing ran, and nothing said so.
   for Claude Code with `-folder`, "open your Claude Code sessions in <folder>: sessions started anywhere else do not
   use this memory", with a pointer to `trace stats` (H2); for Claude Code without it, that it runs in every folder and
   what it keeps; for Codex in agents mode, the folder whose AGENTS.md asks for it; in hooks mode, that the hooks run in
-  every Codex session and what this memory keeps. Then: "a new session there starts with a TRACE block; if you see
-  none, you are in another folder or did not restart the agent". Test: `TestInstallSaysWhereToStart`.
+  every Codex session and what this memory keeps. Then: "a new session there starts with TRACE's block (ask the
+  agent for its "Now:" line, which names TRACE); if it has none, you are in another folder or did not restart the
+  agent". The person does not see a hook's output, and the block has no title: its "Now:" line (A11) is the one line
+  every start block holds, a first one included, and it names TRACE. Until 2026-12-08 it promised "a TRACE block",
+  and ODR, testing an install, found no such words in the block. Tests: `TestInstallSaysWhereToStart`,
+  `TestSessionKnowsTheTime` (the block of a home with no session yet).
 - **U10. Uninstall asks nothing and checks no folder.** `trace uninstall` never asks for a name or a yes, and
   `-folder` is not checked for existing, scope or kind: it removes this home's hooks from that folder's settings if
   they are there. Test: `TestUninstallAsksNothing`.

@@ -18,6 +18,14 @@ func TestSessionKnowsTheTime(t *testing.T) {
 
 	db := rzDB(t)
 	cwd := t.TempDir()
+	// SPEC U9: install tells the person to ask for this line, so a home with no session yet has it too, naming TRACE.
+	var first strings.Builder
+	if err := hookBlockWith(db, "new", "startup", projectRole(cwd), "claude-code", cwd, "", &first); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(first.String(), want) || !strings.Contains(first.String(), "TRACE") {
+		t.Errorf("first start block lacks %q naming TRACE:\n%s", want, first.String())
+	}
 	rzSession(t, db, "s", projectRole(cwd), cwd, "2026-11-10T10:00:00Z", "2026-11-10T11:00:00Z", 60)
 	for _, host := range []string{"claude-code", "codex"} {
 		var b strings.Builder
