@@ -826,6 +826,15 @@ The agent, which understands what the user meant, records each rule or decision 
       shown as for any record (D4).
     - It refuses and stores nothing when a quote of 1 or 2 words has no `-text`, or matches no whole message, and when
       `-text` is longer than 200 characters.
+    - **A text too long** is refused with its length and what to cut: `rule add -text is 214 characters, at most 200:
+      cut 14 or more; nothing stored`. Characters are counted as the user sees them, so an accent is one.
+      - **Why:** an agent cannot count the characters of its own text. In one session of relay-store (bed97433,
+        2026-12-04 to 12-07) `rule add` was refused 24 times with "rule add -text is at most 200 characters; nothing
+        stored", for texts of a little over 200 to about 330 characters. The agent had written the limit into its own summary
+        ("`-text` is at most 200 characters") and still went over. Each refusal costs another call with a text cut by
+        guess, and sometimes a second refusal: on 2026-12-06, within five minutes, #589 was recorded at the second
+        call and #590 at the third. The limit stays; only the refusal says by how much.
+      - **Test:** `TestTextTooLongSaysByHowMuch`.
     - **Why:** Diego, 2026-12-03: an agent asked "¿lo guardo?", he answered "sí", and the record was refused for having
       fewer than 3 words; "podes inventar vos la respuesta ... vos por detras create la respuesta que quieras". D's
       rule that TRACE shows the user's words, never the agent's, still holds for the quote: the agent's text is

@@ -89,7 +89,8 @@ func ruleFlagsCheck(o opts, words int, short bool) error {
 	case words == 0 || short && o.text == "":
 		return usageError{errors.New(`rule add needs -quote "<the user's words>", at least 3 words of one message, or a whole message of 1 or 2 words with -text "<what it decided>"; nothing stored`)}
 	case len([]rune(o.text)) > 200:
-		return usageError{errors.New(`rule add -text is at most 200 characters; nothing stored`)}
+		n := len([]rune(o.text))
+		return usageError{fmt.Errorf(`rule add -text is %d characters, at most 200: cut %d or more; nothing stored`, n, n-200)}
 	}
 	if _, err := regexp.Compile(o.about); err != nil {
 		return usageError{fmt.Errorf("-about %q is not a regexp (%v); nothing stored", o.about, err)}

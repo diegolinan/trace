@@ -47,3 +47,20 @@ func TestShortAnswerRecordedWithTheAgentsReading(t *testing.T) {
 		t.Error("the agent is not told how to record a short answer (D9)")
 	}
 }
+
+// SPEC D1b: a -text over 200 characters is refused with its length and how much to cut, counted in characters, not
+// bytes, so the agent shortens it once.
+func TestTextTooLongSaysByHowMuch(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "el número final siempre lo voy a poner yo")))
+	text := strings.Repeat("ó", 214)
+	_, errOut, code := rdRun(t, root, "rule", "add", "-quote", "el número final", "-text", text)
+	if code == 0 {
+		t.Fatal("a -text of 214 characters was accepted")
+	}
+	if want := "rule add -text is 214 characters, at most 200: cut 14 or more; nothing stored"; !strings.Contains(errOut, want) {
+		t.Errorf("refusal %q, want %q", errOut, want)
+	}
+	if out := tkTrace(t, root, "rule", "add", "-quote", "el número final", "-text", strings.Repeat("ó", 200)); !strings.Contains(out, "rule 1 recorded") {
+		t.Errorf("200 characters with accents: %q", out)
+	}
+}
