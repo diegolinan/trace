@@ -68,7 +68,7 @@ func TestTaskNoteStored(t *testing.T) {
 	}
 }
 
-// SPEC T25: every refusal stores nothing; the cap is 3 notes per task and session.
+// SPEC T25: every refusal stores nothing; a session notes a task as often as it needs (no cap since 2026-12-08, #77).
 func TestTaskNoteRefusals(t *testing.T) {
 	root := tnRoot(t)
 	tkTrace(t, root, "task", "add", "-text", "call the bank")
@@ -90,10 +90,10 @@ func TestTaskNoteRefusals(t *testing.T) {
 		tkTrace(t, root, "task", "note", "1", "note "+strconv.Itoa(i))
 	}
 	out, errOut, code := runTrace(t, root, "", map[string]string{"CLAUDE_CODE_SESSION_ID": "s1"}, "task", "note", "1", "a fourth")
-	if code == 0 || count() != "3" || !strings.Contains(errOut, "nothing stored") {
+	if code != 0 || count() != "4" {
 		t.Errorf("a fourth note from the session: exit %d, %s stored\n%s%s", code, count(), out, errOut)
 	}
-	if _, errOut, code := runTrace(t, root, "", map[string]string{"CLAUDE_CODE_SESSION_ID": "s2"}, "task", "note", "1", "from another session"); code != 0 || count() != "4" {
+	if _, errOut, code := runTrace(t, root, "", map[string]string{"CLAUDE_CODE_SESSION_ID": "s2"}, "task", "note", "1", "from another session"); code != 0 || count() != "5" {
 		t.Errorf("another session's note: exit %d, %s stored\n%s", code, count(), errOut)
 	}
 }

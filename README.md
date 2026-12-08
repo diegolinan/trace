@@ -344,7 +344,7 @@ trace task help                   the full guide to the board the agent reads be
 trace task sizes                  the last 20 stories closed as done with points: points, kind, time from started (else added) to done
 trace task then <id> "<criterion>"  add a criterion of done to an open task later
 trace task note <id> "<what; where>"  note on a task, open or closed, what came out of it or where its state lives;
-                                  the newest note shows, older ones are kept; 3 per task and session
+                                  the newest note shows, older ones are kept
 trace task under <id> <parent|none>  move an open task under another open task one level up, or out of its parent
 trace task level <id> <level>     change an open task's level, keeping its parent one level up and its children one down
 trace task met <id> <n>           condition or criterion n of a task is met (a -needs, a -then, or an -after whose

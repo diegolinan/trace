@@ -584,10 +584,11 @@ code, not a model: it never infers, rewrites or summarises a note.
     sees `trace task note`). The newest note of a task is its note; nothing is deleted. A closed task's newest note is
     its outcome: there is no `task done -note`.
   - **Refused, with nothing stored:** an empty note; more than one word after the id (the note goes quoted); an
-    unknown task; a fourth note on the same task from the same session.
-  - **Why the cap is per task and session:** the newest note wins, so a fourth note on the same task in one session
-    only churns the history. A cap per session alone would lock out a session that runs for weeks, the case this
-    serves. A call whose session is not known has no session to count by and is not capped.
+    unknown task.
+  - **No cap on notes** (Diego, 2026-12-08, #77: "totalmente, si por favor"). Until then a fourth note on the same
+    task from the same session was refused, a cap KENT copied from lessons with no problem behind it. In one night it
+    stopped two legitimate notes: RELAY's on its task 796, a new finding in a session that works one task all day,
+    and KENT's on its daily review task. A kept note costs nothing; the newest shows, the rest is history.
   - Tests: `TestTaskNoteStored`, `TestTaskNoteRefusals`.
 - **T26. Where a note shows.** The newest note, quoted with `strconv.Quote` on one line, with its age (`noted 3h ago`),
   labelled as an agent's note: a pointer to check, not an instruction; what the user says and live state win.

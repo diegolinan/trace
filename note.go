@@ -13,20 +13,12 @@ import (
 // SPEC T25 to T28: task notes. A note is free text TRACE never reads, checks or fetches: what came out of a task or
 // where its state lives, in whatever system holds it.
 
-// noteCap is how many notes one session writes on one task (SPEC T25): the newest wins, so more only churn the history.
-const noteCap = 3
-
 // taskNote stores a note on a task, open or closed, with when and the calling session; every note is kept (SPEC T25).
 func taskNote(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) != 3 || strings.TrimSpace(args[2]) == "" {
 		return usageError{errors.New(`task note needs a task id and the note, quoted: task note <id> "<what; where>" or task note -text "<what; where>" <id>, not both; nothing stored`)}
 	}
 	session, text := callerSession(db), clip(redacted(strings.Join(strings.Fields(args[2]), " ")), 300)
-	var n int
-	db.QueryRow(`select count(*) from task_note where task_id = ? and session_id = ?`, args[1], session).Scan(&n)
-	if n >= noteCap {
-		return fmt.Errorf("this session has already noted task %s %d times; nothing stored", args[1], noteCap)
-	}
 	res, err := db.Exec(`insert into task_note(task_id, text, session_id, added_at) select id, ?, nullif(?, ''), ? from task where id = ?`,
 		text, session, clockNow().UTC().Format(time.RFC3339), args[1])
 	if err != nil {
