@@ -293,7 +293,36 @@ func migrate(db *sql.DB) error {
 	if err := mendRedaction(db); err != nil {
 		return err
 	}
-	return mendWorkerPrompts(db)
+	if err := mendWorkerPrompts(db); err != nil {
+		return err
+	}
+	return mendNewSecretKinds(db)
+}
+
+// mendNewSecretKinds runs once per store (user_version 3 to 4): the kinds of secret added to redact on 2026-12-09
+// (SPEC P1) are removed from the text stored outside events before.
+// shortcut: events stored before keep these kinds; scanning every event of a 1.1 GB store at open took about 2 minutes,
+// a hook's whole time, and found none (2026-12-09). Mend events in the background import if one is ever found.
+func mendNewSecretKinds(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow("pragma user_version").Scan(&v); err != nil || v >= 4 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, tc := range [][2]string{{"check_run", "target"}, {"check_run", "output"}, {"loaded_text", "text"},
+		{"claude_instructions", "files"}, {"codex_instructions", "text"}, {"card", "text"}} {
+		if err := redactColumn(tx, tc[0], tc[1]); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("pragma user_version = 4"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // mendWorkerPrompts runs once per store (user_version 2 to 3): what a program wrote in a session it started was

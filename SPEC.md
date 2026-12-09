@@ -41,6 +41,10 @@ folder. TRACE behaves the same with it or without it.
   command and its output), the instruction files it copies, and the rule cards all pass through it. The raw copies
   are byte copies and are not redacted (README). A store made before this rule is redacted once when opened. Tests:
   `TestNoSecretInTheStore`, which looks in every text column of every table, and `TestOldRowsRedacted`.
+  Secrets that stand alone count too: GitHub fine-grained tokens, Slack webhooks, SendGrid and Mailgun keys, Google
+  OAuth client secrets and database URLs with a password (found missing on 2026-12-09 against ECC's sanitizer). Test:
+  `TestRedactsStandaloneSecrets`. A store from before loses them once when opened, outside events (`TestOldStoreLosesNewSecretKinds`);
+  events stored before keep them: scanning every event at open took about 2 minutes on a 1.1 GB store and found none.
 - **P2.** An event's `redacted` field names every kind of secret removed from it, from its text and from its tool
   input alike, each kind once, in the order `redact` checks them. Test: `TestRedactedNamesEveryKind`.
 - **P3.** With a `scope`, the raw copy of Claude Code's prompt log (`raw/.claude/history.jsonl.gz`) holds only the
