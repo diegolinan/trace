@@ -786,6 +786,12 @@ reason (A9 matches the marker in every shape listed there).
   Why: on 2026-12-03 a compacted session told Diego it was 7:40 in the morning at 4:40 UTC-3; it had read his
   messages' times in UTC from another hook and nothing said the hour or the zone (Diego: "estamos mal o no tenemos
   reloj"). Test: `TestSessionKnowsTheTime`.
+- **A11a. Every prompt carries the time.** The prompt hook's output starts with "Now: Wednesday 2026-12-09 08:04
+  (UTC-03:00)." on every prompt, even when it has nothing else to say; a tool call does not get it. Why: on
+  2026-12-09 a session whose last hour was the compaction's 17:39 of the day before read Diego's 08:04 message as
+  night, told him "tomorrow" for a call that same day and wrote "in the small hours" into Cora (Diego: "TRACE tiene
+  que ser time-aware y Cora tambien... mas que nadie", TRACE #85). Only where the prompt hook is installed (it is
+  optional, U-items). Test: `TestSessionKnowsTheTime`; every prompt test checks it through `withoutNow`.
 
 Not decided yet: times of repeating tasks (T32) that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
 (`claude -p`, `codex exec`) for tasks the agent should do alone; an MCP entry point for adding tasks.

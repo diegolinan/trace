@@ -148,12 +148,12 @@ func TestCodexHookContract(t *testing.T) {
 	// The card by tokens: no token count on disk yet (Codex writes the response's count after PostToolUse runs)
 	// gives nothing; the first count is the baseline; a jump of factor × the card's size brings the card.
 	prompt := map[string]any{"hook_event_name": "UserPromptSubmit", "turn_id": "t4", "prompt": "go on"}
-	if out := run(prompt); len(out) != 0 {
-		t.Errorf("no token count yet, but printed %s", out)
+	if got := withoutNow(t, "UserPromptSubmit", decodeCodex(t, "UserPromptSubmit", run(prompt))); got != "" {
+		t.Errorf("no token count yet, but printed %s", got)
 	}
 	write(1000)
-	if out := run(prompt); len(out) != 0 {
-		t.Errorf("the baseline call printed %s", out)
+	if got := withoutNow(t, "UserPromptSubmit", decodeCodex(t, "UserPromptSubmit", run(prompt))); got != "" {
+		t.Errorf("the baseline call printed %s", got)
 	}
 	write(1000 + 200000)
 	// Inside a subagent (as captured: session_id the parent's, agent_id and transcript_path the child's,

@@ -159,12 +159,20 @@ func anyCheckApplies(in hookInput, cs []check) bool {
 func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer) error {
 	store := &lazyStore{path: dbPath}
 	defer store.close()
-	parts := slices.DeleteFunc([]string{dueTasks(in, host, store), checksAfter(in, checks, store), promptNet(in, store),
+	parts := slices.DeleteFunc([]string{promptNow(in), dueTasks(in, host, store), checksAfter(in, checks, store), promptNet(in, store),
 		decidedBefore(in, role, store), dueCard(in, role, host, store)}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
 		return nil
 	}
 	return contextOut(w, in.Event, clip(strings.Join(parts, "\n\n"), 9500))
+}
+
+// promptNow is the time for a prompt, which the host stamps with none (SPEC A11a); a tool call gets "".
+func promptNow(in hookInput) string {
+	if in.Event != "UserPromptSubmit" {
+		return ""
+	}
+	return "Now: " + showAt(clockNow(), time.Local) + "." // the start block says the zone rule once; this stays short
 }
 
 // checksAfter is what the checks after a tool call found, when checks run in this folder (SPEC G6: the session's own

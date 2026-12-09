@@ -49,7 +49,21 @@ func smHook(t *testing.T, in hookInput, dbPath string, checks bool) string {
 	if err := json.Unmarshal(w.Bytes(), &out); err != nil || out.Hook.Text == "" {
 		t.Fatalf("hook output %q: %v", w.String(), err)
 	}
-	return out.Hook.Text
+	return withoutNow(t, in.Event, out.Hook.Text)
+}
+
+// withoutNow checks that a prompt's output starts with the time (SPEC A11a) and returns the rest, so tests about the
+// other parts read only those.
+func withoutNow(t *testing.T, event, text string) string {
+	t.Helper()
+	if event != "UserPromptSubmit" {
+		return text
+	}
+	if !strings.HasPrefix(text, "Now: ") { // the minute may tick between the hook and here, so only its shape
+		t.Fatalf("prompt output does not start with the time: %q", text)
+	}
+	_, rest, _ := strings.Cut(text, "\n\n")
+	return rest
 }
 
 func smExists(p string) bool { _, err := os.Stat(p); return err == nil }

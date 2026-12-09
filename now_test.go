@@ -38,6 +38,14 @@ func TestSessionKnowsTheTime(t *testing.T) {
 	}
 
 	dbPath, _ := ruleNetStore(t, 0)
+	// A11a: every prompt too, since the host stamps none; a tool call does not.
+	if got := promptNow(hookInput{Event: "UserPromptSubmit"}); got != "Now: "+showAt(now, time.Local)+"." {
+		t.Errorf("prompt's time: %q", got)
+	}
+	alarmPrompt(t, dbPath, "s1") // smHook checks that a prompt's output starts with it
+	if got := smHook(t, hookInput{Event: "PostToolUse", SessionID: "s1", Cwd: cwd}, dbPath, false); strings.Contains(got, "Now: ") {
+		t.Errorf("a tool call got the time: %q", got)
+	}
 	for _, host := range []string{"claude-code", "codex"} {
 		var w strings.Builder
 		if err := compactCard(hookInput{Event: "SessionStart", Source: "compact", SessionID: "s1"}, dbPath, "r", host, &w); err != nil {
