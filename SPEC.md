@@ -816,6 +816,19 @@ The agent, which understands what the user meant, records each rule or decision 
     - `-replaces` names an id that is not in force.
 
     When no message matches, it prints the start of the user's last 3 messages.
+  - **A quote from an accepted suggestion.** When no message the user typed matches but a suggestion he accepted in
+    the session does (I12), the refusal says so and lists no other messages: `those words are from a suggestion the
+    model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the
+    user's rule, and no other message stands in for it; nothing stored`. Whether an accepted suggestion may back a
+    decision is not decided here; I12 still holds.
+    - **Why:** on 2026-12-08 every refusal of the kind "no message of the user in this session holds those words"
+      in relay-store's bed97433 (four: "dale, proponele 3 y 3", "si, dale así y mandalo", "si, dale, armalo y
+      mandalo", "no, todavía no. decile que arranque") and both in the session that builds TRACE ("si, que ODR
+      escriba en Cora") quoted a suggestion the user had accepted, word for word. The refusal said no message held
+      them and listed older messages, so the agent tied three decisions to messages that do not hold them: #690 to
+      the message before, with a reading that says "Diego aceptó después proponer 3 + 3", #693, and #695 to a
+      question of the user's ("que te parece a vos... que nos hace mas sentido para el inventario?").
+    - **Test:** `TestQuoteFromAnAcceptedSuggestionSaysSo`.
   - **Two rules in one message** (D1a).
     - **Spans:** a quote's span is the run of the message's words it matches, at its first match.
     - **Different spans:** two quotes from one message whose spans do not overlap are both stored, so a message

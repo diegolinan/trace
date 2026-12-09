@@ -65,6 +65,29 @@ func TestTextTooLongSaysByHowMuch(t *testing.T) {
 	}
 }
 
+// SPEC D1, I12: a quote that only an accepted suggestion holds is refused by saying so, with no older messages to pick
+// from instead, so the agent does not tie the decision to a message that does not hold it.
+func TestQuoteFromAnAcceptedSuggestionSaysSo(t *testing.T) {
+	root := tkRoot(t, mutLines(
+		mutUser("u1", 0, "hagamoslo de 10 con los dos que nos interesan"),
+		mutUser("u2", 1, "dale, proponele 3 y 3", "promptSource", "suggestion_accepted"),
+	))
+	_, errOut, code := rdRun(t, root, "rule", "add", "-decision", "-quote", "dale, proponele 3 y 3", "-text", "proponer 3 y 3")
+	if code == 0 {
+		t.Fatal("a quote from an accepted suggestion was recorded")
+	}
+	if want := "those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule, and no other message stands in for it; nothing stored"; !strings.Contains(errOut, want) {
+		t.Errorf("refusal %q, want %q", errOut, want)
+	}
+	if strings.Contains(errOut, "hagamoslo") {
+		t.Errorf("the refusal offers an older message in its place: %q", errOut)
+	}
+	_, errOut, _ = rdRun(t, root, "rule", "add", "-quote", "nada de esto dijo", "-text", "x")
+	if !strings.Contains(errOut, "no message of the user in this session holds those words") || !strings.Contains(errOut, "hagamoslo") {
+		t.Errorf("a quote nobody wrote: %q", errOut)
+	}
+}
+
 // SPEC D1: a quote matches the message's words, and a word that is only punctuation ("¡", "¿.", "—") counts on
 // neither side; the recorded quote keeps the message's own spelling, signs included.
 func TestQuoteSkipsPunctuationOnlyWords(t *testing.T) {

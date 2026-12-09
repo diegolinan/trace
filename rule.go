@@ -116,11 +116,17 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 
 // ruleMessage is the newest message of the user in the session whose words hold quote (with whole, are quote), as its
 // id and the quoted span in the user's own spelling; when none does, an error with the start of the user's last 3
-// messages.
+// messages, or that only an accepted suggestion holds them (I12), with no messages to quote in its place.
 func ruleMessage(db *sql.DB, session string, quote []string, whole bool) (int64, string, error) {
 	id, said, last, err := quotedEvent(db, `speaker = 'user' and kind in `+ruleTypedKinds, session, quote, whole, false)
 	if err != nil || said != "" {
 		return id, said, err
+	}
+	if _, s, _, err := quotedEvent(db, `speaker = 'user' and kind = 'suggestion'`, session, quote, whole, false); err != nil || s != "" {
+		if err != nil {
+			return 0, "", err
+		}
+		return 0, "", errors.New("those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule, and no other message stands in for it; nothing stored")
 	}
 	return 0, "", fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))
 }
