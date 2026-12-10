@@ -360,6 +360,14 @@ the project folder; nothing ran, and nothing said so.
     - one quoted word with a space in it, like `"-who user"`;
     - the values of `-text`, `-quote` and the other flags.
   - **Hooks:** a hook still exits 0 with nothing on stdout.
+- **E7. Asking for help gets help.** `trace help` (also `-h`, `-help` and `--help`) prints the list of commands to
+  stdout and exits 0, with no home and even when config.json is broken, as E3. The list is the one a bare `trace`
+  prints to stderr with exit 2, and it names `task help`, the guide to the board (B1). The usage `trace task`
+  prints with no subcommand, or an unknown one, names `help` too. **Why:** in the transcripts read on 2026-12-10,
+  `trace help` and `trace --help` were refused as `unknown command` 7 times in 3 sessions (an agent in 02_Articulos
+  ran `trace help` to "See how TRACE adds task notes"); agents ran a bare `trace task` 18 times in 8 sessions to
+  "Show TRACE task subcommands", and its list did not name `task help`, which the start block asks them to read. Tests:
+  `TestHelpCommand`, `TestTaskAddRefusesABadTime`.
   - **Why:** on 2026-11-23 an agent ran `trace search "<words>" -who user -home <another memory>`. The flags were read
     as search words, so with no `-home` the search opened the default memory (another project's) and showed that
     project's private conversations. Nothing warned it. Diego, asked if that was a bug: "si". Parsing the flags

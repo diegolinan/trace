@@ -27,7 +27,7 @@ func cmdTask(o opts) error {
 		run = taskCommands[o.args[0]]
 	}
 	if run == nil {
-		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id> or list`)}
+		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list or help (the guide to the board)`)}
 	}
 	if o.args[0] == "at" && len(o.args) == 3 {
 		o.at = o.args[2] // read as task add reads -at, with -zone (SPEC T31)

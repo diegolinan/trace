@@ -150,6 +150,7 @@ func TestTaskAddRefusesABadTime(t *testing.T) {
 		{[]string{"task", "add", "-at", "2026-11-16 15:00"}, "-text"},
 		{[]string{"task"}, "task needs add"},
 		{[]string{"task", "remind"}, "task needs add"},
+		{[]string{"task"}, "help (the guide to the board)"}, // SPEC E7
 	} {
 		if _, errOut, code := runTrace(t, root, "", nil, c.args...); code == 0 || !strings.Contains(errOut, c.says) {
 			t.Errorf("trace %s: exit %d, stderr %q; want a refusal that says %q", strings.Join(c.args, " "), code, errOut, c.says)

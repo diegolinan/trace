@@ -34,6 +34,7 @@
 //	                        red badge when this session's memory is failing (SPEC Y3)
 //	trace tools refresh | apply [<tool>...] | restore [<tool>...]   tools left out of the request (SPEC W9)
 //	trace version          the installed version (also -version, --version)
+//	trace help             this list of commands (also -h, -help, --help); trace task help: the guide to the board
 package main
 
 import (
@@ -47,14 +48,21 @@ import (
 	"time"
 )
 
+// usage is the list of commands: on stderr with exit 2 for a bare trace, on stdout for trace help (SPEC E7).
+const usage = "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore [-from <dest>/<host>] | backup [-check] | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list|help (task help: the guide to the board) | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version | help"
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore [-from <dest>/<host>] | backup [-check] | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
 	if isVersionArg(cmd) { // before the home and config.json, so it answers even when they are broken (SPEC E3)
 		fmt.Println(versionString(version, buildInfo()))
+		return
+	}
+	if cmd == "help" || cmd == "-h" || cmd == "-help" || cmd == "--help" { // as E3: no home, no config.json (SPEC E7)
+		fmt.Println(usage)
 		return
 	}
 	o, err := parseArgs(cmd, os.Args[2:])
