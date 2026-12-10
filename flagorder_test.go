@@ -11,16 +11,17 @@ import (
 func TestFlagAfterWordsShowsTheOrder(t *testing.T) {
 	root := t.TempDir()
 	h := filepath.ToSlash(filepath.Join(root, "other"))
+	hw := shellWord(h) // CI temp paths hold ~ (RUNNER~1), which goes in quotes
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"task", "note", "751", "-home", h, "Cambio de Diego: es el 7/12"},
-			"trace task note -home " + h + " 751 'Cambio de Diego: es el 7/12'"},
+			"trace task note -home " + hw + " 751 'Cambio de Diego: es el 7/12'"},
 		{[]string{"task", "note", "-home", h, "521", "-text", "4/12: duda contestada"},
-			"trace task note -home " + h + " -text '4/12: duda contestada' 521"},
+			"trace task note -home " + hw + " -text '4/12: duda contestada' 521"},
 		{[]string{"rule", "-home", h, "add", "-decision", "-quote", "Aparte no nos define eso... it's"},
-			"trace rule add -home " + h + ` -decision -quote 'Aparte no nos define eso... it'\''s'`},
+			"trace rule add -home " + hw + ` -decision -quote 'Aparte no nos define eso... it'\''s'`},
 	} {
 		_, errOut, code := runTrace(t, root, "", nil, c.args...)
 		if code != 2 {
