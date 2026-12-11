@@ -117,6 +117,10 @@ func TestDecisionFromAnAcceptedSuggestion(t *testing.T) {
 	if got := mutStr(t, db, `select e.kind || ':' || e.text from rule r join event e on e.id = r.event_id`); got != "suggestion:si, dale" {
 		t.Errorf("tied to %q, not the newest message, the suggestion", got)
 	}
+	// relay-store, 2026-12-10: 10 of 11 such decisions were recorded but missing from rule list
+	if list := tkTrace(t, root, "rule", "list", "-all"); !strings.Contains(list, "(sent by accepting a suggestion)") {
+		t.Errorf("rule list leaves out a decision from a suggestion: %q", list)
+	}
 }
 
 // SPEC D1: a quote matches the message's words, and a word that is only punctuation ("¡", "¿.", "—") counts on

@@ -301,8 +301,9 @@ func ruleList(db *sql.DB, o opts, w io.Writer) error {
 	return rows.Err()
 }
 
-// ruleUsersSQL keeps the records whose message is still the user's (SPEC D2).
-const ruleUsersSQL = `e.speaker = 'user' and e.kind in ` + ruleTypedKinds
+// ruleUsersSQL keeps the records whose message is still the user's (SPEC D2); a decision's may be a suggestion the
+// user accepted (D1, I12).
+const ruleUsersSQL = `e.speaker = 'user' and (e.kind in ` + ruleTypedKinds + ` or e.kind = 'suggestion' and r.decision)`
 
 func ruleKind(decision bool) string {
 	if decision {
