@@ -72,11 +72,11 @@ func TestQuoteFromAnAcceptedSuggestionSaysSo(t *testing.T) {
 		mutUser("u1", 0, "hagamoslo de 10 con los dos que nos interesan"),
 		mutUser("u2", 1, "dale, proponele 3 y 3", "promptSource", "suggestion_accepted"),
 	))
-	_, errOut, code := rdRun(t, root, "rule", "add", "-decision", "-quote", "dale, proponele 3 y 3", "-text", "proponer 3 y 3")
+	_, errOut, code := rdRun(t, root, "rule", "add", "-quote", "dale, proponele 3 y 3", "-text", "proponer 3 y 3")
 	if code == 0 {
-		t.Fatal("a quote from an accepted suggestion was recorded")
+		t.Fatal("a rule from an accepted suggestion was recorded")
 	}
-	if want := "those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule, and no other message stands in for it; nothing stored"; !strings.Contains(errOut, want) {
+	if want := "those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule (as a decision, with -decision, it is), and no other message stands in for it; nothing stored"; !strings.Contains(errOut, want) {
 		t.Errorf("refusal %q, want %q", errOut, want)
 	}
 	if strings.Contains(errOut, "hagamoslo") {
@@ -85,6 +85,37 @@ func TestQuoteFromAnAcceptedSuggestionSaysSo(t *testing.T) {
 	_, errOut, _ = rdRun(t, root, "rule", "add", "-quote", "nada de esto dijo", "-text", "x")
 	if !strings.Contains(errOut, "no message of the user in this session holds those words") || !strings.Contains(errOut, "hagamoslo") {
 		t.Errorf("a quote nobody wrote: %q", errOut)
+	}
+}
+
+// SPEC D1, I12: when the newest message holding the quote is an accepted suggestion, an older typed message with the
+// same words never stands in for it (relay-store, 2026-12-10: "si, dale" tied to a "Si, dale" of two days before).
+func TestNewerSuggestionIsNotTiedToAnOlderTypedMessage(t *testing.T) {
+	root := tkRoot(t, mutLines(
+		mutUser("u1", 0, "Si, dale"),
+		mutUser("u2", 1, "si, dale", "promptSource", "suggestion_accepted"),
+	))
+	if _, errOut, code := rdRun(t, root, "rule", "add", "-quote", "si, dale", "-text", "el Periodista lee Facebook"); code == 0 || !strings.Contains(errOut, "those words are from a suggestion the model wrote") {
+		t.Errorf("a rule tied to the older typed message instead of refusing the newer suggestion: %d %q", code, errOut)
+	}
+}
+
+// SPEC D1, I12 (Diego, 2026-12-10: "nono, hacelo asi", TRACE #95): a decision may come from a suggestion the user
+// accepted, the newest that holds the words, and its record says so; a rule never does.
+func TestDecisionFromAnAcceptedSuggestion(t *testing.T) {
+	root := tkRoot(t, mutLines(
+		mutUser("u1", 0, "Si, dale"),
+		mutUser("u2", 1, "si, dale", "promptSource", "suggestion_accepted"),
+	))
+	if out := tkTrace(t, root, "rule", "add", "-decision", "-quote", "si, dale", "-text", "el Periodista lee Facebook"); !strings.Contains(out, "rule 1 recorded") {
+		t.Fatalf("a decision from an accepted suggestion: %q", out)
+	}
+	db := tkStore(t, root)
+	if got := mutStr(t, db, `select reading from rule`); got != "el Periodista lee Facebook (sent by accepting a suggestion)" {
+		t.Errorf("the record does not say it came from a suggestion: %q", got)
+	}
+	if got := mutStr(t, db, `select e.kind || ':' || e.text from rule r join event e on e.id = r.event_id`); got != "suggestion:si, dale" {
+		t.Errorf("tied to %q, not the newest message, the suggestion", got)
 	}
 }
 

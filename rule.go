@@ -65,9 +65,14 @@ func ruleAdd(db *sql.DB, o opts, w io.Writer) error {
 		return err
 	}
 	session := callerSession(db)
-	ev, said, err := ruleMessage(db, session, quote, short)
+	ev, said, err := ruleMessage(db, session, quote, short, o.decision)
 	if err != nil {
 		return err
+	}
+	var kind string
+	db.QueryRow(`select kind from event where id = ?`, ev).Scan(&kind)
+	if kind == "suggestion" { // the record says the user sent it by accepting the model's words (SPEC D1, I12)
+		o.text = strings.TrimSpace(o.text + " (sent by accepting a suggestion)")
 	}
 	if o.replaces != "" && !inForce(db, "rule", o.replaces) {
 		return fmt.Errorf("rule %s is not in force; nothing stored", o.replaces)
@@ -117,16 +122,23 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 // ruleMessage is the newest message of the user in the session whose words hold quote (with whole, are quote), as its
 // id and the quoted span in the user's own spelling; when none does, an error with the start of the user's last 3
 // messages, or that only an accepted suggestion holds them (I12), with no messages to quote in its place.
-func ruleMessage(db *sql.DB, session string, quote []string, whole bool) (int64, string, error) {
-	id, said, last, err := quotedEvent(db, `speaker = 'user' and kind in `+ruleTypedKinds, session, quote, whole, false)
-	if err != nil || said != "" {
-		return id, said, err
+func ruleMessage(db *sql.DB, session string, quote []string, whole, decision bool) (int64, string, error) {
+	// one search over both: an older typed message never stands in for a newer suggestion with the same words
+	id, said, last, err := quotedEvent(db, `speaker = 'user' and (kind in `+ruleTypedKinds+` or kind = 'suggestion')`, session, quote, whole, false)
+	if err != nil {
+		return 0, "", err
 	}
-	if _, s, _, err := quotedEvent(db, `speaker = 'user' and kind = 'suggestion'`, session, quote, whole, false); err != nil || s != "" {
-		if err != nil {
+	var kind string
+	if said != "" {
+		if err := db.QueryRow(`select kind from event where id = ?`, id).Scan(&kind); err != nil {
 			return 0, "", err
 		}
-		return 0, "", errors.New("those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule, and no other message stands in for it; nothing stored")
+	}
+	if said != "" && (kind != "suggestion" || decision) { // a decision may be an accepted suggestion (#95)
+		return id, said, nil
+	}
+	if said != "" {
+		return 0, "", errors.New("those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule (as a decision, with -decision, it is), and no other message stands in for it; nothing stored")
 	}
 	return 0, "", fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))
 }

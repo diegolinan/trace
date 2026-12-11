@@ -281,7 +281,7 @@ the project folder; nothing ran, and nothing said so.
   with speaker `program`, as I9 does for Claude Code. Test: `TestCodexProgramThreadsAreNotTheUsers`.
 - **I12.** A Claude Code prompt the user sent by accepting a suggestion the model wrote (`promptSource`
   `suggestion_accepted`) is stored with kind `suggestion`. The start block shows it as one, and it never counts as a
-  refusal or rule the user stated. Test: `TestAcceptedSuggestionIsNotTheUsersWords`.
+  refusal or rule the user stated. It may back a decision, and that record says so (D1). Test: `TestAcceptedSuggestionIsNotTheUsersWords`.
 - **I16.** In a session a program started (I9), a denied tool call and an answer to a question are the program's,
   like its prompts: they are never shown or counted as refusals or rules the user stated. A newcomer's
   `claude -p` on 2026-11-19 had two permission denials shown as the user's last words. Test:
@@ -831,8 +831,15 @@ The agent, which understands what the user meant, records each rule or decision 
   - **A quote from an accepted suggestion.** When no message the user typed matches but a suggestion he accepted in
     the session does (I12), the refusal says so and lists no other messages: `those words are from a suggestion the
     model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the
-    user's rule, and no other message stands in for it; nothing stored`. Whether an accepted suggestion may back a
-    decision is not decided here; I12 still holds.
+    user's rule, and no other message stands in for it; nothing stored`. The same holds when an older typed
+    message has the same words: the newest message that holds them is the one (relay-store, 2026-12-10 21:32: "si,
+    dale", an accepted suggestion, was tied to a typed "Si, dale" of 2026-12-08 11:03; test
+    `TestNewerSuggestionIsNotTiedToAnOlderTypedMessage`). With `-decision` the suggestion is recorded, the
+    newest message that holds the words, and its reading ends "(sent by accepting a suggestion)": Diego, 2026-12-10,
+    after being told that on that day alone seven of his short answers in relay-store were accepted suggestions
+    ("si, subilos", "si, a 224.900"...) and none reached TRACE, and that he sometimes edits one before sending it:
+    "nono, hacelo asi" (TRACE #95, KENT's board). A rule from a suggestion is still refused. Test:
+    `TestDecisionFromAnAcceptedSuggestion`.
     - **Why:** on 2026-12-08 every refusal of the kind "no message of the user in this session holds those words"
       in relay-store's bed97433 (four: "dale, proponele 3 y 3", "si, dale así y mandalo", "si, dale, armalo y
       mandalo", "no, todavía no. decile que arranque") and both in the session that builds TRACE ("si, que ODR
