@@ -21,6 +21,12 @@ func TestInScope(t *testing.T) {
 		{`D:\Work\other`, `D:\Work\acme, D:\Work\other`, true}, // a list
 		{`D:\Work\third`, `D:\Work\acme,D:\Work\other`, false},
 		{`D:\Work\third`, " , ", false}, // only separators: nothing, never everything
+		// U6a: "!" leaves a folder out of a scope that holds it, whatever the order
+		{`D:\Projects\Artículos Diego`, `D:\Projects\Artículos Diego, !D:\Projects\Artículos Diego\02_Articulos`, true},
+		{"D--Projects-Art-culos-Diego-02-Articulos", `D:\Projects\Artículos Diego, !D:\Projects\Artículos Diego\02_Articulos`, false},
+		{`D:\Projects\Artículos Diego\02_Articulos`, `!D:\Projects\Artículos Diego\02_Articulos,D:\Projects\Artículos Diego`, false},
+		{`D:\Work\acme`, "!other", true}, // only exclusions: every other folder
+		{`D:\Work\other`, "!other", false},
 	} {
 		if got := inScope(c.folder, c.scope); got != c.want {
 			t.Errorf("inScope(%q, %q) = %v", c.folder, c.scope, got)

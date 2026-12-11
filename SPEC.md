@@ -185,6 +185,12 @@ the project folder; nothing ran, and nothing said so.
   project outside its own scope. The first import uses the scope config.json holds after the install, as I2 does for
   Codex. A home that install creates gets a `.gitignore` holding `*`, so a home inside a repository is not
   committed. Test: `TestInstallFolderSavesScope`.
+- **U6a. A scope can leave a folder out.** A scope entry that starts with `!` names a folder kept out even when
+  another entry holds it, whatever their order: `D:\Projects\Articles, !D:\Projects\Articles\02_Film` keeps the
+  first folder and everything under it but the second, which then belongs to no session, alarm or import of this
+  home. A scope of exclusions only keeps every other folder. Entries match as the others do (a part of the folder's
+  name). Diego, 2026-12-11, giving FILM a home of its own apart from ARTICLES, whose scope held FILM's folder (TRACE
+  #104). Test: `TestInScope`.
 - **U7. A scope that would mislead is refused.** With nothing written, install refuses: a `-folder` that is the
   memory's home, a volume root, the user's home folder or a system temp root (I4); a `-folder` outside `-scope`; a
   `-folder` for a home with no scope whose hooks the user settings already run (it would narrow a memory of every

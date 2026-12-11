@@ -194,13 +194,21 @@ func inScope(folder, scope string) bool {
 	if strings.TrimSpace(scope) == "" {
 		return true
 	}
-	name := folderName(folder)
+	name, in, only := folderName(folder), false, true
 	for _, s := range strings.Split(scope, ",") {
-		if s = strings.TrimSpace(s); s != "" && strings.Contains(name, folderName(s)) {
-			return true
+		s = strings.TrimSpace(s)
+		if out, ok := strings.CutPrefix(s, "!"); ok { // U6a: a folder left out wins over any entry that holds it
+			if out = strings.TrimSpace(out); out != "" && strings.Contains(name, folderName(out)) {
+				return false
+			}
+			continue
+		}
+		if s != "" {
+			only = false
+			in = in || strings.Contains(name, folderName(s))
 		}
 	}
-	return false
+	return in || only && strings.Contains(scope, "!")
 }
 
 // projectRole is the role of a folder when no roles are configured: its own folder name, so the resume block
