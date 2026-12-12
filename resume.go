@@ -190,6 +190,7 @@ func startText(db *sql.DB, sid, source, role, host, cwd string, first bool, f fi
 	b.section("The last replies (verbatim, clipped, newest last)",
 		`select ts, 'reply', text from event where session_id = ? and speaker = 'assistant' and kind = 'reply' order by seq desc limit 4`,
 		c.replyClip, s.id)
+	b.then(func() error { return sessionTaskSection(db, w, s.id, cwd, c.tasks) })
 	if !recorded { // the word-pattern section, until the store has its first record (SPEC D4)
 		b.then(func() error { return refusals(db, w, user, host, role, cwd) })
 	}
@@ -201,7 +202,7 @@ func startText(db *sql.DB, sid, source, role, host, cwd string, first bool, f fi
 			`select e.ts, 'pin', e.text from anchor a join event e on e.id = a.event_id where a.type = 'pin' order by e.ts desc limit 5`,
 			300)
 	}
-	b.then(func() error { return fitTasks(db, w, tail, user, cwd, f) })
+	b.then(func() error { return fitTasks(db, w, tail, user, cwd, s.id, f) })
 	if b.err != nil {
 		return b.err
 	}
@@ -219,7 +220,7 @@ func firstText(db *sql.DB, w io.Writer, user, cwd string, wrote, first bool, f f
 	if !wrote {
 		writeInstructions(w, user)
 	}
-	if err := fitTasks(db, w, w, user, cwd, f); err != nil {
+	if err := fitTasks(db, w, w, user, cwd, "", f); err != nil {
 		return err
 	}
 	_, err := io.WriteString(w, nowLine())

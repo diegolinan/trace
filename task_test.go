@@ -364,3 +364,49 @@ func TestFirstSessionGetsBoardInstructions(t *testing.T) {
 		t.Errorf("first start block names a session that never ran:\n%s", got)
 	}
 }
+
+// SPEC T3a: after a restart the start block lists the open tasks the resumed session added, started or noted, apart
+// from the board's most important ones, which in a home many sessions share are mostly other sessions' (RELAY,
+// 2026-12-12: of 141 open tasks the block showed 2, neither the core's).
+func TestStartBlockShowsResumedSessionsTasks(t *testing.T) {
+	rzNoRoles(t)
+	db := rzDB(t)
+	cwd := t.TempDir()
+	rzSession(t, db, "other", projectRole(cwd), cwd, "2026-11-10T08:00:00Z", "2026-11-10T09:00:00Z", 60)
+	rzSession(t, db, "core", projectRole(cwd), cwd, "2026-11-10T10:00:00Z", "2026-11-10T11:00:00Z", 60)
+	rzEvent(t, db, "core", 1, "2026-11-10T10:00:00Z", "user", "prompt", "segui con el backlog")
+	for i := 0; i < 6; i++ {
+		tkTask(t, db, "OTHERS_TASK", "", "2026-11-10T08:0"+string(rune('0'+i))+":00Z", "other", 0)
+	}
+	rzExec(t, db, "update task set added_session = 'other'")
+	tkTask(t, db, "CORE_ADDED", "", "2026-11-10T10:01:00Z", "core", 1)
+	rzExec(t, db, "update task set added_session = 'core' where text = 'CORE_ADDED'")
+	tkTask(t, db, "CORE_NOTED", "", "2026-11-10T08:30:00Z", "other", 0)
+	rzExec(t, db, "update task set added_session = 'other' where text = 'CORE_NOTED'")
+	rzExec(t, db, "insert into task_note(task_id, text, session_id, added_at) select id, 'state', 'core', '2026-11-10T10:30:00Z' from task where text = 'CORE_NOTED'")
+	b := rzBlock(t, db, cwd)
+	_, sec, ok := strings.Cut(b, "### Open tasks that session added, started or noted")
+	if !ok {
+		t.Fatalf("no section of the resumed session's tasks:\n%s", b)
+	}
+	sec, _, _ = strings.Cut(sec, "###")
+	if !strings.Contains(sec, "CORE_ADDED") || !strings.Contains(sec, "CORE_NOTED") || strings.Contains(sec, "OTHERS_TASK") {
+		t.Fatalf("want only core's tasks:\n%s", sec)
+	}
+	if !strings.Contains(sec, "task list core") {
+		t.Errorf("no command for the whole list:\n%s", sec)
+	}
+}
+
+// SPEC T3a: trace task list <session> lists only that session's open tasks.
+func TestTaskListOneSession(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "MINE")
+	all := tkTrace(t, root, "task", "list")
+	if !strings.Contains(all, "MINE") {
+		t.Fatalf("task list: %s", all)
+	}
+	if got := tkTrace(t, root, "task", "list", "nosuchsession"); strings.Contains(got, "MINE") || !strings.Contains(got, "No open tasks that session nosuchsession") {
+		t.Errorf("another session's tasks listed: %s", got)
+	}
+}

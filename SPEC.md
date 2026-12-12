@@ -418,6 +418,13 @@ sees a board, only an agent that remembers and asks.
   asking the user. Test: `TestStartBlockShowsOpenTasks`. These instructions, and the one on recording rules, are in
   every start block, also the first one in a folder with no earlier session, so the first session can use the board
   from its first message (2026-11-22, Diego: "Dale! Si!"). Test: `TestFirstSessionGetsBoardInstructions`.
+- **T3a. The resumed session's own tasks.** Before the board's list, the start block lists the open tasks the session
+  it resumes added, started, moved or noted (at most 5, 3 from B2's step 2; most important first), with the command
+  for all of them, `trace task list <session>`, which lists one session's open tasks by its id or the start of it.
+  In a home many sessions share, the board's most important tasks are mostly other sessions': on 2026-12-12 RELAY's
+  core restarted after Diego closed it by mistake, its block showed 2 of 141 open tasks, both for January and neither
+  the core's, and its 101 had to be rebuilt by hand (Diego: "podes arreglarlo ahora", TRACE #109). Test:
+  `TestStartBlockShowsResumedSessionsTasks`.
 - **T4.** On the first user prompt after a task's time, the prompt hook adds one line naming the task, its time
   and the words that asked for it. Each task is fired once (A2); an announced task stays open until closed, and
   until it is told or closed every other session is shown it once (A7). Test:

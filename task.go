@@ -53,7 +53,7 @@ type taskCommand func(db *sql.DB, o opts, t newTask) error
 // taskCommands are the task subcommands by name.
 var taskCommands = map[string]taskCommand{
 	"add":  func(db *sql.DB, o opts, t newTask) error { return taskAddWake(db, o.dbPath, t) },
-	"list": func(db *sql.DB, o opts, t newTask) error { return taskList(db, os.Stdout) },
+	"list": func(db *sql.DB, o opts, t newTask) error { return taskList(db, os.Stdout, o.args[1:]) },
 	"board": func(db *sql.DB, o opts, t newTask) error {
 		return taskBoard(db, filepath.Join(filepath.Dir(o.dbPath), "board.html"), os.Stdout)
 	},
@@ -222,8 +222,20 @@ func afterClose(db *sql.DB, how, task string, w io.Writer) error {
 
 // taskList prints every open task as a tree, children indented under their parent, each group in its order
 // (SPEC T13, T17).
-func taskList(db *sql.DB, w io.Writer) error {
-	tree, err := openTree(db, wholeNotes)
+func taskList(db *sql.DB, w io.Writer, args []string) error {
+	if len(args) > 0 { // one session's tasks (SPEC T3a)
+		lines, err := openTasks(db, sessionTasks(args[0]))
+		if err != nil {
+			return err
+		}
+		if len(lines) == 0 {
+			_, err = fmt.Fprintf(w, "No open tasks that session %s added, started or noted.\n", args[0])
+			return err
+		}
+		_, err = fmt.Fprintln(w, strings.Join(lines, "\n"))
+		return err
+	}
+	tree, err := openTree(db, "", wholeNotes)
 	if err != nil {
 		return err
 	}
@@ -237,8 +249,8 @@ func taskList(db *sql.DB, w io.Writer) error {
 
 // openTree is every open task's line in tree order, indented two spaces a level (SPEC T13, T17), with notes as v shows
 // them (T26).
-func openTree(db *sql.DB, v noteView) ([]string, error) {
-	lines, rows, err := openTaskRows(db, "", v)
+func openTree(db *sql.DB, and string, v noteView) ([]string, error) {
+	lines, rows, err := openTaskRows(db, and, v)
 	tree := make([]string, 0, len(lines))
 	order, depth := treeOrder(column(rows, 0), column(rows, 1))
 	for k, i := range order {
@@ -254,6 +266,39 @@ func column(rows [][2]int64, c int) []int64 {
 		out[i] = r[c]
 	}
 	return out
+}
+
+// sessionTasks is openTasks' condition for the tasks a session (its id, or the start of it) added, started, moved or
+// noted (SPEC T3a). Anything but letters, digits and dashes is dropped, so the id never reaches SQL as code.
+func sessionTasks(sid string) string {
+	p := strings.Map(func(r rune) rune {
+		if r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return -1
+	}, sid)
+	if p == "" {
+		return " and 0"
+	}
+	return fmt.Sprintf(" and (coalesce(t.added_session, '') like '%[1]s%%' or coalesce(t.started_session, '') like '%[1]s%%' or coalesce(t.moved_session, '') like '%[1]s%%'"+
+		" or t.id in (select task_id from task_note where session_id like '%[1]s%%'))", p)
+}
+
+// sessionTaskSection lists the open tasks the resumed session worked on, at most max, and the command for all of them
+// (SPEC T3a): in a home many sessions share, the board's most important tasks are mostly other sessions'.
+func sessionTaskSection(db *sql.DB, w io.Writer, sid, cwd string, max int) error {
+	lines, _, err := openTaskRows(db, sessionTasks(sid), notesIn(cwd))
+	if err != nil || len(lines) == 0 {
+		return err
+	}
+	short := sid[:min(8, len(sid))]
+	if more := len(lines) - max; more > 0 {
+		lines = append(lines[:max], fmt.Sprintf("…and %d more (%s)", more, traceCmd("task list", " "+short)))
+	} else {
+		lines = append(lines, "(all of them: "+traceCmd("task list", " "+short)+")")
+	}
+	_, err = fmt.Fprintf(w, "### Open tasks that session added, started or noted (its work, most important first)\n%s\n\n", strings.Join(lines, "\n"))
+	return err
 }
 
 // openTasks are the open tasks that also meet the condition and (a SQL "and ..." on task t, or ""), in order (SPEC
@@ -290,14 +335,18 @@ func openTaskRows(db *sql.DB, and string, v noteView) (lines []string, idParent 
 // taskSection is the start block's list of open tasks, left out when there is none like any empty section, and what
 // the agent does with tasks, always, or the first task is never added (SPEC T3).
 func taskSection(db *sql.DB, w io.Writer, user string) error {
-	return fitTasks(db, w, w, user, "", fitNone)
+	return fitTasks(db, w, w, user, "", "", fitNone)
 }
 
 // fitTasks is taskSection with at most 5 open and every late task, or 3 of each from fitFewTasks on (SPEC B2), then
 // the short instruction, to tail, which the hook limit never cuts; the full guide is trace task help's (SPEC B1, B3).
 // Notes show to a session in cwd (SPEC T26).
-func fitTasks(db *sql.DB, w, tail io.Writer, user, cwd string, f fit) error {
-	lines, err := openTree(db, notesIn(cwd))
+func fitTasks(db *sql.DB, w, tail io.Writer, user, cwd, sid string, f fit) error {
+	not := ""
+	if sid != "" { // the resumed session's own tasks are listed above (SPEC T3a)
+		not = " and not (1" + sessionTasks(sid) + ")"
+	}
+	lines, err := openTree(db, not, notesIn(cwd))
 	if err != nil {
 		return err
 	}
