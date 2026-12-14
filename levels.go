@@ -128,8 +128,13 @@ func recordMove(db *sql.DB, set string, value any, id string) error {
 	return err
 }
 
-// taskUnder moves an open task under another open task one level up, or out of its parent with none (SPEC T11).
+// taskUnder moves an open task under another open task one level up, or out of its parent with none (SPEC T11), in
+// one write transaction, so the parent it checks is still open when the task moves.
 func taskUnder(db *sql.DB, args []string, w io.Writer) error {
+	return checkedTx(db, w, func(w io.Writer) error { return moveUnder(db, args, w) })
+}
+
+func moveUnder(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) < 3 {
 		return usageError{errors.New("task under needs a task id and a parent id or none")}
 	}
@@ -160,8 +165,12 @@ func taskUnder(db *sql.DB, args []string, w io.Writer) error {
 }
 
 // taskLevel changes an open task's level, keeping its parent one level up and its open children one level down
-// (SPEC T10).
+// (SPEC T10), in one write transaction, so the parent and children it checks do not move meanwhile.
 func taskLevel(db *sql.DB, args []string, w io.Writer) error {
+	return checkedTx(db, w, func(w io.Writer) error { return setLevel(db, args, w) })
+}
+
+func setLevel(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) < 3 {
 		return usageError{errors.New("task level needs a task id and a level")}
 	}

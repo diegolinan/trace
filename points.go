@@ -94,8 +94,12 @@ func taskPoints(db *sql.DB, args []string, w io.Writer) error {
 }
 
 // resize sets one size column of an open task as change says (set, "<column> = <expression of ?>", with value), unless
-// change refuses, and prints what it said.
+// change refuses, and prints what it said, in one write transaction, so the level it checks does not change meanwhile.
 func resize(db *sql.DB, id string, w io.Writer, change func(level, kind string, points int) (set string, value any, said string, err error)) error {
+	return checkedTx(db, w, func(w io.Writer) error { return setSize(db, id, w, change) })
+}
+
+func setSize(db *sql.DB, id string, w io.Writer, change func(level, kind string, points int) (set string, value any, said string, err error)) error {
 	level, kind, points, err := openSize(db, id)
 	if err != nil {
 		return fmt.Errorf("%v; nothing changed", err)

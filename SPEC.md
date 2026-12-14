@@ -479,7 +479,11 @@ sees a board, only an agent that remembers and asks.
   unmet one as `then <n>: "<words>"`, exits 1 and changes nothing. `task drop` closes a task whatever its criteria.
   `task start` prints, after its verdict, the task's unmet criteria as `done when: then <n>: "<words>"; ...`, so
   the agent knows what done means before it starts. `trace task help` (B1) tells the agent about `-then`, `task then` and
-  that `task done` needs every criterion met. Tests: `TestDoneRefusedUntilThenMet`, `TestTaskStartShowsDoneWhen`.
+  that `task done` needs every criterion met. `task done` and `drop` check criteria and open children inside their
+  write transaction, and `task add -under`, `task under`, `task level`, `task kind` and `task points` check the level, parent and children
+  inside theirs, so nothing another
+  writer adds meanwhile slips past a check. Tests: `TestDoneRefusedUntilThenMet`, `TestTaskStartShowsDoneWhen`,
+  `TestDoneSeesCriterionAddedWhileWaiting`.
 
 Levels and parents are under the hood (T10 to T13). The user never hears of epics, stories, tasks, subtasks, ids
 or a board, and is never asked to pick a level or a parent: the agent decides both from what the user says, and

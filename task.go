@@ -134,9 +134,15 @@ func taskAddWake(db *sql.DB, dbPath string, t newTask) error {
 	return woken(dbPath, taskAdd(db, t, os.Stdout))
 }
 
-// taskAdd stores an open task tied to the message that asked for it (none with -self) and to the session that ran the
-// command, and prints its id and the time as understood.
+// taskAdd is addTask in one write transaction, so the parent it checks is still open when the task is stored; a failed
+// write of the confirmation is no error, which would skip the alarm's start.
 func taskAdd(db *sql.DB, t newTask, w io.Writer) error {
+	return checkedTx(db, w, func(w io.Writer) error { return addTask(db, t, w) })
+}
+
+// addTask stores an open task tied to the message that asked for it (none with -self) and to the session that ran the
+// command, and prints its id and the time as understood.
+func addTask(db *sql.DB, t newTask, w io.Writer) error {
 	if strings.TrimSpace(t.text) == "" {
 		return errors.New(`task add needs -text "<what>"; nothing stored`)
 	}
@@ -187,14 +193,15 @@ func taskClose(db *sql.DB, args []string, final bool, w io.Writer) error {
 	if len(args) < 2 {
 		return usageError{fmt.Errorf("task %s needs a task id", args[0])}
 	}
-	if open := openChildren(db, args[1]); open != "" {
-		return fmt.Errorf("task %s has open tasks under it: %s; ask the user about each one; nothing changed", args[1], open)
-	}
-	if unmet := criteriaText(db, args[1]); args[0] == "done" && unmet != "" {
-		return fmt.Errorf("task %s is not done: %s; nothing changed", args[1], unmet)
-	}
 	session := callerSession(db)
-	return writeTx(db, w, func(w io.Writer) error {
+	// The checks run in the write transaction, so no criterion or child added meanwhile slips past them.
+	return checkedTx(db, w, func(w io.Writer) error {
+		if open := openChildren(db, args[1]); open != "" {
+			return fmt.Errorf("task %s has open tasks under it: %s; ask the user about each one; nothing changed", args[1], open)
+		}
+		if unmet := criteriaText(db, args[1]); args[0] == "done" && unmet != "" {
+			return fmt.Errorf("task %s is not done: %s; nothing changed", args[1], unmet)
+		}
 		res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = ?2, closed_event = `+newestTyped("?4")+` where id = ?3 and closed_at is null`,
 			clockNow().UTC().Format(time.RFC3339), args[0], args[1], session)
 		if err != nil {

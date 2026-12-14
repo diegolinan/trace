@@ -543,6 +543,15 @@ func openBrief(path string) (*sql.DB, error) {
 	return driver.Open("file:" + filepath.ToSlash(path) + "?mode=rw&_pragma=busy_timeout(1000)")
 }
 
+// checkedTx is writeTx for a command that checks then writes (SPEC T8): a failed write of what it printed is no error,
+// as it was before these commands ran in one transaction, since the change is stored.
+func checkedTx(db *sql.DB, w io.Writer, fn func(w io.Writer) error) error {
+	var out bytes.Buffer
+	err := writeTx(db, &out, fn)
+	w.Write(out.Bytes())
+	return err
+}
+
 // writeTx runs fn's writes as one transaction on the store's single connection, and shows what fn printed only after
 // the commit: a write that fails half way stores nothing and announces nothing (Codex review 2026-12-13, TRACE 2-3).
 func writeTx(db *sql.DB, w io.Writer, fn func(w io.Writer) error) (err error) {

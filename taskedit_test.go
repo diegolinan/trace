@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -169,6 +170,32 @@ func TestTaskEvery(t *testing.T) {
 	tkTrace(t, root, "task", "done", "3")
 	if got := mutStr(t, db, "select group_concat(id || ' ' || coalesce(due, ''), ', ') from task where closed_at is null"); got != "4 2030-01-08T10:00:00Z" {
 		t.Errorf("after drop and an early done, open tasks: %q", got)
+	}
+}
+
+// SPEC T8: a criterion another writer adds while task done waits for the store is seen, so the task stays open: the
+// checks run in done's write transaction, not before it.
+func TestDoneSeesCriterionAddedWhileWaiting(t *testing.T) {
+	root := tnRoot(t)
+	tkTrace(t, root, "task", "add", "-text", "ship the parcels")
+	holder, closer := tkStore(t, root), tkStore(t, root)
+	if _, err := holder.Exec("begin immediate"); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- taskClose(closer, []string{"done", "1"}, false, io.Discard) }()
+	time.Sleep(500 * time.Millisecond) // done is now waiting for the lock holder keeps
+	if _, err := holder.Exec("insert into task_condition(task_id, n, done_when) values (1, 1, 'the buyer has them')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec("commit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "not done") {
+		t.Errorf("done with a criterion added meanwhile: %v", err)
+	}
+	if open := mutStr(t, holder, "select closed_at is null from task where id = 1"); open != "1" {
+		t.Error("the task closed with its criterion unmet")
 	}
 }
 
