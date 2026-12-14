@@ -23,6 +23,7 @@ type config struct {
 	Claude     *bool      `json:"claude"`      // false: never read Claude Code transcripts or history.jsonl
 	User       string     `json:"user"`        // the person's name in the text the agents read; empty: "the user"
 	Roles      []roleRule `json:"roles"`       // named folders; empty: every folder is its own project
+	Shared     []string   `json:"shared"`      // folders many sessions share at once, each its own role (SPEC G4a)
 	RelayTools []string   `json:"relay_tools"` // tool-name prefixes whose results are another agent's words
 	// Anchors adds tags beside path and url: name -> regexp, for example a ticket id. Matches are kept as
 	// written.

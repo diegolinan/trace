@@ -91,7 +91,7 @@ func main() {
 type opts struct {
 	cmd, home, dbPath, projects, history, codexDir, host, notID, archive, scope, trigger, who, since, until, mode string
 	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
-	backupTo, from, every                                                                                         string
+	backupTo, from, every, session                                                                                         string
 	n                                                                                                             int
 	all, migrate, stop, self, decision, machine, allProjects, verbose, check                                      bool
 	after, needs, then                                                                                            listFlag
@@ -166,6 +166,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.host, "host", "", "install, uninstall (required), hook (default claude-code), resume (default codex): claude-code or codex")
 	fs.StringVar(&o.folder, "folder", "", "install, uninstall -host claude-code: that folder's .claude/settings.local.json instead of the user settings (SPEC H1)")
 	fs.StringVar(&o.notID, "not", "", "resume: a session id to leave out (default: the session written to in the last two minutes)")
+	fs.StringVar(&o.session, "session", "", "resume: where this session stopped, by its id or the start of it (a shared folder lists them, SPEC G4a)")
 	fs.StringVar(&o.archive, "archive", "", "raw copies folder (empty: no copy; default <data>/raw)")
 	fs.StringVar(&o.scope, "scope", "", "folders in scope, comma-separated (empty: all; default from config)")
 	fs.StringVar(&o.trigger, "trigger", "manual", "what started this import (hook name)")
@@ -455,8 +456,22 @@ func cmdResume(o opts) error {
 		return err
 	}
 	defer db.Close()
+	if o.given["session"] { // the session named, never a guess, even when the value came out empty (SPEC G4a)
+		id, err := sessionIn(db, o.host, cwd, o.session)
+		if err != nil {
+			return err
+		}
+		// its own role and folder pick the rules, not the folder the command ran in
+		db.QueryRow("select role, coalesce(cwd, ?) from session where id = ?", cwd, id).Scan(&role, &cwd)
+		var buf strings.Builder
+		if err := resumeBlock(db, id, "resume", role, o.host, cwd, &buf); err != nil {
+			return err
+		}
+		fmt.Print(buf.String())
+		return nil
+	}
 	skip := o.notID
-	if skip == "" {
+	if skip == "" && !sharedFolder(cwd) { // shared: a guess could hide the session just closed, the one wanted
 		skip = liveSession(db, o.host, role)
 	}
 	var buf strings.Builder

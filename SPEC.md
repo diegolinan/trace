@@ -18,6 +18,15 @@ folder. TRACE behaves the same with it or without it.
   folder inside F. It never shows a session from a sibling or a parent folder, even one whose name starts the same
   (`site-old` is not inside `site`). The rules the user set, listed in that block, come from the same sessions. With
   configured roles, the role decides, as before. Test: `TestStartBlockFolderOrInside`.
+- **G4a.** A folder config names in `shared` (absolute paths) is one many sessions use at once, each its own role,
+  told apart only by names that change. There a new session's start block (startup or clear) does not show the newest
+  session, mostly another role's: it lists the newest 10 that ran in the folder or inside it (helper agents left out),
+  each with its id, every name it had (newest first, redacted, clipped), when it was last active and the open tasks
+  it touched, and the command `trace resume -host <host> -session <id>`, which shows where that session stopped.
+  `-session` takes an id or its start, of a session of this host that ran in this folder and is not kept out; none,
+  several or an empty value is an error, never a guess. A resumed session still shows itself. Names cannot decide
+  alone: a role's session closed by mistake can come back under another name ("Shop" then "Shop - Core"). Tests:
+  `TestSharedFolderStartBlockLists`, `TestUnsharedFolderKeepsNewest`, `TestSessionInFolder`.
 - **G5.** TRACE does not detect or verify commit ids. A hexadecimal string is text, found by search like any word.
   No `commit` anchor is stored. A `repo` key in config.json and the `-repo` flag are accepted and ignored, so a
   hook written for an older TRACE keeps working. A path anchor is the path as written, with `\` read as `/`, never
