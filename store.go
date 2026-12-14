@@ -298,6 +298,12 @@ func migrate(db *sql.DB) error {
 	if err := mendWorkerPrompts(db); err != nil {
 		return err
 	}
+	// Sessions the prompt log stored before their transcript kept host prompt-log, so no start block, list or
+	// -session found them (SPEC I21): any event read from a Claude Code transcript says whose it is.
+	if _, err := db.Exec(`update session set host = 'claude-code' where host = 'prompt-log'
+		and exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id and f.host = 'claude-code')`); err != nil {
+		return err
+	}
 	return mendNewSecretKinds(db)
 }
 

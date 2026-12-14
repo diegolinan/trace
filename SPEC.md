@@ -334,6 +334,11 @@ the project folder; nothing ran, and nothing said so.
 - **I20.** `trace check-ignore -v <folder>` says whether a session started there is excluded and why: the temp root
   it is inside, or the scope or keep entry that exempts it, or that it is inside no temp root. It writes nothing.
   Test: `TestCheckIgnore`.
+- **I21.** A session the prompt log stored before its transcript was read is Claude Code's once the transcript is
+  read: the host follows the transcript, so the start block, the shared-folder list and `resume -session` find it.
+  Opening a store mends the sessions stored before this rule: a prompt-log session with any event read from a Claude
+  Code transcript becomes Claude Code's, and the transcript lookup for a folder takes only transcript files. Before it, a busy shared folder's sessions stayed prompt-log and no start
+  block ever showed them. Tests: `TestTranscriptAfterPromptLogFillsTheSession`, `TestPromptLogSessionWithRepliesIsClaudeCode`.
 
 ## E. Wrong input says so
 

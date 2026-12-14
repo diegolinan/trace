@@ -373,8 +373,28 @@ func TestTranscriptAfterPromptLogFillsTheSession(t *testing.T) {
 	f.importAll(t)
 	f.write(t, "s9.jsonl", mutLines(mutUser("s9a", 0, "antes", "version", "2.1.0"), mutUser("s9b", 5, "luego")))
 	f.importAll(t)
-	if got := mutStr(t, f.db, "select started_at || '|' || coalesce(version_first, '<null>') from session where id = 's9'"); got != mutAt(0)+"|2.1.0" {
-		t.Errorf("session = %s, want %s|2.1.0", got, mutAt(0))
+	if got := mutStr(t, f.db, "select started_at || '|' || coalesce(version_first, '<null>') || '|' || host from session where id = 's9'"); got != mutAt(0)+"|2.1.0|claude-code" {
+		t.Errorf("session = %s, want %s|2.1.0|claude-code", got, mutAt(0))
+	}
+}
+
+// SPEC I21: a store where the prompt log stored a session first, before this fix, is mended when opened.
+func TestPromptLogSessionWithRepliesIsClaudeCode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "m.db")
+	db, err := openDB(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rzExec(t, db, "insert into session(id, host, role, cwd, started_at, ended_at) values ('both', 'prompt-log', 'r', 'c', 'x', 'x'), ('log', 'prompt-log', 'r', 'c', 'x', 'x')")
+	rzExec(t, db, "insert into source_file(id, host, path) values (1, 'claude-code', 'p/both.jsonl'), (2, 'prompt-log', 'history.jsonl')")
+	rzExec(t, db, "insert into event(session_id, seq, ts, speaker, kind, text, file_id) values ('both', 1, 'x', 'user', 'prompt', 'from the transcript', 1), ('log', 1, 'x', 'user', 'prompt', 'hola', 2)")
+	db.Close()
+	if db, err = openDB(p); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := mutStr(t, db, "select group_concat(id || '=' || host) from (select id, host from session order by id)"); got != "both=claude-code,log=prompt-log" {
+		t.Errorf("hosts = %s", got)
 	}
 }
 

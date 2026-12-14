@@ -585,7 +585,9 @@ func (t *transcriptRead) finish() error {
 	_, err := t.tx.Exec(`update session set ended_at = max(coalesce(ended_at, ''), ?), branch_last = coalesce(nullif(?, ''), branch_last),
 		version_first = coalesce(version_first, nullif(?, '')), model = coalesce(nullif(?, ''), model), compactions = ?,
 		title = case when ? <> '' then ? else title end,
-		started_at = min(coalesce(started_at, ?), coalesce(nullif(?, ''), started_at)), agent_type = coalesce(?, agent_type) where id = ?`,
+		started_at = min(coalesce(started_at, ?), coalesce(nullif(?, ''), started_at)), agent_type = coalesce(?, agent_type),
+		host = case when exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id
+			and f.host = 'claude-code') then 'claude-code' else host end where id = ?`, // prompt log first, still Claude Code's once a transcript event is stored (SPEC I21)
 		t.lastTs, t.lastBranch, t.lastVersion, t.model, t.ss.compaction, t.title, t.title, t.firstTs, t.firstTs, t.agentType, t.sid)
 	return err
 }

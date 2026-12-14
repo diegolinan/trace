@@ -612,7 +612,7 @@ func folderTranscript(db *sql.DB, cwd string) string {
 		return ""
 	}
 	rows, err := db.Query(`select coalesce(s.cwd, ''), (select f.path from event e join source_file f on f.id = e.file_id
-		where e.session_id = s.id and f.path not like '%tool-results%' limit 1)
+		where e.session_id = s.id and f.host = 'claude-code' and f.path not like '%tool-results%' limit 1)
 		from session s where s.host = 'claude-code' and s.parent_id is null order by s.ended_at desc`)
 	if err != nil {
 		return ""
