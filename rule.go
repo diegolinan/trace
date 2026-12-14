@@ -84,9 +84,11 @@ func ruleAdd(db *sql.DB, o opts, w io.Writer) error {
 		return fmt.Errorf("those words are already recorded in force as #%d (trace rule list); nothing stored", id)
 	}
 	now := clockNow().UTC().Format(time.RFC3339)
-	res, err := db.Exec(`insert into rule(event_id, quote, decision, session_id, added_at, about, reading)
-		values (?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from rule where id = ?)), nullif(?, ''))`, ev, said, o.decision, session, now, o.about, o.replaces, o.text)
-	return recorded(db, "rule", res, err, said, session, now, o.replaces, w)
+	return writeTx(db, w, func(w io.Writer) error {
+		res, err := db.Exec(`insert into rule(event_id, quote, decision, session_id, added_at, about, reading)
+		values (?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from rule where id = ?)), nullif(?, ''))`, ev, said, o.decision, session, now, o.about, o.replaces, redacted(o.text))
+		return recorded(db, "rule", res, err, said, session, now, o.replaces, w)
+	})
 }
 
 // ruleFlagsCheck is why rule add's flags store nothing, or nil (SPEC D1, D1b, D11).
@@ -113,7 +115,13 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 	id, _ := res.LastInsertId()
 	fmt.Fprintf(w, "%s %d recorded: %q\n", table, id, said)
 	if replaces != "" {
-		db.Exec(`update `+table+` set out_at = ?, out_session = nullif(?, ''), replaced_by = ? where id = ?`, now, session, id, replaces)
+		res, err := db.Exec(`update `+table+` set out_at = ?, out_session = nullif(?, ''), replaced_by = ? where id = ? and out_at is null`, now, session, id, replaces)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return fmt.Errorf("%s %s is not in force, so it cannot be replaced; nothing stored", table, replaces)
+		}
 		fmt.Fprintf(w, "replaces %s\n", replaces)
 	}
 	return nil
@@ -250,14 +258,15 @@ func ruleText(db *sql.DB, o opts, w io.Writer) error {
 	if n := len([]rune(o.text)); len(o.args) < 2 || n == 0 || n > 200 {
 		return usageError{errors.New(`rule text needs a rule id and -text "<what it is about or decides>", at most 200 characters; nothing changed`)}
 	}
-	res, err := db.Exec(`update rule set reading = ? where id = ? and out_at is null`, o.text, o.args[1])
+	text := redacted(o.text) // the reading is stored and shown again, as the quote is (SPEC P1)
+	res, err := db.Exec(`update rule set reading = ? where id = ? and out_at is null`, text, o.args[1])
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("rule %s is not in force; nothing changed", o.args[1])
 	}
-	fmt.Fprintf(w, "rule %s: the agent's reading is now %q\n", o.args[1], o.text)
+	fmt.Fprintf(w, "rule %s: the agent's reading is now %q\n", o.args[1], text)
 	return nil
 }
 

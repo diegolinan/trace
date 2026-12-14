@@ -193,19 +193,22 @@ func taskClose(db *sql.DB, args []string, w io.Writer) error {
 	if unmet := criteriaText(db, args[1]); args[0] == "done" && unmet != "" {
 		return fmt.Errorf("task %s is not done: %s; nothing changed", args[1], unmet)
 	}
-	res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = ?2, closed_event = `+newestTyped("?4")+` where id = ?3 and closed_at is null`,
-		clockNow().UTC().Format(time.RFC3339), args[0], args[1], callerSession(db))
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("task %s is not an open task; nothing changed", args[1])
-	}
-	fmt.Fprintf(w, "task %s closed: %s\n", args[1], args[0])
-	if err := afterClose(db, args[0], args[1], w); err != nil || args[0] != "done" {
-		return err
-	}
-	return nextOf(db, args[1], w) // a repeating task comes back (SPEC T32)
+	session := callerSession(db)
+	return writeTx(db, w, func(w io.Writer) error {
+		res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = ?2, closed_event = `+newestTyped("?4")+` where id = ?3 and closed_at is null`,
+			clockNow().UTC().Format(time.RFC3339), args[0], args[1], session)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("task %s is not an open task; nothing changed", args[1])
+		}
+		fmt.Fprintf(w, "task %s closed: %s\n", args[1], args[0])
+		if err := afterClose(db, args[0], args[1], w); err != nil || args[0] != "done" {
+			return err
+		}
+		return nextOf(db, args[1], w) // a repeating task comes back (SPEC T32)
+	})
 }
 
 // afterClose meets the conditions on a task closed as done, or names the tasks that wait on one dropped (SPEC T5, T6).

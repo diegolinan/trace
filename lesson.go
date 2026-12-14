@@ -39,10 +39,12 @@ func lessonAdd(db *sql.DB, o opts, w io.Writer) error {
 		return err
 	}
 	now := clockNow().UTC().Format(time.RFC3339)
-	res, err := db.Exec(`insert into lesson(text, evidence, event_id, machine, cwd, role, session_id, about, added_at)
+	return writeTx(db, w, func(w io.Writer) error {
+		res, err := db.Exec(`insert into lesson(text, evidence, event_id, machine, cwd, role, session_id, about, added_at)
 		values (?, ?, ?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from lesson where id = ?)), ?)`,
-		l.text, clip(redacted(said), 300), ev, l.machine, l.cwd, l.role, session, o.about, o.replaces, now)
-	return recorded(db, "lesson", res, err, l.text, session, now, o.replaces, w)
+			l.text, clip(redacted(said), 300), ev, l.machine, l.cwd, l.role, session, o.about, o.replaces, now)
+		return recorded(db, "lesson", res, err, l.text, session, now, o.replaces, w)
+	})
 }
 
 // lessonFromFlags is the lesson the flags give, or why they give none: a text and evidence of at least 3 words, and an

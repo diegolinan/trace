@@ -664,6 +664,12 @@ check of parcel shipments was re-created by hand every day.
   starts the alarm as `task add` does. A closed or unknown task, and `""` on a repeating task (T32), are refused and
   nothing changes. It prints `task <id> at <time>`, or `task <id>: no time`. Not handled: a fire the alarm is
   delivering at that very moment records its result afterwards. Tests: `TestTaskAt`, `TestTaskAtAndDoneStartAlarm`.
+- **T32a. A write that fails half way stores nothing (2026-12-13, from a Codex review Diego ordered; TRACE #110).** Three
+  commands write more than one row, and each runs as one transaction whose message is shown only after the commit:
+  `rule add` and `lesson add` with `-replaces` (the new record and the old one out of force; a record not in force cannot
+  be replaced), and `task done`/`drop` (the close, the conditions it meets and a repeating task's next one). The agent's
+  reading of a rule (`rule add -text`, `rule text`) is redacted as its quote is (P1). Test: `TestPAGEReviewRuleReadingRedactsSecrets`,
+  `TestPAGEReviewRuleReplacementIsAtomic`, `TestPAGEReviewRepeatingCloseIsAtomic`.
 - **T32. Repeating tasks.** `task add -every day|week|<n>d|<n>h` (n from 1 to 9999) needs `-at`; without it, or with any
   other value, it is refused and nothing is stored. When `task done` closes a task with an interval, a new open task is
   added with its text, level, kind, parent, zone, interval and the ask of the old one (asking message, `-self`, adding

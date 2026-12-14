@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -533,4 +535,23 @@ func openReadOnly(path string) (*sql.DB, error) {
 // the stop hook must never hold up the host's turn (SPEC A8).
 func openBrief(path string) (*sql.DB, error) {
 	return driver.Open("file:" + filepath.ToSlash(path) + "?mode=rw&_pragma=busy_timeout(1000)")
+}
+
+// writeTx runs fn's writes as one transaction on the store's single connection, and shows what fn printed only after
+// the commit: a write that fails half way stores nothing and announces nothing (Codex review 2026-12-13, TRACE 2-3).
+func writeTx(db *sql.DB, w io.Writer, fn func(w io.Writer) error) (err error) {
+	if _, err = db.Exec("begin immediate"); err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	if err = fn(&out); err != nil {
+		db.Exec("rollback")
+		return err
+	}
+	if _, err = db.Exec("commit"); err != nil {
+		db.Exec("rollback")
+		return err
+	}
+	_, err = w.Write(out.Bytes())
+	return err
 }
