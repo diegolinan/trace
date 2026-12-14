@@ -88,7 +88,8 @@ create table if not exists event (
 );
 create index if not exists event_session on event(session_id, seq);
 create index if not exists event_ts on event(ts);
-create index if not exists event_tooluse on event(tool_use_id);
+drop index if exists event_tooluse;
+create index if not exists event_call on event(tool_use_id, session_id, seq);
 create table if not exists unmapped (
   signature text primary key,
   count integer not null,

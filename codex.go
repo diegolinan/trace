@@ -546,7 +546,7 @@ func (c *codexRead) put(key string, at int64, ts string, e ev) error {
 	}
 	if e.kind == "tool_result" && e.toolUse != "" {
 		// its own session's latest call with that id, stored by this run or an earlier one (SPEC I5, I6)
-		c.tx.QueryRow("select tool_name from event where session_id = ? and tool_use_id = ? and kind = 'tool_call' order by seq desc limit 1", c.sid, e.toolUse).Scan(&e.toolName)
+		c.tx.QueryRow(callNameSQL, c.sid, e.toolUse).Scan(&e.toolName)
 		if relayTool(e.toolName) {
 			e.speaker, e.kind = "relay", "relay"
 		}

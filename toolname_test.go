@@ -3,8 +3,51 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// SPEC I5: the call-name lookup goes by the call id's index, before and after ANALYZE, never walking a session.
+func TestCallNameLookupUsesCallIndex(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	plan := func() string {
+		var all string
+		rows, err := db.Query("explain query plan "+callNameSQL, "s", "call_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			rows.Scan(&id, &parent, &unused, &detail)
+			all += detail + "; "
+		}
+		return all
+	}
+	before := plan()
+	// One call and its result, so ANALYZE records numbers: on so small a table they favour a scan.
+	for i, kind := range []string{"tool_call", "tool_result"} {
+		if i == 0 {
+			db.Exec("insert into session(id, host, role) values ('s', 'codex', 'main')")
+		}
+		if _, err := db.Exec("insert into event(session_id, seq, ts, speaker, kind, tool_use_id) values ('s', ?, '2026-12-14T00:00:00Z', 'a', ?, 'call_1')", i, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("analyze"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{before, plan()} {
+		if !strings.Contains(p, "SEARCH event USING INDEX event_call (tool_use_id=? AND session_id=?)") || strings.Contains(p, "TEMP B-TREE") {
+			t.Errorf("the lookup's plan: %s", p)
+		}
+	}
+}
 
 // SPEC I5: a result read in a later import is named after its own session's call, though another session used the
 // same call id with another tool, stored after it.

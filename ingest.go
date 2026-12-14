@@ -561,7 +561,7 @@ func (t *transcriptRead) resolveTool(e *ev) {
 	}
 	e.toolName = t.toolNames[e.toolUse]
 	if e.toolName == "" {
-		t.tx.QueryRow("select tool_name from event where session_id = ? and tool_use_id = ? and kind = 'tool_call'", t.sid, e.toolUse).Scan(&e.toolName) // its own session's call (SPEC I5)
+		t.tx.QueryRow(callNameSQL, t.sid, e.toolUse).Scan(&e.toolName) // its own session's call (SPEC I5)
 	}
 	if relayTool(e.toolName) { // another agent's words, never this one's (Wu 2026)
 		e.speaker, e.kind = "relay", "relay"
@@ -576,6 +576,13 @@ func (t *transcriptRead) resolveTool(e *ev) {
 func shellSucceeded(e *ev) bool {
 	return e.isError != nil && !*e.isError && (e.toolName == "Bash" || e.toolName == "PowerShell")
 }
+
+// callNameSQL is the tool name of a call in its own session, the latest with that id (SPEC I5, I6). It is held to
+// event_call, which seeks the call id in the session and reads back from the newest: without ANALYZE's numbers SQLite
+// took event_session and walked every event of a long session for each result, minutes per import; numbers from a
+// nearly empty store can make it scan the table; and by the call id alone a thread reusing one id walks all its uses
+// (task 139).
+const callNameSQL = "select tool_name from event indexed by event_call where session_id = ? and tool_use_id = ? and kind = 'tool_call' order by seq desc limit 1"
 
 // finish updates the session's record with what the rows said.
 func (t *transcriptRead) finish() error {

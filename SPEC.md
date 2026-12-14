@@ -272,8 +272,10 @@ the project folder; nothing ran, and nothing said so.
   Tests: `TestExcludedTempFolders`, `TestTempRootsIncludeResolvedTempDir`.
 
 - **I5.** A tool result read in a later import than its call takes the tool name of the call in its own session,
-  never another session's that used the same call id, for Claude Code and Codex alike. Test:
-  `TestLaterResultNamedFromItsOwnSession`.
+  never another session's that used the same call id, for Claude Code and Codex alike. The lookup seeks the call id
+  in the session on one index (`event_call`: call id, session, seq) and reads back from the newest, with or without
+  ANALYZE's statistics: by the session alone it walked every event of a long session for each result, and by the call
+  id alone every use of an id a thread reuses. Tests: `TestLaterResultNamedFromItsOwnSession`, `TestCallNameLookupUsesCallIndex`.
 - **I6.** When a Codex thread uses one call id for several calls, a result takes the name of the latest of them before
   it, whether it is read in the same import as that call or in a later one. Test: `TestCodexReusedCallIDNamedByLatestCall`.
 - **I7.** A Claude Code transcript rewritten in place keeps its old raw copy, set aside as `.replaced-<time>.gz`,
