@@ -241,7 +241,7 @@ func TestFiredUntoldTaskNamedOncePerSession(t *testing.T) {
 	if got := mutStr(t, db, "select fire_state || ':' || coalesce(told_at, 'untold') from task where id = 6"); got != "failed:untold" {
 		t.Errorf("naming the task changed its fire or told it: %s", got)
 	}
-	if err := taskClose(db, []string{"done", "6"}, io.Discard); err != nil {
+	if err := taskClose(db, []string{"done", "6"}, false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if got := mutStr(t, db, "select coalesce(told_at, 'untold') from task where id = 6"); got != "2026-11-12T10:00:00Z" {

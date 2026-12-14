@@ -43,7 +43,7 @@ func TestPAGEReviewRepeatingCloseIsAtomic(t *testing.T) {
 	if _, err := db.Exec(`create trigger page_fail_next before insert on task begin select raise(abort, 'simulated write failure'); end`); err != nil {
 		t.Fatal(err)
 	}
-	if err := taskClose(db, []string{"done", "1"}, io.Discard); err == nil {
+	if err := taskClose(db, []string{"done", "1"}, false, io.Discard); err == nil {
 		t.Fatal("expected write failure")
 	}
 	if got := mutStr(t, db, "select count(*) from task where closed_at is null"); got != "1" {

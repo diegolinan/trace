@@ -88,6 +88,20 @@ func nextOf(db *sql.DB, id string, w io.Writer) error {
 	return err
 }
 
+// endSeries says, when task id just closed by done -final repeats, that no next one was added (SPEC T32).
+func endSeries(db *sql.DB, id string, w io.Writer) error {
+	var every string
+	err := db.QueryRow(`select every from task where id = ? and every is not null`, id).Scan(&every)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "series ended (was every %s); no next task\n", every)
+	return err
+}
+
 // taskShow prints one task whole, one field per line, then every note oldest first (SPEC T30).
 func taskShow(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) != 2 {

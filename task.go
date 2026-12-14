@@ -73,8 +73,8 @@ var taskCommands = map[string]taskCommand{
 	"note":   func(db *sql.DB, o opts, t newTask) error { return taskNote(db, noteArgs(o), os.Stdout) },
 	"show":   func(db *sql.DB, o opts, t newTask) error { return taskShow(db, o.args, os.Stdout) },
 	"at":     func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskAt(db, o.args, t, os.Stdout)) },
-	"done":   func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskClose(db, o.args, os.Stdout)) },
-	"drop":   func(db *sql.DB, o opts, t newTask) error { return taskClose(db, o.args, os.Stdout) },
+	"done":   func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskClose(db, o.args, o.final, os.Stdout)) },
+	"drop":   func(db *sql.DB, o opts, t newTask) error { return taskClose(db, o.args, false, os.Stdout) },
 }
 
 // taskFromFlags reads task add's flags: -at in -zone, else in the computer's zone (SPEC A10). -zone without -at is
@@ -182,8 +182,8 @@ func callerSession(db *sql.DB) string {
 }
 
 // taskClose closes an open task as done or dropped (args[0]), with when and the message that closed it. Closing counts
-// as told (SPEC A8): the agent closes only after asking the user.
-func taskClose(db *sql.DB, args []string, w io.Writer) error {
+// as told (SPEC A8): the agent closes only after asking the user. final: a repeating task done ends its series (T32).
+func taskClose(db *sql.DB, args []string, final bool, w io.Writer) error {
 	if len(args) < 2 {
 		return usageError{fmt.Errorf("task %s needs a task id", args[0])}
 	}
@@ -206,6 +206,9 @@ func taskClose(db *sql.DB, args []string, w io.Writer) error {
 		fmt.Fprintf(w, "task %s closed: %s\n", args[1], args[0])
 		if err := afterClose(db, args[0], args[1], w); err != nil || args[0] != "done" {
 			return err
+		}
+		if final {
+			return endSeries(db, args[1], w)
 		}
 		return nextOf(db, args[1], w) // a repeating task comes back (SPEC T32)
 	})
@@ -396,7 +399,7 @@ func taskHelp(w io.Writer, user string) error {
 		"task start <id> also puts a ready task in progress, and task stop <id> puts it back to to do. "+
 		"%s%s"+
 		"task show <id> prints a task whole, with every note; task at <id> \"<when>\" changes its time (\"\" for none). "+
-		"-every day|week|<n>d|<n>h with -at repeats a task: task done adds the next one, task drop ends it. "+
+		"-every day|week|<n>d|<n>h with -at repeats a task: task done adds the next one, task done -final <id> closes it as done and ends the series, task drop ends it. "+
 		"When a sprint's review fires, go over each story left with the user "+
 		"(done, back to the backlog with task sprint out <id>, or into the next sprint), then task sprint close. "+
 		"Most conversations put nothing on the board: a question answered or work finished in the conversation is no task; "+

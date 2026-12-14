@@ -67,7 +67,7 @@ func TestStopHookHoldsUntilTold(t *testing.T) {
 	if err := taskTold(db, []string{"told", "1"}, &w); err != nil || w.String() != "task 1: told\n" {
 		t.Fatalf("task told: %v, %q", err, w.String())
 	}
-	if err := taskClose(db, []string{"done", "2"}, &w); err != nil {
+	if err := taskClose(db, []string{"done", "2"}, false, &w); err != nil {
 		t.Fatal(err)
 	}
 	if _, held := shStop(t, dbPath, "claude-code", hookInput{SessionID: "s1"}); held != "" {

@@ -689,8 +689,10 @@ check of parcel shipments was re-created by hand every day.
   added with its text, level, kind, parent, zone, interval and the ask of the old one (asking message, `-self`, adding
   session); its time is the old time advanced by the interval as many times as needed to be after now, at least once.
   It prints `task <new id> added for <time> (every <interval>)` and starts the alarm. Conditions, criteria and points
-  are not carried. `task drop` ends the series. Each time is a fixed instant in the stored offset (A10): a daily time
-  does not follow daylight saving or travel. Tests: `TestTaskEvery`, `TestTaskAtAndDoneStartAlarm`.
+  are not carried. `task drop` ends the series; `task done -final <id>` closes the task as done and ends the series,
+  adding no next one, and prints `series ended (was every <interval>); no next task` (on a task that does not repeat
+  it is a plain done). Each time is a fixed instant in the stored offset (A10): a daily time
+  does not follow daylight saving or travel. Tests: `TestTaskEvery`, `TestTaskDoneFinal`, `TestTaskAtAndDoneStartAlarm`.
 
 Pending, not built (2026-11-26): a "recently closed" section in the start block, with each closed task's outcome; and
 a Stop-hook reminder for a task worked on without a note.

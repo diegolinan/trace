@@ -171,3 +171,20 @@ func TestTaskEvery(t *testing.T) {
 		t.Errorf("after drop and an early done, open tasks: %q", got)
 	}
 }
+
+// SPEC T32: done -final closes a repeating task as done and ends the series; on a task that does not repeat it is a
+// plain done.
+func TestTaskDoneFinal(t *testing.T) {
+	root := tnRoot(t)
+	tkTrace(t, root, "task", "add", "-text", "the mail batch", "-at", "2030-01-01T22:00:00Z", "-every", "day")
+	tkTrace(t, root, "task", "add", "-text", "once")
+	out := tkTrace(t, root, "task", "done", "-final", "1")
+	if strings.Contains(out, "added for") || !strings.Contains(out, "series ended") {
+		t.Errorf("done -final printed %q", out)
+	}
+	tkTrace(t, root, "task", "done", "-final", "2")
+	db := tkStore(t, root)
+	if got := mutStr(t, db, "select group_concat(id || ' ' || coalesce(closed_how, 'open'), ', ') from task"); got != "1 done, 2 done" {
+		t.Errorf("tasks after done -final: %q", got)
+	}
+}
