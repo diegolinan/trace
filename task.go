@@ -72,8 +72,12 @@ var taskCommands = map[string]taskCommand{
 	"help":   func(db *sql.DB, o opts, t newTask) error { return taskHelp(os.Stdout, userName()) },
 	"note":   func(db *sql.DB, o opts, t newTask) error { return taskNote(db, noteArgs(o), os.Stdout) },
 	"show":   func(db *sql.DB, o opts, t newTask) error { return taskShow(db, o.args, os.Stdout) },
-	"at":     func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskAt(db, o.args, t, os.Stdout)) },
-	"done":   func(db *sql.DB, o opts, t newTask) error { return woken(o.dbPath, taskClose(db, o.args, o.final, os.Stdout)) },
+	"at": func(db *sql.DB, o opts, t newTask) error {
+		return woken(o.dbPath, func(w io.Writer) error { return taskAt(db, o.args, t, w) })
+	},
+	"done": func(db *sql.DB, o opts, t newTask) error {
+		return woken(o.dbPath, func(w io.Writer) error { return taskClose(db, o.args, o.final, w) })
+	},
 	"drop":   func(db *sql.DB, o opts, t newTask) error { return taskClose(db, o.args, false, os.Stdout) },
 }
 
@@ -131,7 +135,7 @@ type newTask struct {
 // taskAddWake adds the task, then starts the alarm when it is not running (SPEC A1). A start that fails is said and the
 // task stays stored: the next session start starts the alarm.
 func taskAddWake(db *sql.DB, dbPath string, t newTask) error {
-	return woken(dbPath, taskAdd(db, t, os.Stdout))
+	return woken(dbPath, func(w io.Writer) error { return taskAdd(db, t, w) })
 }
 
 // taskAdd is addTask in one write transaction, so the parent it checks is still open when the task is stored; a failed
@@ -425,7 +429,7 @@ func boardGuide() string {
 		"talk about the things themselves, when something ends, when the subject changes or at the start, never in the middle of work. " +
 		"Give each story a kind from how the user talks (-kind story|bug|chore|spike|impediment, story by default; task kind <id> <kind>) " +
 		"and, unless it is a spike or an impediment, points you estimate on your own against the stories already done " +
-		"(-points 1|2|3|5|8|13; task points <id> <n>; task sizes lists the done ones); bound a spike by its time (-at) instead. " +
+		"(-points 1|2|3|5|8|13; task points <id> <n|none>; task sizes lists the done ones); bound a spike by its time (-at) instead. " +
 		"At 13, propose to split it. To the user, never say kinds or points: say what the work is like, in your own words. " +
 		"Keep one story in progress at a time. " +
 		"Keep the tasks under each parent in order of importance by what the user says matters (task order <id> <n>; a new one goes last), never naming the order. " +

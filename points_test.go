@@ -93,6 +93,24 @@ func TestTaskPoints(t *testing.T) {
 
 // SPEC T15: points off the scale, on any level but story, on a spike or an impediment, and a change that would leave
 // them there, are refused and change nothing.
+// SPEC T15: task points <id> "" (or none) clears a story's points, stored as none, so it can then become a task.
+func TestTaskPointsClear(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "a story", "-level", "story", "-points", "3")
+	tkTrace(t, root, "task", "add", "-text", "another", "-level", "story", "-points", "5")
+	if out := tkTrace(t, root, "task", "points", "1", ""); !strings.Contains(out, "task 1: no points") {
+		t.Errorf("clear prints %q", out)
+	}
+	tkTrace(t, root, "task", "points", "2", "none")
+	if got := mutStr(t, tkStore(t, root), "select count(*) from task where points is null"); got != "2" {
+		t.Errorf("%s tasks with no points, want 2", got)
+	}
+	tkTrace(t, root, "task", "level", "1", "task")
+	if got := lvTasks(t, root); got != "1:task:0;2:story:0" {
+		t.Errorf("levels %q", got)
+	}
+}
+
 func TestTaskPointsRefusals(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
 	tkTrace(t, root, "task", "add", "-text", "a story", "-level", "story", "-points", "3")

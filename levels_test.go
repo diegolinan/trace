@@ -208,3 +208,22 @@ func TestStartBlockTellsAboutLevels(t *testing.T) {
 		}
 	}
 }
+
+// SPEC T10: only open children hold a level change; a closed child is history, left under its parent, out of task
+// list's tree and still named by task show.
+func TestRelevelLeavesClosedChildren(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "the CV", "-level", "story")
+	tkTrace(t, root, "task", "add", "-text", "write it", "-under", "1")
+	tkTrace(t, root, "task", "done", "2")
+	tkTrace(t, root, "task", "level", "1", "task")
+	if got := lvTasks(t, root); got != "1:task:0;2:task:1" {
+		t.Errorf("tasks %q", got)
+	}
+	if out := tkTrace(t, root, "task", "list"); strings.Contains(out, "write it") {
+		t.Errorf("task list shows the closed child: %q", out)
+	}
+	if out := tkTrace(t, root, "task", "show", "2"); !strings.Contains(out, "under task 1") {
+		t.Errorf("task show %q, want it under task 1", out)
+	}
+}

@@ -449,7 +449,9 @@ sees a board, only an agent that remembers and asks.
   `task add -after <id>` (another task) and `task add -needs "<what>"` (anything else, in words: a decision of the
   user's, a reply from someone, a file or input not there yet). Both repeat. There is no default condition: a task
   with none is ready. The conditions get one numbering per task, in the order given, fixed and never reused.
-  `-after` an unknown or dropped task is refused and nothing is stored; `-after` a task already done is stored as
+  A `-needs` with no words is refused and nothing is stored.
+  `-after` an unknown or dropped task, or anything but a task id (a whole number from 1), is refused and nothing is
+  stored; `-after` a task already done is stored as
   met. An `-after` condition is met when its task is closed as done; dropped, it is not. `-needs` text is stored and
   shown like a task's text: redacted (P1), clipped to 300 characters on one line, and quoted inside the alarm's
   wrapper (A4). Tests: `TestTaskAddConditions`, `TestTaskAddAfterRefusedOrMet`.
@@ -483,6 +485,7 @@ sees a board, only an agent that remembers and asks.
   the agent knows what done means before it starts. `trace task help` (B1) tells the agent about `-then`, `task then` and
   that `task done` needs every criterion met. `task done` and `drop` check criteria and open children inside their
   write transaction, and `task add -under`, `task under`, `task level`, `task kind` and `task points` check the level, parent and children
+  inside theirs, as `task start`, `task sprint` and `task sprint out` check the level and the story in progress
   inside theirs, so nothing another
   writer adds meanwhile slips past a check. Tests: `TestDoneRefusedUntilThenMet`, `TestTaskStartShowsDoneWhen`,
   `TestDoneSeesCriterionAddedWhileWaiting`.
@@ -500,8 +503,11 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
 - **T10.** Levels. Every task has one level: `epic`, `story`, `task` or `subtask`. `task add -level <level>` sets
   it; without `-level` it is `task`, so every task stored before levels existed is a `task`. Any other word is
   refused and nothing is stored. `trace task level <id> <level>` changes an open task's level, refused if that
-  breaks T11 (its parent one level up, its children one level down) and recorded like a move (T11). Tests:
-  `TestTaskLevels`, `TestTaskRelevel`.
+  breaks T11 (its parent one level up, its open children one level down) and recorded like a move (T11). Closed
+  children do not hold it: they are history, stay under their parent whatever its level becomes, and show only where
+  closed tasks do (`task show`, the board's closed column). It is also refused where T16 or T18 would be broken: a task
+  in progress becoming a story while another story is in progress, and a story in the open sprint becoming anything
+  else. Tests: `TestTaskLevels`, `TestTaskRelevel`, `TestRelevelLeavesClosedChildren`.
 - **T11.** Parents, one level up only. `task add -under <id>` puts the new task under an open task one level above
   it: a story under an epic, a task under a story, a subtask under a task. With `-under` and no `-level`, the new
   task takes the level below its parent. An epic has no parent; a story and a task may have none; a subtask must
@@ -537,23 +543,24 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
 - **T15.** Points. A story, bug or chore can carry points: effort, as in Scrum, on the Fibonacci scale 1, 2, 3, 5, 8,
   13. `task add -points <n>` sets them and `trace task points <id> <n>` changes them on an open task. Points on a
   level other than story, on a spike or an impediment (a spike is bounded by its time, `-at`, instead), and any other
-  number, are refused and nothing is stored. An epic's points are the sum of its stories'. The agent estimates them
+  number, are refused and nothing is stored. `task points <id> none` (or `""`, which PowerShell 5.1 drops) clears a story's points, stored as none as `task add` stores them, the way to take them off before it becomes a task; `task sizes` leaves it out. An epic's points are the sum of its stories'. The agent estimates them
   on its own, relative to stories already closed ("like X, which was a 3"), and never says points to the user: it
   says what the work is like in words that fit the work and the moment (quick, a while, delicate, risky, easy,
   involved), chosen by the agent with no fixed table (Diego, 2026-11-17: "sos un LLM. Te vas a dar cuenta solo"); if
   the user says nothing, the estimate stands. At 13 the agent proposes splitting the story. `trace task sizes` prints the last 20 stories closed as done with points, each with
   its points, kind and how long it took from added to done, for the agent to compare with. Points show with the
-  level (`story, 3 points, in epic 1`; `epic, 8 points`). Tests: `TestTaskPoints`, `TestTaskPointsRefusals`,
+  level (`story, 3 points, in epic 1`; `epic, 8 points`). Tests: `TestTaskPoints`, `TestTaskPointsRefusals`, `TestTaskPointsClear`,
   `TestEpicPointsSum`, `TestTaskSizes`, `TestStartBlockTellsAboutPoints`.
 - **T16.** In progress. An open task is to do or in progress. `trace task start <id>` on a ready task now also puts
   it in progress, with when and the session (amends T7's "it records nothing"; a task not ready still records nothing
   and exits 3), and `trace task stop <id>` puts it back to to do, recorded the same way. Without a sprint (T18) work in
   progress is one story at a time: starting a story while another is in progress is refused, naming it, so the agent
-  finishes it, stops it or asks the user first. Tasks and subtasks under the story in progress, and plain tasks with
+  finishes it, stops it or asks the user first; `task level` refuses the same way to make a task in progress a story
+  (it keeps its start when it can), and `task sprint out` to take a story in progress out of the sprint (T18). Tasks and subtasks under the story in progress, and plain tasks with
   no parent (a reminder is not board work), are not limited. `task list`, the start block, the prompt hook's lines and
   the alarm's message show `in progress` in the tag. `task sizes` measures from started to done when the story was
   started, otherwise from added. Tests: `TestTaskStartPutsInProgress`, `TestTaskStop`, `TestOneStoryInProgress`,
-  `TestInProgressShown`, `TestSizesFromStart`.
+  `TestInProgressShown`, `TestSizesFromStart`, `TestRelevelKeepsOneStoryInProgress`, `TestSprintOutKeepsOneStoryInProgress`.
 - **T17.** Backlog order. Open tasks under the same parent (or with none) have an order of importance: `task add`
   puts a task last among them and `trace task order <id> <n>` moves it to place n, shifting the rest. `task list`,
   the tree and the start block show them in that order instead of oldest first. The agent orders by what the user
@@ -561,12 +568,15 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   `TestTaskOrderRefusals`, `TestListInOrder`.
 - **T18.** Sprints. When the user names a date for a set of things ("para el viernes, X, Y y Z"), the agent opens a
   sprint: `trace task sprint -at "<when>" -text "<goal, the user's words>" <id>...` stores its end, its goal and its
-  stories (open stories only; one sprint open at a time), and `trace task sprint add|out <id>` changes them. Inside a
+  stories (open stories only; one sprint open at a time), and `trace task sprint add|out <id>` changes them. A story in
+  the open sprint keeps its level: `task level` to any other refuses, `task <id> is in the sprint: take it out first
+  (task sprint out <id>); nothing changed`, since the sprint's date and goal were the user's. A story in progress taken
+  out keeps its start, so `sprint out` refuses it while another story outside the sprint is in progress (T16). Inside a
   sprint, its stories are not held to one in progress. The start block shows the sprint: goal, end, stories and points
   done and left. At its end the alarm fires it like a task (A2), and the agent goes over each story left with the
   user: done, back to the backlog, or into a next sprint, recorded with the user's words; `trace task sprint close`
-  ends it. With no sprint the board is kanban (T16). Tests: `TestSprintOpen`, `TestSprintRefusals`,
-  `TestSprintLiftsWIP`, `TestSprintShown`, `TestSprintEndFires`, `TestSprintClose`.
+  ends it, closing its review as done (a task `-after` the review is met, as with `task done`). With no sprint the board is kanban (T16). Tests: `TestSprintOpen`, `TestSprintRefusals`,
+  `TestSprintLiftsWIP`, `TestSprintShown`, `TestSprintEndFires`, `TestSprintClose`, `TestRelevelOutOfSprint`.
 
 T19 to T22 were a scrum master: a separate agent that ran the board in the background. Two replays of real sessions
 failed it, so it was removed on 2026-11-18 and the working agent runs the board alone (T10 to T18). In test 6 it
@@ -735,7 +745,10 @@ reason (A9 matches the marker in every shape listed there).
   a time still to fire (a fired task never fires again) it releases the lock, reads the store again, and takes the
   lock back if a task appeared meanwhile. The start hook and `trace task add` start it when a task waits to fire and
   it is not running, only where it can detach for real (outside the caller's job, process tree and sandbox); where it
-  cannot, it is not started and the start hook is the backstop. It exits when its executable file has changed (size
+  cannot, it is not started and the start hook is the backstop. A command that starts it (`task add`, `at`, `done`,
+  `sprint`) starts it before printing its confirmation: on Unix a write to a closed stdout kills the process
+  (SIGPIPE), so printing first could skip the start (Codex review 2026-12-14). Test:
+  `TestAlarmStartsBeforeConfirmation`. It exits when its executable file has changed (size
   or time) or is gone. `trace alarm -stop` asks the running alarm to exit (a stop file it checks at every wake),
   waits up to 45 seconds for its lock, and removes the request either way; it prints `stopped the running alarm`,
   or `no alarm was running` when none held the lock (then it waits for nothing); the installers run it before replacing

@@ -37,12 +37,15 @@ func conditionsFromFlags(after, needs, then []string) ([]condition, error) {
 	var out []condition
 	for _, a := range after {
 		id, err := strconv.ParseInt(a, 10, 64)
-		if err != nil {
+		if err != nil || id <= 0 { // ids start at 1; 0 would be stored as no condition at all
 			return nil, fmt.Errorf("-after %q is not a task id; nothing stored", a)
 		}
 		out = append(out, condition{after: id})
 	}
 	for _, n := range needs {
+		if strings.TrimSpace(n) == "" {
+			return nil, errors.New("-needs needs what it waits on, in words; nothing stored")
+		}
 		out = append(out, condition{needs: n})
 	}
 	for _, c := range then {
@@ -151,7 +154,7 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 	name := tagged(id, g.String())
 	waiting := waitingOn(db, id, 0)
 	if waiting == "" {
-		if err := startWork(db, id, g.level); err != nil {
+		if err := writeTx(db, io.Discard, func(io.Writer) error { return startOpen(db, id) }); err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "%s is ready; now in progress\n", name)

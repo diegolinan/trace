@@ -26,15 +26,20 @@ func taskSprint(db *sql.DB, dbPath string, args []string, t newTask, w io.Writer
 			return mark.run(db, args[1:], w)
 		}
 		if args[1] == "close" {
-			return sprintClose(db, w)
+			return checkedTx(db, w, func(w io.Writer) error { return sprintClose(db, w) }) // no story joins between check and close
+		}
+		if args[1] == "out" {
+			return checkedTx(db, w, func(w io.Writer) error { return sprintOut(db, args[1:], w) })
 		}
 	}
-	if err := sprintOpen(db, args[1:], t, w); err != nil {
+	var out strings.Builder // printed after the alarm's start, as woken does (SPEC A1)
+	if err := checkedTx(db, &out, func(w io.Writer) error { return sprintOpen(db, args[1:], t, w) }); err != nil {
 		return err
 	}
 	if err := wakeAlarm(dbPath); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: the sprint is stored; the alarm did not start, the next session start will start it:", err)
 	}
+	io.WriteString(w, out.String())
 	return nil
 }
 
@@ -42,12 +47,31 @@ func taskSprint(db *sql.DB, dbPath string, args []string, t newTask, w io.Writer
 var sprintMarks = map[string]taskMark{
 	"add": {`update task set sprint_id = ` + openSprintSQL + ` where id = ?3 and closed_at is null and level = 'story' and ` +
 		outsideSprintSQL("sprint_id") + ` and ` + openSprintSQL + ` is not null`, "an open story outside the open sprint", "in the sprint"},
-	"out": {`update task set sprint_id = null where id = ?3 and closed_at is null and sprint_id = ` + openSprintSQL,
-		"a story in the open sprint", "back to the backlog"},
+}
+
+var sprintOutMark = taskMark{`update task set sprint_id = null where id = ?3 and closed_at is null and sprint_id = ` + openSprintSQL,
+	"a story in the open sprint", "back to the backlog"}
+
+// sprintOut takes a story out of the open sprint, refused when it is in progress and another story outside the sprint
+// is too (SPEC T16, T18); run inside a write transaction, which the refusal rolls back.
+func sprintOut(db *sql.DB, args []string, w io.Writer) error {
+	if err := sprintOutMark.run(db, args, w); err != nil {
+		return err
+	}
+	var started bool
+	// level too: an older build could leave a demoted, started task in a sprint; out, it is no story in progress
+	if err := db.QueryRow(`select started_at is not null and level = 'story' from task where id = ?`, args[1]).Scan(&started); err != nil {
+		return err
+	}
+	if started {
+		return storyInProgress(db, args[1]) // now outside the sprint, it is held like a start
+	}
+	return nil
 }
 
 // sprintOpen stores a sprint: its end, its goal in the user's words and its open stories, and adds its review as a
-// task due at the end, so the alarm fires it (SPEC T18).
+// task due at the end, so the alarm fires it (SPEC T18); run inside one write transaction, so a story it checks cannot
+// change level before it joins (SPEC T9).
 func sprintOpen(db *sql.DB, ids []string, t newTask, w io.Writer) error {
 	var open int64
 	var goal string
@@ -58,7 +82,7 @@ func sprintOpen(db *sql.DB, ids []string, t newTask, w io.Writer) error {
 		return fmt.Errorf("%v; nothing stored", err)
 	}
 	var added strings.Builder
-	if err := taskAdd(db, newTask{text: "review the sprint: " + t.text, due: t.due, self: true, repeated: t.repeated}, &added); err != nil {
+	if err := addTask(db, newTask{text: "review the sprint: " + t.text, due: t.due, self: true, repeated: t.repeated}, &added); err != nil {
 		return err
 	}
 	res, err := db.Exec(`insert into sprint(goal, review_task, opened_at, opened_session) values (?, (select max(id) from task), ?, nullif(?, ''))`,
@@ -135,8 +159,14 @@ func sprintClose(db *sql.DB, w io.Writer) error {
 	if _, err := db.Exec(`update sprint set closed_at = ?, closed_session = nullif(?, '') where id = ?`, now, session, sprint); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = 'done' where id = ?2 and closed_at is null`, now, review); err != nil {
+	res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = 'done' where id = ?2 and closed_at is null`, now, review)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 { // closed done here, not dropped before: a task -after it is met, as task done does
+		if err := metOnDone(db, fmt.Sprint(review)); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(w, "sprint %d closed: %s\n", sprint, tallyText(done, all, donePoints, allPoints))
 	return nil

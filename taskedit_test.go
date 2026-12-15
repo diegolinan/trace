@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -123,6 +124,40 @@ func TestTaskAtAndDoneStartAlarm(t *testing.T) {
 		}
 		if started != i+1 {
 			t.Fatalf("task %v: %d alarm starts, want %d", o.args, started, i+1)
+		}
+	}
+}
+
+// SPEC A1: the alarm starts before the command's confirmation is printed, so a closed stdout (SIGPIPE on Unix, which
+// kills the process at that write) cannot skip it.
+func TestAlarmStartsBeforeConfirmation(t *testing.T) {
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	oldSpawn, oldOut := spawnAlarm, os.Stdout
+	os.Stdout = out
+	t.Cleanup(func() { spawnAlarm, os.Stdout = oldSpawn, oldOut })
+	var before, atStart int64
+	size := func() int64 { st, _ := out.Stat(); return st.Size() }
+	spawnAlarm = func(string) error { atStart = size(); return nil }
+	t.Setenv("CODEX_SANDBOX", "")
+	dbPath := filepath.Join(t.TempDir(), "trace.db")
+	for _, o := range []opts{
+		{args: []string{"add"}, text: "x", at: "2026-11-20 10:00", every: "day"},
+		{args: []string{"at", "1", "2026-11-21 10:00"}},
+		{args: []string{"done", "1"}},
+		{args: []string{"add"}, text: "a story", level: "story"},
+		{args: []string{"sprint", "3"}, text: "goal", at: "2026-12-04 18:00"},
+	} {
+		o.dbPath = dbPath
+		before, atStart = size(), -1
+		if err := cmdTask(o); err != nil {
+			t.Fatal(err)
+		}
+		if atStart != before || size() == before {
+			t.Errorf("task %v: %d bytes printed before the alarm started (-1: it did not start), %d after; want 0 before, some after", o.args, atStart-before, size()-before)
 		}
 	}
 }

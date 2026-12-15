@@ -38,9 +38,14 @@ func TestTaskAddAfterRefusedOrMet(t *testing.T) {
 	tkTrace(t, root, "task", "add", "-text", "done one")
 	tkTrace(t, root, "task", "drop", "1")
 	tkTrace(t, root, "task", "done", "2")
-	for _, after := range []string{"99", "1", "x"} {
+	for _, after := range []string{"99", "1", "x", "0", "-1"} {
 		if _, errOut, code := rdRun(t, root, "task", "add", "-text", "y", "-after", after); code == 0 || !strings.Contains(errOut, "nothing stored") {
 			t.Errorf("-after %s: exit %d, stderr %q; want a refusal", after, code, errOut)
+		}
+	}
+	for _, needs := range []string{"", "  "} {
+		if _, errOut, code := rdRun(t, root, "task", "add", "-text", "y", "-needs", needs); code == 0 || !strings.Contains(errOut, "nothing stored") {
+			t.Errorf("-needs %q: exit %d, stderr %q; want a refusal", needs, code, errOut)
 		}
 	}
 	if n := mutStr(t, tkStore(t, root), "select count(*) from task"); n != "2" {

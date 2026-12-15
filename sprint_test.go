@@ -145,6 +145,7 @@ func TestSprintClose(t *testing.T) {
 		t.Errorf("close with a story open: exit %d, %q", code, errOut)
 	}
 	tkTrace(t, root, "task", "sprint", "out", "2")
+	tkTrace(t, root, "task", "add", "-text", "after the review", "-after", "5")
 	if out := tkTrace(t, root, "task", "sprint", "close"); !strings.Contains(out, "sprint 1 closed: 1 of 1 stories done, 3 of 3 points") {
 		t.Errorf("close prints %q", out)
 	}
@@ -155,5 +156,58 @@ func TestSprintClose(t *testing.T) {
 	if got := mutStr(t, db, `select closed_how from task where id = 5`); got != "done" {
 		t.Errorf("review closed %q", got)
 	}
+	if got := mutStr(t, db, `select met_at is not null from task_condition where after_id = 5`); got != "1" {
+		t.Errorf("the task -after the review: met %q, want 1", got)
+	}
 	tkTrace(t, root, "task", "sprint", "-at", "2026-12-11T18:00:00Z", "-text", "next", "2")
+	// a review dropped before the close is not done: a task -after it stays waiting
+	tkTrace(t, root, "task", "add", "-text", "after review 2", "-after", "7")
+	tkTrace(t, root, "task", "drop", "7")
+	tkTrace(t, root, "task", "sprint", "out", "2")
+	tkTrace(t, root, "task", "sprint", "close")
+	if got := mutStr(t, db, `select met_at is null from task_condition where after_id = 7`); got != "1" {
+		t.Errorf("the task -after a dropped review: unmet %q, want 1", got)
+	}
+}
+
+// SPEC T18: a sprint holds stories only, so a story in the open sprint changes level only after task sprint out.
+func TestRelevelOutOfSprint(t *testing.T) {
+	root := spRoot(t)
+	tkTrace(t, root, "task", "add", "-text", "no points", "-level", "story")
+	tkTrace(t, root, "task", "sprint", "-at", "2026-12-04T18:00:00Z", "-text", "goal", "1", "5")
+	for _, level := range []string{"task", "epic"} {
+		_, errOut, code := rdRun(t, root, "task", "level", "5", level)
+		if code != 1 || !strings.Contains(errOut, "task 5 is in the sprint: take it out first (task sprint out 5); nothing changed") {
+			t.Errorf("level %s in the sprint: exit %d, %q", level, code, errOut)
+		}
+	}
+	if got := lvTasks(t, root); !strings.Contains(got, "5:story:0") {
+		t.Errorf("tasks %q after the refusals", got)
+	}
+	tkTrace(t, root, "task", "sprint", "out", "5")
+	tkTrace(t, root, "task", "level", "5", "task")
+	if got := spInSprint(t, root); got != "1:1;2:-;3:-;4:-;5:-;6:-" {
+		t.Errorf("in sprint %q", got)
+	}
+}
+
+// SPEC T16, T18: task sprint out refuses to take a story in progress out of the sprint while another story outside it
+// is in progress, as task start does, and takes it out once that one stops.
+func TestSprintOutKeepsOneStoryInProgress(t *testing.T) {
+	root := spRoot(t)
+	tkTrace(t, root, "task", "sprint", "-at", "2026-12-04T18:00:00Z", "-text", "goal", "1", "2")
+	tkTrace(t, root, "task", "start", "1")
+	tkTrace(t, root, "task", "start", "3")
+	_, errOut, code := rdRun(t, root, "task", "sprint", "out", "1")
+	if code != 1 || !strings.Contains(errOut, "task 3 (story, 2 points, in progress) is in progress: finish it, stop it (task stop 3) or ask the user first; nothing changed") {
+		t.Errorf("out with another story in progress: exit %d, %q", code, errOut)
+	}
+	if got := spInSprint(t, root); got != "1:1;2:1;3:-;4:-;5:-" {
+		t.Errorf("in sprint %q after the refusal", got)
+	}
+	tkTrace(t, root, "task", "stop", "3")
+	tkTrace(t, root, "task", "sprint", "out", "1")
+	if got := spInSprint(t, root) + " " + pgStarted(t, root); got != "1:-;2:1;3:-;4:-;5:- 1:1;2:0;3:0;4:0;5:0" {
+		t.Errorf("after out: %q", got)
+	}
 }

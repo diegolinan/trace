@@ -191,10 +191,29 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 	if err := fitsUnder(child, args[2]); child != "" && err != nil {
 		return fmt.Errorf("an open task under it is a %s: %v; nothing changed", child, err)
 	}
+	if err := relevelHeld(db, args[1], args[2]); err != nil {
+		return err
+	}
 	if err := recordMove(db, "level", args[2], args[1]); err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "task %s: %s\n", args[1], args[2])
+	return nil
+}
+
+// relevelHeld says why the board holds an open task's change to level: a story in the open sprint becoming anything
+// else (a sprint holds stories, SPEC T18), or a task in progress becoming a story while another story is (SPEC T16).
+func relevelHeld(db *sql.DB, id, level string) error {
+	var started, inSprint bool
+	if err := db.QueryRow(`select started_at is not null, coalesce(sprint_id = `+openSprintSQL+`, 0) from task where id = ?`, id).Scan(&started, &inSprint); err != nil {
+		return err
+	}
+	switch {
+	case inSprint && level != "story":
+		return fmt.Errorf("task %s is in the sprint: take it out first (task sprint out %s); nothing changed", id, id)
+	case started && level == "story":
+		return storyInProgress(db, id)
+	}
 	return nil
 }
 

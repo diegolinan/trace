@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,14 +15,18 @@ import (
 
 // SPEC T30 to T32: a task shown whole, its time changed, and tasks that repeat.
 
-// woken starts the alarm after a command that may have given a task a time, when the command worked (SPEC A1). A start
-// that fails is said and the task stays stored: the next session start starts the alarm.
-func woken(dbPath string, err error) error {
+// woken runs a command that may have given a task a time and, when it worked, starts the alarm before printing what the
+// command said (SPEC A1): on Unix a write to a closed stdout kills the process (SIGPIPE), so printing first could skip
+// the start. A start that fails is said and the task stays stored: the next session start starts the alarm.
+func woken(dbPath string, run func(w io.Writer) error) error {
+	var out bytes.Buffer
+	err := run(&out)
 	if err == nil {
 		if werr := wakeAlarm(dbPath); werr != nil {
 			fmt.Fprintln(os.Stderr, "trace: the task is stored; the alarm did not start, the next session start will start it:", werr)
 		}
 	}
+	os.Stdout.Write(out.Bytes())
 	return err
 }
 

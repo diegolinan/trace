@@ -155,3 +155,27 @@ func TestStartBlockSaysMostTalkIsNoTask(t *testing.T) {
 		}
 	}
 }
+
+// SPEC T16: a started task promoted to story is held to one story in progress, as task start is: refused while
+// another story outside the sprint is in progress, and its start kept when it is not.
+func TestRelevelKeepsOneStoryInProgress(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "story A", "-level", "story")
+	tkTrace(t, root, "task", "add", "-text", "a plain task")
+	tkTrace(t, root, "task", "start", "1")
+	tkTrace(t, root, "task", "start", "2")
+	_, errOut, code := rdRun(t, root, "task", "level", "2", "story")
+	if code != 1 || !strings.Contains(errOut, "task 1 (story, in progress) is in progress: finish it, stop it (task stop 1) or ask the user first; nothing changed") {
+		t.Errorf("a second story in progress by level: exit %d, %q", code, errOut)
+	}
+	tkTrace(t, root, "task", "add", "-text", "not started")
+	tkTrace(t, root, "task", "level", "3", "story") // a story to do is no second one in progress
+	if got := lvTasks(t, root); got != "1:story:0;2:task:0;3:story:0" {
+		t.Errorf("tasks %q after the refusal", got)
+	}
+	tkTrace(t, root, "task", "stop", "1")
+	tkTrace(t, root, "task", "level", "2", "story")
+	if got := pgStarted(t, root); got != "1:0;2:1;3:0" {
+		t.Errorf("started %q, want the promoted story still in progress", got)
+	}
+}

@@ -85,9 +85,16 @@ func taskPoints(db *sql.DB, args []string, w io.Writer) error {
 		return usageError{errors.New("task points needs a task id and points")}
 	}
 	return resize(db, args[1], w, func(level, kind string, _ int) (string, any, string, error) {
-		n, err := readPoints(args[2])
+		s := args[2]
+		if s == "none" { // PowerShell 5.1 drops an empty argument, so "" cannot always be typed
+			s = ""
+		}
+		n, err := readPoints(s)
 		if err == nil {
 			err = sized(level, kind, n)
+		}
+		if n == 0 { // cleared: no points, stored as task add stores none, so task sizes leaves it out
+			return "points = ?", nil, "no points", err
 		}
 		return "points = ?", n, pointsText(n), err
 	})
@@ -127,7 +134,7 @@ func pointsText(n int) string {
 func taskSizes(db *sql.DB, w io.Writer) error {
 	rows, err := db.Query(`select id, points, coalesce(kind, 'story'), text, coalesce(started_at, created_at), closed_at,
 		case when started_at is null then 'added' else 'started' end from task
-		where level = 'story' and closed_how = 'done' and points is not null order by closed_at desc, id desc limit 20`)
+		where level = 'story' and closed_how = 'done' and points > 0 order by closed_at desc, id desc limit 20`)
 	if err != nil {
 		return err
 	}
