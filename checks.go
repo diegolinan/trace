@@ -160,7 +160,7 @@ func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer)
 	store := &lazyStore{path: dbPath}
 	defer store.close()
 	parts := slices.DeleteFunc([]string{promptNow(in), dueTasks(in, host, store), checksAfter(in, checks, store), promptNet(in, store),
-		decidedBefore(in, role, store), dueCard(in, role, host, store)}, func(s string) bool { return s == "" })
+		decidedBefore(in, role, store), dueCard(in, role, host, store), userBack(in, store)}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
 		return nil
 	}
@@ -173,6 +173,42 @@ func promptNow(in hookInput) string {
 		return ""
 	}
 	return "Now: " + showAt(clockNow(), time.Local) + "." // the start block says the zone rule once; this stays short
+}
+
+// backAfter is how long the user must have been quiet in a session for their next prompt to say they are back.
+const backAfter = 30 * time.Minute
+
+// notTyped tells a prompt the host submitted for someone else (another session, a subagent, a background task or
+// TRACE's alarm) from one the user typed.
+var notTyped = regexp.MustCompile(`^\s*$|^\s*(<cross-session-message|<agent-message|<task-notification|\[\[bridge-)|` + alarmMarker.String())
+
+// userBack says the user is back when they type a prompt backAfter or more after their previous one in this session,
+// so a question still unanswered is asked again, whole, now and not at the end of other turns (SPEC A11b, TRACE #121).
+// The prompt being answered is not stored yet: the import runs at each Stop.
+// shortcut: a scheduled task's prompt (/loop, cron) reads as typed; mark it when the host labels it.
+func userBack(in hookInput, store *lazyStore) string {
+	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) {
+		return ""
+	}
+	if _, err := os.Stat(store.path); err != nil {
+		return ""
+	}
+	d := store.open()
+	if d == nil {
+		return ""
+	}
+	var ts string
+	if d.QueryRow(`select ts from event where session_id = ? and speaker = 'user' and kind in ('prompt', 'steering')
+		order by ts desc, id desc limit 1`, in.SessionID).Scan(&ts) != nil {
+		return ""
+	}
+	last, err := time.Parse(time.RFC3339, ts)
+	gap := clockNow().Sub(last)
+	if err != nil || gap < backAfter {
+		return ""
+	}
+	return fmt.Sprintf("%s writes again, %s after their previous message here: if a question you asked is still unanswered "+
+		"and this message is not about something else, ask it again now, whole, so it reads on its own.", userName(), sinceText(gap))
 }
 
 // checksAfter is what the checks after a tool call found, when checks run in this folder (SPEC G6: the session's own

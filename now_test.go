@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,5 +55,42 @@ func TestSessionKnowsTheTime(t *testing.T) {
 		if !strings.Contains(w.String(), want) {
 			t.Errorf("%s card after a compaction lacks %q: %q", host, want, w.String())
 		}
+	}
+}
+
+// SPEC A11b: a prompt the user typed 30 minutes or more after their previous one in this session says the user is
+// back, so the agent asks again, whole, a question still unanswered (TRACE #121); a quicker prompt, the session's first,
+// and a message from another session or agent do not.
+func TestPromptSaysUserIsBack(t *testing.T) {
+	smKeepCfg(t)
+	cfg.Checks, cfg.Reinject, cfg.User = nil, nil, "Ana"
+	old := clockNow
+	clockNow = func() time.Time { return time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { clockNow = old })
+	dbPath, db := ruleNetStore(t, 0)
+	prompt := func(text string) string {
+		return smHook(t, hookInput{Event: "UserPromptSubmit", SessionID: "s1", Cwd: filepath.Dir(dbPath), Prompt: text}, dbPath, false)
+	}
+	const back = "Ana writes again"
+	if got := prompt("hola"); strings.Contains(got, back) {
+		t.Errorf("the session's first prompt says the user is back: %q", got)
+	}
+	rzEvent(t, db, "s1", 1, "2026-11-21T10:45:00Z", "user", "prompt", "antes")
+	rzEvent(t, db, "s1", 2, "2026-11-21T11:55:00Z", "relay", "relay", `<cross-session-message from="x">hi</cross-session-message>`)
+	if got := prompt("ya volví"); !strings.Contains(got, back+", 75m after") || !strings.Contains(got, "ask it again") {
+		t.Errorf("a prompt 75 minutes after the last one does not say the user is back: %q", got)
+	}
+	for _, s := range []string{`<cross-session-message from="x">hi</cross-session-message>`, `<agent-message from="a">done</agent-message>`,
+		"<task-notification><task-id>x</task-id></task-notification>", "[[bridge-round:r1]] hacé esto", " "} {
+		if got := prompt(s); strings.Contains(got, back) {
+			t.Errorf("a message the user did not type says the user is back: %q", got)
+		}
+	}
+	if got := prompt("what is a <task-notification>?"); !strings.Contains(got, back) {
+		t.Errorf("a typed prompt that names a tag reads as the host's: %q", got)
+	}
+	rzEvent(t, db, "s1", 3, "2026-11-21T11:40:00Z", "user", "steering", "sigue")
+	if got := prompt("otra"); strings.Contains(got, back) {
+		t.Errorf("a prompt 20 minutes after the last one says the user is back: %q", got)
 	}
 }

@@ -858,6 +858,15 @@ reason (A9 matches the marker in every shape listed there).
   night, told him "tomorrow" for a call that same day and wrote "in the small hours" into Cora (Diego: "TRACE tiene
   que ser time-aware y Cora tambien... mas que nadie", TRACE #85). Only where the prompt hook is installed (it is
   optional, U-items). Test: `TestSessionKnowsTheTime`; every prompt test checks it through `withoutNow`.
+- **A11b. A prompt says when the user is back.** A prompt the user typed 30 minutes or more after their previous one
+  in the same session (the last stored `prompt` or `steering`) adds "<user> writes again, <gap> after their previous
+  message here: if a question you asked is still unanswered and this message is not about something else, ask it
+  again now, whole, so it reads on its own." The session's first prompt, a quicker one, and a message the host
+  submitted for someone else (another session, a subagent, a background task, the alarm) add nothing. Why: on
+  2026-12-15 a RELAY session ended turn after turn, alarms, crons and other roles' messages included, with the same
+  question, and KENT kept asking about a closed topic; Diego: "Es que esta bien que pregunten... pero a veces uno se
+  para de la compu y vuelve. preguntame correctamente cuando veas que yo volvi" (TRACE #121). A scheduled task's
+  prompt reads as typed until the host labels it. Test: `TestPromptSaysUserIsBack`.
 
 Not decided yet: times of repeating tasks (T32) that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
 (`claude -p`, `codex exec`) for tasks the agent should do alone; an MCP entry point for adding tasks.
