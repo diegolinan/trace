@@ -413,7 +413,7 @@ func codexCall(p codexPayload) ev {
 	if in == "" {
 		in = p.Arguments
 	}
-	return ev{speaker: "assistant", kind: "tool_call", text: name + " " + clip(in, 4000), toolName: name, toolInput: in, toolUse: p.CallID}
+	return ev{speaker: "assistant", kind: "tool_call", text: name + " " + clip(redacted(in), 4000), toolName: name, toolInput: in, toolUse: p.CallID}
 }
 
 // codexRead is one pass over a rollout: the thread's session and what is needed to store its events in order.

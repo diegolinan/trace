@@ -270,7 +270,7 @@ func (rp *rowParser) assistant(r *row) {
 			rp.add(ev{speaker: rp.answerer, kind: "thinking", text: b.Thinking})
 		case "tool_use", "server_tool_use":
 			in := string(b.Input)
-			rp.add(ev{speaker: rp.answerer, kind: "tool_call", text: b.Name + " " + clip(in, 4000), toolName: b.Name, toolInput: in, toolUse: b.ID})
+			rp.add(ev{speaker: rp.answerer, kind: "tool_call", text: b.Name + " " + clip(redacted(in), 4000), toolName: b.Name, toolInput: in, toolUse: b.ID})
 		case "advisor_tool_result":
 			s, _ := asText(b.Content)
 			if s == "" {

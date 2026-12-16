@@ -128,6 +128,7 @@ func TestLessonEvidenceInJSONKeepsSecretsOut(t *testing.T) {
 		{`{"output_tokens":["ExampleOpaqueSessionValue"],"status":"ok"}`, "output_tokens ExampleOpaqueSessionValue status ok"},
 		{`{"password_reset_tokens":123456,"status":"ok"}`, "123456 status ok"},
 		{`{"status":"token expired","auth":["Bearer", "abcdefghijklmnopqrstuvwx", "active", "east"]}`, "abcdefghijklmnopqrstuvwx active east"},
+		{`{"Cookie":"sessionid=example-session-value","status":"ok"}`, "sessionid=example-session-value status ok"},
 	} {
 		if _, err := db.Exec(`update event set text = ? where kind = 'tool_result' and text like '%password: violet%'`, c.result); err != nil {
 			t.Fatal(err)

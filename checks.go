@@ -110,7 +110,7 @@ func runCheck(ctx context.Context, db *sql.DB, in hookInput, c check, target str
 	text, err := shell(ctx, in.Cwd, c.Run, "TRACE_TOOL="+in.ToolName, "TRACE_TARGET="+target) // SPEC C4
 	if db != nil {
 		db.Exec("insert into check_run(ts, session_id, name, tool, target, ok, output) values (?, ?, ?, ?, ?, ?, ?)",
-			time.Now().UTC().Format(time.RFC3339), in.SessionID, c.Name, in.ToolName, redacted(target), err == nil, redacted(clip(text, 4000)))
+			time.Now().UTC().Format(time.RFC3339), in.SessionID, c.Name, in.ToolName, redacted(target), err == nil, clip(redacted(text), 4000)) // redacted first: a cut can halve a secret
 	}
 	switch {
 	case err == nil:
@@ -118,7 +118,7 @@ func runCheck(ctx context.Context, db *sql.DB, in hookInput, c check, target str
 	case c.Before && ctx.Err() != nil:
 		return "", true
 	}
-	return checkFailure(c, in.ToolName, err, text), false
+	return checkFailure(c, in.ToolName, err, redacted(text)), false
 }
 
 // checkFailure is what the agent reads about a failed check: after the call, fix it; before, the call did not run.

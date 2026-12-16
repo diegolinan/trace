@@ -12,6 +12,11 @@ var secretPatterns = []struct {
 	name string
 	re   *regexp.Regexp
 }{
+	// First, so no other pattern takes part of a cookie and hides the rest. A JSON key takes its string or array (over
+	// lines too); a plain header, which must start with a name=value pair (or "a=b" quoted), takes the rest of the line
+	// but stops at an unescaped quote or a \n escape, where a JSON string holding it ends.
+	{"cookie", regexp.MustCompile(`(?i)["'](?:set-)?cookie["'][ \t]*:\s*(?:"(?:[^"\\]|\\.)*"|\[(?:[^\]"]|"(?:[^"\\]|\\.)*")*\])|\b(?:set-)?cookie(?:[ \t]*[:=][ \t]+(?:"[^"\r\n\\=]*=[^"\r\n\\]*"|`+cookiePair+`)(?:;[ \t]*`+cookiePair+`)*|[ \t]*[:=]`+cookiePair+`)`)},
+	// ("Cookie: a=1; b=2" is a header; "Cookie:a=1" with no space is taken as an unquoted shell word, which any ; ends.)
 	{"private-key", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)},
 	{"openrouter-key", regexp.MustCompile(`sk-or-v1-[A-Za-z0-9]{20,}`)},
 	{"sk-key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
@@ -28,8 +33,14 @@ var secretPatterns = []struct {
 	// A password or secret's quoted value goes whole, whatever its length; a token's or key's needs 16 characters, as
 	// "unexpected token: "return"" is a parser's words.
 	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:SECRET|PASSWORD|PASSWD)["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)+"|'(?:[^'\\\n]|\\.)+'|["']?[A-Za-z0-9._~+/-]{16,})`)},
-	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN)["']?\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{16,}`)},
+	// A key's value goes whole, colons included ("id:private" keeps no part).
+	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN)["']?\s*[:=]\s*(?:"(?:[^"\s\\]|\\.){16,}"|'(?:[^'\s\\]|\\.){16,}'|["']?[A-Za-z0-9._~+/:%=-]{16,})`)},
 }
+
+// cookiePair is one name=value of a plain cookie header (RFC 6265 shape) or an earlier redaction's marker: the value is
+// quoted (JSON-escaped too) or runs to a space, a quote, a backtick, a backslash, a comma or a semicolon, so the match
+// never takes text around the header (a shell argument's quote, the next option, a JSON string's end).
+const cookiePair = `(?:\[REDACTED:[a-z-]+\]|[^\s=;"'` + "`" + `\\,]+=(?:"[^"\r\n\\]*"|\\"[^"\r\n\\]*\\"|[^\s;"'` + "`" + `\\,|&<>()]*))`
 
 // redacted is s with its secrets replaced, for text stored outside events (SPEC P1).
 func redacted(s string) string { r, _ := redact(s); return r }

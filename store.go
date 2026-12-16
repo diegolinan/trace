@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -308,13 +309,13 @@ func migrate(db *sql.DB) error {
 	return mendNewSecretKinds(db)
 }
 
-// mendNewSecretKinds runs once per store (user_version 3 to 4): the kinds of secret added to redact on 2026-12-09
-// (SPEC P1) are removed from the text stored outside events before.
+// mendNewSecretKinds runs once per new set of patterns (user_version 3 to 4: the kinds added on 2026-12-09; 4 to 5:
+// cookies and whole key values, 2026-12-16): they are removed from the text stored outside events before (SPEC P1).
 // shortcut: events stored before keep these kinds; scanning every event of a 1.1 GB store at open took about 2 minutes,
 // a hook's whole time, and found none (2026-12-09). Mend events in the background import if one is ever found.
 func mendNewSecretKinds(db *sql.DB) error {
 	var v int
-	if err := db.QueryRow("pragma user_version").Scan(&v); err != nil || v >= 4 {
+	if err := db.QueryRow("pragma user_version").Scan(&v); err != nil || v >= 5 {
 		return err
 	}
 	tx, err := db.Begin()
@@ -323,12 +324,17 @@ func mendNewSecretKinds(db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	for _, tc := range [][2]string{{"check_run", "target"}, {"check_run", "output"}, {"loaded_text", "text"},
-		{"claude_instructions", "files"}, {"codex_instructions", "text"}, {"card", "text"}} {
+		{"codex_instructions", "text"}, {"card", "text"},
+		{"lesson", "text"}, {"lesson", "evidence"}, {"rule", "quote"}, {"rule", "reading"}, {"task", "text"},
+		{"task_condition", "needs"}, {"task_condition", "done_when"}, {"task_note", "text"}, {"sprint", "goal"}} {
 		if err := redactColumn(tx, tc[0], tc[1]); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec("pragma user_version = 4"); err != nil {
+	if err := redactInstructionFiles(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("pragma user_version = 5"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -443,15 +449,49 @@ func mendRedaction(db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	for _, tc := range [][2]string{{"check_run", "target"}, {"check_run", "output"}, {"loaded_text", "text"},
-		{"claude_instructions", "files"}, {"codex_instructions", "text"}, {"card", "text"}} {
+		{"codex_instructions", "text"}, {"card", "text"}} {
 		if err := redactColumn(tx, tc[0], tc[1]); err != nil {
 			return err
 		}
+	}
+	if err := redactInstructionFiles(tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec("pragma user_version = 2"); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// redactInstructionFiles redacts each cached instruction file's content as claudeInstructions does when it stores
+// them: decoded, so no pattern can run past a JSON string's end and break the record.
+func redactInstructionFiles(tx *sql.Tx) error {
+	rows, err := tx.Query("select rowid, files from claude_instructions")
+	if err != nil {
+		return err
+	}
+	fixed := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var s string
+		var files []loadedFile
+		if rows.Scan(&id, &s) != nil || json.Unmarshal([]byte(s), &files) != nil {
+			continue // an unreadable record is read as none already (lastRecord's caller)
+		}
+		for i := range files {
+			files[i].Content = redacted(files[i].Content)
+		}
+		if b, _ := json.Marshal(files); string(b) != s {
+			fixed[id] = string(b)
+		}
+	}
+	rows.Close()
+	for id, s := range fixed {
+		if _, err := tx.Exec("update claude_instructions set files = ? where rowid = ?", s, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // redactColumn redacts every text in one column of one table: all of it read first, then the changed ones written.

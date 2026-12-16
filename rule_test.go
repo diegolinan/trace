@@ -370,7 +370,8 @@ func TestRuleNetEdges(t *testing.T) {
 	for i := range msgs {
 		msgs[i] = ruleTyped{ts: "2026-11-21T10:00:00Z", text: fmt.Sprintf("m%02d", i)}
 	}
-	if got := ruleNetText(msgs); !strings.Contains(got, "newest 20 of 21") || strings.Contains(got, "m00") || !strings.Contains(got, "m20") {
+	// ": m00", not "m00": macOS temp paths in the text hold "m00"
+	if got := ruleNetText(msgs); !strings.Contains(got, "newest 20 of 21") || strings.Contains(got, ": m00") || !strings.Contains(got, "m20") {
 		t.Errorf("21: %q", got)
 	}
 	if got := ruleNetText(msgs[:20]); strings.Contains(got, "newest 20") {

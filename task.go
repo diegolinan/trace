@@ -551,7 +551,7 @@ func taskWords(text, asked string, self bool) string {
 	case asked == "":
 		return text + " (the message that asked for it is not known)"
 	}
-	return text + ` (asked: "` + strings.Join(strings.Fields(clip(asked, 300)), " ") + `")`
+	return text + ` (asked: "` + strings.Join(strings.Fields(clip(redacted(asked), 300)), " ") + `")`
 }
 
 // holdTurn is a Stop hook's answer that keeps a Claude Code turn going: runHook prints the reason on stderr and exits

@@ -428,7 +428,8 @@ func (b *blockWriter) section(title, q string, each int, args ...any) {
 	for rows.Next() {
 		var ts, label, text string
 		rows.Scan(&ts, &label, &text)
-		lines = append(lines, fmt.Sprintf("- %s %s: %s", local(ts), label, strings.Join(strings.Fields(clip(text, each)), " ")))
+		// redacted first: an older import may have missed a kind added since (SPEC P1)
+		lines = append(lines, fmt.Sprintf("- %s %s: %s", local(ts), label, strings.Join(strings.Fields(clip(redacted(text), each)), " ")))
 	}
 	if len(lines) > 0 {
 		slices.Reverse(lines) // newest last
@@ -539,7 +540,7 @@ func refusalLine(db *sql.DB, h lastingHit) string {
 	if before == "" {
 		return line
 	}
-	tail := strings.Join(strings.Fields(before), " ")
+	tail := strings.Join(strings.Fields(redacted(before)), " ") // redacted before the clip can cut a secret's name off
 	if len(tail) > 150 {
 		tail = "…" + tail[len(tail)-150:]
 	}
@@ -548,7 +549,7 @@ func refusalLine(db *sql.DB, h lastingHit) string {
 
 // hitWords is a hit's when, label and words, without the reply it answered.
 func hitWords(h lastingHit) string {
-	return fmt.Sprintf("- %s %s: %s", local(h.ts), h.label, strings.Join(strings.Fields(clip(pasted.ReplaceAllString(h.text, "[pasted text]"), 250)), " "))
+	return fmt.Sprintf("- %s %s: %s", local(h.ts), h.label, strings.Join(strings.Fields(clip(pasted.ReplaceAllString(redacted(h.text), "[pasted text]"), 250)), " "))
 }
 
 // clockNow is time.Now; tests pin it so fixtures do not age out of the 14-day window.

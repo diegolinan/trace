@@ -491,3 +491,30 @@ func TestAlternateDaysWithholdCompactCard(t *testing.T) {
 		}
 	}
 }
+
+// SPEC P1: a reply an older import stored with a secret its patterns missed is shown redacted in the start block.
+func TestStartBlockRedactsOldReplies(t *testing.T) {
+	rzNoRoles(t)
+	db := rzDB(t)
+	f := t.TempDir()
+	rzSession(t, db, "old", projectRole(f), f, "2026-11-10T10:00:00Z", "2026-11-10T11:00:00Z", 60)
+	rzEvent(t, db, "old", 1, "2026-11-10T10:30:00Z", "assistant", "reply", "Set-Cookie: sid=example-session-value")
+	if got := rzBlock(t, db, f); strings.Contains(got, "example-session-value") || !strings.Contains(got, "[REDACTED:cookie]") {
+		t.Errorf("an old reply's cookie reached the block:\n%s", got)
+	}
+}
+
+// SPEC P1: a refusal's answered reply is redacted before its end is clipped: clipped first, a cookie header's name
+// could fall off and leave the value (Codex, task 150).
+func TestStartBlockRefusalTailRedactedBeforeClip(t *testing.T) {
+	rzNoRoles(t)
+	db := rzDB(t)
+	f := t.TempDir()
+	reply := strings.Repeat("h", 100) + " Set-Cookie: sid=" + strings.Repeat("v", 140)
+	rzSession(t, db, "tc", projectRole(f), f, "2026-11-10T08:00:00Z", "2026-11-10T08:20:00Z", 60)
+	rzEvent(t, db, "tc", 1, "2026-11-10T08:14:00Z", "assistant", "reply", reply)
+	rzRefusal(t, db, "tc", 2, "2026-11-10T08:15:00Z", "no hace falta usar archivos TC")
+	if got := rzBlock(t, db, f); strings.Contains(got, strings.Repeat("v", 40)) {
+		t.Errorf("a clipped cookie value reached the block:\n%s", got)
+	}
+}
