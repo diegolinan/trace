@@ -217,21 +217,24 @@ func relevelHeld(db *sql.DB, id, level string) error {
 	return nil
 }
 
-// openChildren is the open tasks directly under a task as task <n> (<level>): "<words>", joined, or "" (SPEC T12).
-func openChildren(db *sql.DB, task string) string {
+// openChildren is the open tasks directly under a task as task <n> (<level>): "<words>", joined, or "" (SPEC T12); a
+// failed read is an error, never "none".
+func openChildren(db *sql.DB, task string) (string, error) {
 	rows, err := db.Query(`select id, level, text from task where parent_id = ? and closed_at is null order by id`, task)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer rows.Close()
 	var parts []string
 	for rows.Next() {
 		var id int64
 		var level, text string
-		rows.Scan(&id, &level, &text)
+		if err := rows.Scan(&id, &level, &text); err != nil {
+			return "", err
+		}
 		parts = append(parts, fmt.Sprintf("task %d (%s): %q", id, level, clip(text, 300)))
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "; "), rows.Err()
 }
 
 // treeOrder puts tasks in tree order: each top task (no open parent) in the order given, then its children the same

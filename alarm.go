@@ -70,7 +70,7 @@ func toFire(db *sql.DB, now string) ([]dueTask, error) {
 }
 
 // fire claims one task for its target (none: no session qualifies, and why says so), delivers it and records how that
-// went. A task a prompt claimed meanwhile is left alone.
+// went. A task a prompt claimed meanwhile, or task at moved since it was read due, is left alone (SPEC T31).
 func fire(db *sql.DB, now string, t dueTask, to *liveTarget, why string) error {
 	target := ""
 	if to != nil {
@@ -78,7 +78,8 @@ func fire(db *sql.DB, now string, t dueTask, to *liveTarget, why string) error {
 	}
 	var marker string
 	err := db.QueryRow(`update task set announced_at = ?1, fire_state = 'delivering', fire_session = ?2, marker = `+markerSQL("id")+`
-		where id = ?3 and closed_at is null and announced_at is null returning marker`, now, target, t.id).Scan(&marker)
+		where id = ?3 and closed_at is null and announced_at is null and due = ?4 and coalesce(zone, '') = ?5 returning marker`,
+		now, target, t.id, t.due, t.zone).Scan(&marker)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -92,11 +93,18 @@ func fire(db *sql.DB, now string, t dueTask, to *liveTarget, why string) error {
 			state, reason = "failed", to.via+": "+err.Error()
 		}
 	}
-	if _, err = db.Exec(`update task set fire_state = ?, fire_reason = nullif(?, '') where id = ?`, state, reason, t.id); err != nil || state != "delivered" {
+	// Each write lands only while the claim is still this one: a task at during the delivery cleared it for the new time
+	// (T31). Two writes, not one transaction: a failed naming must not undo "delivered" (Codex, task 151).
+	res, err := db.Exec(`update task set fire_state = ?, fire_reason = nullif(?, '') where id = ? and marker = ?`, state, reason, t.id, marker)
+	if err != nil {
 		return err
 	}
+	if n, _ := res.RowsAffected(); n == 0 || state != "delivered" {
+		return nil
+	}
 	// The message named the task in that session: the prompt hook does not name it there again (SPEC A7).
-	_, err = db.Exec(`insert or ignore into task_named(task_id, session_id) values (?, ?)`, t.id, target)
+	_, err = db.Exec(`insert or ignore into task_named(task_id, session_id) select ?1, ?2 where exists (select 1 from task where id = ?1 and marker = ?3)`,
+		t.id, target, marker)
 	return err
 }
 

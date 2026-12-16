@@ -172,7 +172,9 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 	} else {
 		fmt.Fprintf(w, "%s is not ready: %s\n", name, waiting)
 	}
-	if done := criteriaText(db, args[1]); done != "" {
+	if done, err := criteriaText(db, args[1]); err != nil {
+		fmt.Fprintf(w, "done when: cannot be read: %v\n", err)
+	} else if done != "" {
 		fmt.Fprintf(w, "done when: %s\n", done)
 	}
 	if note := noteOf(db, id, wholeNotes); note != "" {
@@ -204,21 +206,24 @@ func taskThen(db *sql.DB, args []string, w io.Writer) error {
 	return nil
 }
 
-// criteriaText is a task's unmet criteria of done as then <n>: "<words>", joined, or "" when none is unmet (SPEC T9).
-func criteriaText(db *sql.DB, task string) string {
+// criteriaText is a task's unmet criteria of done as then <n>: "<words>", joined, or "" when none is unmet (SPEC T9);
+// a failed read is an error, never "none".
+func criteriaText(db *sql.DB, task string) (string, error) {
 	rows, err := db.Query(`select n, done_when from task_condition where task_id = ? and done_when is not null and met_at is null order by n`, task)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer rows.Close()
 	var parts []string
 	for rows.Next() {
 		var n int64
 		var words string
-		rows.Scan(&n, &words)
+		if err := rows.Scan(&n, &words); err != nil {
+			return "", err
+		}
 		parts = append(parts, fmt.Sprintf("then %d: %s", n, strconv.Quote(strings.Join(strings.Fields(clip(words, 300)), " "))))
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "; "), rows.Err()
 }
 
 // waitingOn is "waiting on: ..." with a task's unmet conditions, at most limit (0: all) and how many more, or "" when

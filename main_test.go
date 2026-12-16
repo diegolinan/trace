@@ -25,6 +25,8 @@ func runTrace(t *testing.T, root, stdin string, env map[string]string, args ...s
 		"USERPROFILE": filepath.Join(root, "user"), "HOME": filepath.Join(root, "user"),
 		"TRACE_HOME": filepath.Join(root, "trace"), "CLAUDE_CONFIG_DIR": filepath.Join(root, "claude"),
 		"CODEX_HOME": filepath.Join(root, "codex"),
+		// the runner's own session ids never leak in: a test says which session runs the command (SPEC A5, T2)
+		"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "",
 	}
 	for k, v := range env {
 		base[k] = v

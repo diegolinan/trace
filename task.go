@@ -14,9 +14,10 @@ import (
 )
 
 // newestTyped is the newest message the user typed in the session the parameter param names: the words that asked for
-// a task or closed it (SPEC T1, T2). Never one from another session; a session not known gives none.
+// a task or closed it (SPEC T1, T2). Never one from another session; a session not known ("") gives none, even with a
+// transcript imported under an empty id.
 func newestTyped(param string) string {
-	return `(select id from event where session_id = ` + param + ` and speaker = 'user' and kind in ('prompt', 'steering') order by ts desc, id desc limit 1)`
+	return `(select id from event where session_id = nullif(` + param + `, '') and speaker = 'user' and kind in ('prompt', 'steering') order by ts desc, id desc limit 1)`
 }
 
 // cmdTask records, closes and lists the user's tasks (SPEC T1, T2). It reads what is new first, as search does, so the
@@ -197,20 +198,45 @@ func callerSession(db *sql.DB) string {
 	return askingSession(db, taskAddCall, "1")
 }
 
+// closerSession is the session that closes a task or a sprint (SPEC A8): the id its program gives the command when
+// exactly one program gives one; with none or both it is "", so the close is tied to no message rather than a guess.
+func closerSession() string {
+	found := ""
+	for _, d := range deliverers {
+		if id := os.Getenv(d.sessionVar); id != "" {
+			if found != "" {
+				return ""
+			}
+			found = id
+		}
+	}
+	return found
+}
+
 // taskClose closes an open task as done or dropped (args[0]), with when and the message that closed it. Closing counts
 // as told (SPEC A8): the agent closes only after asking the user. final: a repeating task done ends its series (T32).
 func taskClose(db *sql.DB, args []string, final bool, w io.Writer) error {
 	if len(args) < 2 {
 		return usageError{fmt.Errorf("task %s needs a task id", args[0])}
 	}
-	session := callerSession(db)
+	session := closerSession()
 	// The checks run in the write transaction, so no criterion or child added meanwhile slips past them.
 	return checkedTx(db, w, func(w io.Writer) error {
-		if open := openChildren(db, args[1]); open != "" {
+		open, err := openChildren(db, args[1])
+		if err != nil {
+			return fmt.Errorf("task %s: its tasks cannot be read: %v; nothing changed", args[1], err)
+		}
+		if open != "" {
 			return fmt.Errorf("task %s has open tasks under it: %s; ask the user about each one; nothing changed", args[1], open)
 		}
-		if unmet := criteriaText(db, args[1]); args[0] == "done" && unmet != "" {
-			return fmt.Errorf("task %s is not done: %s; nothing changed", args[1], unmet)
+		if args[0] == "done" { // drop closes whatever the criteria (T9)
+			unmet, err := criteriaText(db, args[1])
+			if err != nil {
+				return fmt.Errorf("task %s: its criteria cannot be read: %v; nothing changed", args[1], err)
+			}
+			if unmet != "" {
+				return fmt.Errorf("task %s is not done: %s; nothing changed", args[1], unmet)
+			}
 		}
 		res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = ?2, closed_event = `+newestTyped("?4")+` where id = ?3 and closed_at is null`,
 			clockNow().UTC().Format(time.RFC3339), args[0], args[1], session)

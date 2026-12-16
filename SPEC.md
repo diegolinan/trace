@@ -436,6 +436,9 @@ sees a board, only an agent that remembers and asks.
   `TestTaskAddEchoesTheTime`, `TestTaskAddRefusesABadTime`.
 - **T2.** `trace task done <id>` and `trace task drop <id>` close an open task, recording when and the newest
   message the user typed in the session that ran the command, by T1's rule (the words that closed it). Closing a closed or unknown task fails and changes nothing.
+  The session is the one the program gives the command (A5) only when exactly one program gives one; with none or
+  both (a Codex shell started from Claude Code), the close and `task sprint close` (T18) record no message and no
+  session rather than guess one. Test: `TestCloseTiedToNoGuessedSession`.
   `trace task list` prints the open tasks, oldest first, each with its id, age, time if any, and the words that
   asked for it. Test: `TestTaskCloseAndList`.
 - **T3.** The start block lists the open tasks (at most 5, oldest first; with how many more there are) with the
@@ -536,7 +539,9 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   they print each open child as `task <n> (<level>): "<words>"`, exit 1 and change nothing. The agent then asks
   the user about each pending thing by what it is, never by its level or id ("quedó pendiente X, ¿lo hacemos
   igual o lo dejamos?"), and closes, drops or moves it as the user says. Nothing is closed, dropped or left
-  without its parent silently. Test: `TestParentCloseRefusedWithOpenChildren`.
+  without its parent silently. Test: `TestParentCloseRefusedWithOpenChildren`. A check of T9, T12 or T18 that cannot
+  read the store refuses the close ("cannot be read ... nothing changed"); a failed read never counts as nothing
+  open. Test: `TestCloseRefusedWhenItsCheckCannotRead`.
 - **T13.** Showing levels. `task list` prints open tasks as a tree: each top task oldest first, its open children
   indented under it, oldest first, each line with its level after its id. The start block, the prompt hook's lines,
   the alarm's message and `task start` name a task's level and, if it has one, its parent (`story 7, in epic 3`); a task at level `task` with no parent
@@ -716,10 +721,14 @@ check of parcel shipments was re-created by hand every day.
 - **T31. `trace task at <id> "<when>"`.** It changes an open task's time, read as `task add` reads `-at` and `-zone`
   (A10, same refusals); `""` removes it. It clears the fire (announced_at, told_at, fire_state, fire_session,
   fire_reason, holds, marker, and the sessions it was named in), so the alarm and the prompt hook fire it again at the
-  new time: this amends "a task fires once" (A1, A2, T4) for a task given a new time; the claim itself is unchanged. It
+  new time: this amends "a task fires once" (A1, A2, T4) for a task given a new time. The alarm claims a task only
+  while its time and offset are still the ones it read as due, so a `task at` between that read and the claim leaves
+  the new time unspent; a delivery that ends after a `task at` records its result, and the session it named the task
+  in, only while the claim's marker is still there, each write on its own so a failed naming never undoes "delivered"
+  (Codex, task 151; a message already on its way still arrives). It
   starts the alarm as `task add` does. A closed or unknown task, and `""` on a repeating task (T32), are refused and
-  nothing changes. It prints `task <id> at <time>`, or `task <id>: no time`. Not handled: a fire the alarm is
-  delivering at that very moment records its result afterwards. Tests: `TestTaskAt`, `TestTaskAtAndDoneStartAlarm`.
+  nothing changes. It prints `task <id> at <time>`, or `task <id>: no time`. Tests: `TestTaskAt`,
+  `TestTaskAtAndDoneStartAlarm`, `TestAlarmSkipsATaskMovedBeforeItsClaim`, `TestAlarmDeliveryEndingAfterAMoveLeavesTheNewTime`.
 - **T32a. A write that fails half way stores nothing (2026-12-13, from a Codex review Diego ordered; TRACE #110).** Three
   commands write more than one row, and each runs as one transaction whose message is shown only after the commit:
   `rule add` and `lesson add` with `-replaces` (the new record and the old one out of force; a record not in force cannot

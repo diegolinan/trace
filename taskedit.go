@@ -151,8 +151,6 @@ func taskShow(db *sql.DB, args []string, w io.Writer) error {
 
 // taskAt gives an open task the time t holds, read as task add reads -at and -zone, or none, and clears its fire so
 // the alarm and the prompt hook fire it again (SPEC T31).
-// shortcut: a fire the alarm is delivering right now records its result after this, so the task shows as delivered
-// with no announced_at; upgrade if a task is ever seen stuck that way.
 func taskAt(db *sql.DB, args []string, t newTask, w io.Writer) error {
 	if len(args) != 3 {
 		return usageError{errors.New(`task at needs a task id and the time, quoted: task at <id> "<when>" ("" for none); nothing changed`)}
