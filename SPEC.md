@@ -550,10 +550,16 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   and any other word, are refused and nothing is stored. The agent picks the kind from how the user talks ("no anda"
   is a bug, "hay que investigar" a spike, "actualizá X" a chore) and never names it to the user. Tests:
   `TestTaskKinds`, `TestTaskKindRefusals`.
+  - **A kind or points with no level make a story.** `task add -kind <kind>` or `-points <n>` with neither `-level`
+    nor `-under` adds a story, since only a story has either (amends T10's "without `-level` it is `task`" for this
+    case). An explicit `-level` is never overridden: `-level task -kind chore` is still refused. With `-under` and no
+    `-level`, T11 picks the level as before. **Why:** agents meant a story every time they gave a kind with no level, and the refusal
+    cost each a retry; once the retry dropped the kind, so the task was stored with none. Test:
+    `TestTaskKindMakesAStory`.
 - **T15.** Points. A story, bug or chore can carry points: effort, as in Scrum, on the Fibonacci scale 1, 2, 3, 5, 8,
   13. `task add -points <n>` sets them and `trace task points <id> <n>` changes them on an open task. Points on a
   level other than story, on a spike or an impediment (a spike is bounded by its time, `-at`, instead), and any other
-  number, are refused and nothing is stored. `task points <id> none` (or `""`, which PowerShell 5.1 drops) clears a story's points, stored as none as `task add` stores them, the way to take them off before it becomes a task; `task sizes` leaves it out. An epic's points are the sum of its stories'. The agent estimates them
+  number, are refused and nothing is stored (`-points` with neither `-level` nor `-under` makes a story, T14). `task points <id> none` (or `""`, which PowerShell 5.1 drops) clears a story's points, stored as none as `task add` stores them, the way to take them off before it becomes a task; `task sizes` leaves it out. An epic's points are the sum of its stories'. The agent estimates them
   on its own, relative to stories already closed ("like X, which was a 3"), and never says points to the user: it
   says what the work is like in words that fit the work and the moment (quick, a while, delicate, risky, easy,
   involved), chosen by the agent with no fixed table (Diego, 2026-11-17: "sos un LLM. Te vas a dar cuenta solo"); if

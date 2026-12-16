@@ -154,7 +154,11 @@ func addTask(db *sql.DB, t newTask, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	level, parent, err := placeTask(db, t.level, t.under)
+	level := t.level
+	if level == "" && t.under == "" && (t.kind != "" || t.points != 0) {
+		level = "story" // only a story has a kind or points (SPEC T14)
+	}
+	level, parent, err := placeTask(db, level, t.under)
 	if err != nil {
 		return err
 	}

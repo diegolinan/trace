@@ -50,7 +50,8 @@ func TestTaskKindRefusals(t *testing.T) {
 	tkTrace(t, root, "task", "add", "-text", "closed", "-level", "story")
 	tkTrace(t, root, "task", "drop", "3")
 	for _, args := range [][]string{
-		{"task", "add", "-text", "x", "-kind", "bug"},                     // a task
+		{"task", "add", "-text", "x", "-level", "task", "-kind", "bug"},   // a task
+		{"task", "add", "-text", "x", "-under", "1", "-kind", "bug"},      // a task, under a story (T11)
 		{"task", "add", "-text", "x", "-level", "epic", "-kind", "bug"},   // an epic
 		{"task", "add", "-text", "x", "-level", "story", "-kind", "saga"}, // not a kind
 		{"task", "kind", "2", "bug"},                                      // a task
@@ -70,6 +71,22 @@ func TestTaskKindRefusals(t *testing.T) {
 	}
 	if got, want := ptTasks(t, root), "1:-:3;2:-:-;3:-:-"; got != want {
 		t.Errorf("tasks %q, want %q", got, want)
+	}
+}
+
+// SPEC T14: task add -kind or -points with neither -level nor -under adds a story, as only a story has either; an
+// explicit -level is kept (TestTaskKindRefusals).
+func TestTaskKindMakesAStory(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "login fails", "-kind", "bug")
+	tkTrace(t, root, "task", "add", "-self", "-text", "split the hub", "-kind", "chore", "-points", "3")
+	tkTrace(t, root, "task", "add", "-text", "the CV", "-points", "5")
+	tkTrace(t, root, "task", "add", "-text", "plain")
+	if got, want := ptTasks(t, root), "1:bug:-;2:chore:3;3:-:5;4:-:-"; got != want {
+		t.Errorf("tasks %q, want %q", got, want)
+	}
+	if got, want := lvTasks(t, root), "1:story:0;2:story:0;3:story:0;4:task:0"; got != want {
+		t.Errorf("levels %q, want %q", got, want)
 	}
 }
 
@@ -120,7 +137,7 @@ func TestTaskPointsRefusals(t *testing.T) {
 		{"task", "add", "-text", "x", "-level", "story", "-points", "4"},                        // off the scale
 		{"task", "add", "-text", "x", "-level", "story", "-points", "0"},                        // off the scale
 		{"task", "add", "-text", "x", "-level", "story", "-points", "three"},                    // not a number
-		{"task", "add", "-text", "x", "-points", "3"},                                           // a task
+		{"task", "add", "-text", "x", "-level", "task", "-points", "3"},                         // a task
 		{"task", "add", "-text", "x", "-level", "epic", "-points", "3"},                         // an epic
 		{"task", "add", "-text", "x", "-level", "story", "-kind", "spike", "-points", "2"},      // a spike
 		{"task", "add", "-text", "x", "-level", "story", "-kind", "impediment", "-points", "2"}, // an impediment
@@ -138,7 +155,7 @@ func TestTaskPointsRefusals(t *testing.T) {
 	if _, errOut, _ := rdRun(t, root, "task", "points", "2", "3"); !strings.Contains(errOut, "a spike has no points: bound it by its time (-at); nothing changed") {
 		t.Errorf("points on a spike: %q", errOut)
 	}
-	if _, errOut, _ := rdRun(t, root, "task", "add", "-text", "x", "-points", "3"); !strings.Contains(errOut, "only a story carries points; nothing stored") {
+	if _, errOut, _ := rdRun(t, root, "task", "add", "-text", "x", "-level", "task", "-points", "3"); !strings.Contains(errOut, "only a story carries points; nothing stored") {
 		t.Errorf("points on a task: %q", errOut)
 	}
 	if got, want := ptTasks(t, root), "1:-:3;2:spike:-;3:-:-"; got != want {
