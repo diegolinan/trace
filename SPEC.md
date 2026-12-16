@@ -377,6 +377,16 @@ the project folder; nothing ran, and nothing said so.
       commands in 6 relay-store sessions were refused, each costing a retry. One agent read the subcommand as `rule`
       and put `-home` before `add` (`rule -home "$H" add -quote ...`). Two others put a flag after the task's id
       (`task note 751 -home ...`, `task note -home ... 521 -text ...`). Test: `TestFlagAfterWordsShowsTheOrder`.
+  - **A flag before the command** is refused the same way: `-home comes before the command; put the command first,
+    then its flags; nothing done; in that order it is: trace lesson list -home X -all`. The command is the first word
+    that is neither a flag nor a flag's value, and the line is built as above. A first word that starts with `-` but
+    names no flag stays an unknown command; `-h`, `-help`, `--help` and `-version` stay E3's and E7's. When the
+    command it finds is `hook`, the refusal ends with exit 0, as any hook's (Codex, 2026-12-15).
+    - **Why:** on 2026-12-14 an agent ran `trace.exe -home X lesson list -all`. Trace read `-home` as the command,
+      and the refusal showed `trace -home -all X lesson list`, which is not ready to run: `-all` sits between `-home` and
+      its folder. The agent did not run it and never got the list. With no flag after the words, the same line was
+      `unknown command "-home"`, which says nothing of where the flag goes.
+    - **Test:** `TestFlagBeforeCommandShowsTheOrder`.
   - **What stays words:**
     - a word that starts with `-` but names no flag: `-5%`, `-5`, `-foo`, `-`;
     - one quoted word with a space in it, like `"-who user"`;

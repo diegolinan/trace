@@ -68,6 +68,9 @@ func main() {
 	o, err := parseArgs(cmd, os.Args[2:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "trace:", err)
+		if o.cmd == "hook" && cmd != "hook" {
+			return // "trace -home X hook" is refused, but exit 0: Claude Code reads exit 2 as "block"
+		}
 		if cmd == "hook" {
 			beatError(o.home, readHookInput(os.Stdin), err, time.Now()) // a broken config.json is seen too (SPEC Y1)
 			return                                                      // fail open: a hook must never block the host's turn; Claude Code reads exit 2 as "block"
@@ -128,11 +131,22 @@ func parseArgs(cmd string, args []string) (opts, error) {
 	sub := args[:n:n] // capped, so appending to it never writes over args
 	args = args[n:]
 	fs := o.flagSet(onErr)
+	if real, err := flagBeforeCommand(fs, cmd, given); err != nil { // before any home is read (SPEC E6)
+		o.cmd = real
+		return o, usageError{err}
+	}
+	if strings.HasPrefix(cmd, "-") { // a first word that names no flag: before its words' flags are judged (SPEC E6)
+		return o, fmt.Errorf("unknown command %q", cmd)
+	}
 	if err := fs.Parse(args); err != nil {
 		return o, usageError{err} // only a hook gets here (ContinueOnError)
 	}
 	if f := flagAfterWords(fs); f != "" { // before any home is read (SPEC E6)
-		return o, usageError{fmt.Errorf("-%s comes after the words; put flags before them (for task, rule and lesson, right after the subcommand); nothing done; in that order it is: %s", f, inOrder(fs, cmd, given))}
+		msg := fmt.Sprintf("-%s comes after the words; put flags before them (for task, rule and lesson, right after the subcommand); nothing done", f)
+		if line := inOrder(fs, cmd, given); line != "" {
+			msg += "; in that order it is: " + line
+		}
+		return o, usageError{errors.New(msg)}
 	}
 	o.args = append(sub, fs.Args()...)
 	o.given = map[string]bool{}
