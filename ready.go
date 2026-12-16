@@ -31,22 +31,33 @@ type condition struct {
 	needs, then string
 }
 
-// conditionsFromFlags reads -after (task ids, in order), then -needs, then -then (SPEC T8); an id that is not a number
-// and an empty criterion are refused.
-func conditionsFromFlags(after, needs, then []string) ([]condition, error) {
+// waitFlag adds an -after or -needs value, tagged, to the one list both share, so their order given is kept (SPEC T5).
+type waitFlag struct {
+	list *listFlag
+	tag  string
+}
+
+func (f waitFlag) String() string     { return "" }
+func (f waitFlag) Set(v string) error { *f.list = append(*f.list, f.tag+v); return nil }
+
+// conditionsFromFlags reads -after (task ids) and -needs mixed, in the order given (SPEC T5), then -then (SPEC T8); an
+// id that is not a number and an empty criterion are refused.
+func conditionsFromFlags(waits, then []string) ([]condition, error) {
 	var out []condition
-	for _, a := range after {
-		id, err := strconv.ParseInt(a, 10, 64)
-		if err != nil || id <= 0 { // ids start at 1; 0 would be stored as no condition at all
-			return nil, fmt.Errorf("-after %q is not a task id; nothing stored", a)
+	for _, wv := range waits {
+		if a, ok := strings.CutPrefix(wv, "after:"); ok {
+			id, err := strconv.ParseInt(a, 10, 64)
+			if err != nil || id <= 0 { // ids start at 1; 0 would be stored as no condition at all
+				return nil, fmt.Errorf("-after %q is not a task id; nothing stored", a)
+			}
+			out = append(out, condition{after: id})
+			continue
 		}
-		out = append(out, condition{after: id})
-	}
-	for _, n := range needs {
-		if strings.TrimSpace(n) == "" {
+		if n := strings.TrimPrefix(wv, "needs:"); strings.TrimSpace(n) == "" {
 			return nil, errors.New("-needs needs what it waits on, in words; nothing stored")
+		} else {
+			out = append(out, condition{needs: n})
 		}
-		out = append(out, condition{needs: n})
 	}
 	for _, c := range then {
 		if strings.TrimSpace(c) == "" {

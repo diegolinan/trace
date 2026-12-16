@@ -597,8 +597,12 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   sprint, its stories are not held to one in progress. The start block shows the sprint: goal, end, stories and points
   done and left. At its end the alarm fires it like a task (A2), and the agent goes over each story left with the
   user: done, back to the backlog, or into a next sprint, recorded with the user's words; `trace task sprint close`
-  ends it, closing its review as done (a task `-after` the review is met, as with `task done`). With no sprint the board is kanban (T16). Tests: `TestSprintOpen`, `TestSprintRefusals`,
-  `TestSprintLiftsWIP`, `TestSprintShown`, `TestSprintEndFires`, `TestSprintClose`, `TestRelevelOutOfSprint`.
+  ends it, closing its review as done if it is still open (a task `-after` the review is met, as with `task done`), and
+  refuses as `task done` does while a criterion of that open review is unmet or a task under it is open; a review
+  already closed (dropped) is left as it is and holds nothing. Opening counts the stories stored, an
+  id given twice once. With no sprint the board is kanban (T16). Tests: `TestSprintOpen`, `TestSprintRefusals`,
+  `TestSprintLiftsWIP`, `TestSprintShown`, `TestSprintEndFires`, `TestSprintClose`, `TestRelevelOutOfSprint`,
+  `TestSprintCloseChecksTheReview`, `TestSprintOpenCountsEachStoryOnce`.
 
 T19 to T22 were a scrum master: a separate agent that ran the board in the background. Two replays of real sessions
 failed it, so it was removed on 2026-11-18 and the working agent runs the board alone (T10 to T18). In test 6 it

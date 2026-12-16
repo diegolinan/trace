@@ -306,7 +306,32 @@ func migrate(db *sql.DB) error {
 		and exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id and f.host = 'claude-code')`); err != nil {
 		return err
 	}
-	return mendNewSecretKinds(db)
+	if err := mendNewSecretKinds(db); err != nil {
+		return err
+	}
+	return mendOldAfterConditions(db)
+}
+
+// mendOldAfterConditions runs once per store (user_version 5 to 6): an -after condition whose task an older build closed
+// as done without meeting it (a sprint review) is met at that close (SPEC T5).
+func mendOldAfterConditions(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow("pragma user_version").Scan(&v); err != nil || v >= 6 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`update task_condition set met_at = (select closed_at from task where id = task_condition.after_id)
+		where met_at is null and after_id in (select id from task where closed_how = 'done')`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("pragma user_version = 6"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // mendNewSecretKinds runs once per new set of patterns (user_version 3 to 4: the kinds added on 2026-12-09; 4 to 5:

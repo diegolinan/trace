@@ -96,7 +96,11 @@ func sprintOpen(db *sql.DB, ids []string, t newTask, w io.Writer) error {
 			return err
 		}
 	}
-	fmt.Fprintf(w, "sprint %d open: %d stories; its review is %s", sprint, len(ids), strings.Replace(added.String(), " added", "", 1))
+	var stored int // an id given twice ("1 1", "1 01") is one story
+	if err := db.QueryRow(`select count(*) from task where sprint_id = ?`, sprint).Scan(&stored); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "sprint %d open: %d stories; its review is %s", sprint, stored, strings.Replace(added.String(), " added", "", 1))
 	return nil
 }
 
@@ -155,11 +159,23 @@ func sprintClose(db *sql.DB, w io.Writer) error {
 		return fmt.Errorf("sprint %d has open stories: %s; ask the user about each one: done, back to the backlog (task sprint out <id>) or into the next sprint; nothing changed",
 			sprint, strings.Join(left, "; "))
 	}
+	// An open review is closed as done, so it passes what task done checks (SPEC T9); a closed one is left as it is.
+	var reviewOpen bool
+	if err := db.QueryRow(`select closed_at is null from task where id = ?`, review).Scan(&reviewOpen); err != nil {
+		return fmt.Errorf("the review, task %d, cannot be read: %v; nothing changed", review, err)
+	}
+	if open := openChildren(db, fmt.Sprint(review)); reviewOpen && open != "" {
+		return fmt.Errorf("the review, task %d, has open tasks under it: %s; ask the user about each one; nothing changed", review, open)
+	}
+	if unmet := criteriaText(db, fmt.Sprint(review)); reviewOpen && unmet != "" {
+		return fmt.Errorf("the review, task %d, is not done: %s; nothing changed", review, unmet)
+	}
 	now, session := clockNow().UTC().Format(time.RFC3339), callerSession(db)
 	if _, err := db.Exec(`update sprint set closed_at = ?, closed_session = nullif(?, '') where id = ?`, now, session, sprint); err != nil {
 		return err
 	}
-	res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = 'done' where id = ?2 and closed_at is null`, now, review)
+	res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = 'done', closed_event = `+newestTyped("?3")+`
+		where id = ?2 and closed_at is null`, now, review, session) // tied to the user's words, as task done does
 	if err != nil {
 		return err
 	}

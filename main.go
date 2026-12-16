@@ -97,7 +97,7 @@ type opts struct {
 	backupTo, from, every, session                                                                                         string
 	n                                                                                                             int
 	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, ready                               bool
-	after, needs, then                                                                                            listFlag
+	waits, then                                                                                                   listFlag // waits: -after and -needs, "after:"/"needs:" + value, in the order given (SPEC T5)
 	given                                                                                                         map[string]bool
 	args                                                                                                          []string
 }
@@ -196,8 +196,8 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.at, "at", "", "task add: when, as YYYY-MM-DD HH:MM in -zone (default the computer's zone) or RFC 3339")
 	fs.StringVar(&o.zone, "zone", "", "task add -at, search -since/-until: the zone they are in, as an offset (UTC-3) or a zone name (America/Los_Angeles); default the computer's")
 	fs.BoolVar(&o.stop, "stop", false, "alarm: stop the running alarm and wait for it to exit")
-	fs.Var(&o.after, "after", "task add: a task this one waits on (repeatable)")
-	fs.Var(&o.needs, "needs", "task add: something else this one waits on, in words (repeatable)")
+	fs.Var(waitFlag{&o.waits, "after:"}, "after", "task add: a task this one waits on (repeatable)")
+	fs.Var(waitFlag{&o.waits, "needs:"}, "needs", "task add: something else this one waits on, in words (repeatable)")
 	fs.Var(&o.then, "then", "task add: a criterion of done, Given / When / Then in words (repeatable)")
 	fs.StringVar(&o.level, "level", "", "task add: epic, story, task (default) or subtask (SPEC T10)")
 	fs.StringVar(&o.under, "under", "", "task add: the open task one level up this one goes under (SPEC T11)")

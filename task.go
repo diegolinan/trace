@@ -73,7 +73,9 @@ var taskCommands = map[string]taskCommand{
 	"note":   func(db *sql.DB, o opts, t newTask) error { return taskNote(db, noteArgs(o), os.Stdout) },
 	"show":   func(db *sql.DB, o opts, t newTask) error { return taskShow(db, o.args, os.Stdout) },
 	"at": func(db *sql.DB, o opts, t newTask) error {
-		return woken(o.dbPath, func(w io.Writer) error { return taskAt(db, o.args, t, w) })
+		return woken(o.dbPath, func(w io.Writer) error { // one transaction: a step that fails stores nothing (SPEC T32a)
+			return checkedTx(db, w, func(w io.Writer) error { return taskAt(db, o.args, t, w) })
+		})
 	},
 	"done": func(db *sql.DB, o opts, t newTask) error {
 		return woken(o.dbPath, func(w io.Writer) error { return taskClose(db, o.args, o.final, w) })
@@ -89,7 +91,7 @@ func taskFromFlags(o opts) (newTask, error) {
 	if t.points, err = readPoints(o.points); err != nil {
 		return t, fmt.Errorf("%v; nothing stored", err)
 	}
-	if t.conds, err = conditionsFromFlags(o.after, o.needs, o.then); err != nil {
+	if t.conds, err = conditionsFromFlags(o.waits, o.then); err != nil {
 		return t, err
 	}
 	loc, given := time.Local, o.zone != "" || o.given["zone"]
