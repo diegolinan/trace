@@ -451,6 +451,12 @@ sees a board, only an agent that remembers and asks.
   core restarted after Diego closed it by mistake, its block showed 2 of 141 open tasks, both for January and neither
   the core's, and its 101 had to be rebuilt by hand (Diego: "podes arreglarlo ahora", TRACE #109). Test:
   `TestStartBlockShowsResumedSessionsTasks`.
+- **T3b. Filtering the list.** `task list -ready` prints only the open tasks with no unmet `-after` or `-needs`;
+  `task list -text "<words>"` only those whose words or notes hold every word, case aside (ASCII). Both combine with
+  each other and with a session id (T3a), print flat in board order, and say "No open tasks match." when none does.
+  **Why:** agents read the whole board (about 20 KB on a board of 50 open tasks) and cut it with grep to find one
+  task; the filter answers with its lines only. The task guide tells the agent
+  to filter. Test: `TestTaskListFilters`.
 - **T4.** On the first user prompt after a task's time, the prompt hook adds one line naming the task, its time
   and the words that asked for it. Each task is fired once (A2); an announced task stays open until closed, and
   until it is told or closed every other session is shown it once (A7). Test:
@@ -878,11 +884,13 @@ reason (A9 matches the marker in every shape listed there).
   in the same session (the last stored `prompt` or `steering`) adds "<user> writes again, <gap> after their previous
   message here: if a question you asked is still unanswered and this message is not about something else, ask it
   again now, whole, so it reads on its own." The session's first prompt, a quicker one, and a message the host
-  submitted for someone else (another session, a subagent, a background task, the alarm) add nothing. Why: on
-  2026-12-15 a RELAY session ended turn after turn, alarms, crons and other roles' messages included, with the same
-  question, and KENT kept asking about a closed topic; Diego: "Es que esta bien que pregunten... pero a veces uno se
-  para de la compu y vuelve. preguntame correctamente cuando veas que yo volvi" (TRACE #121). A scheduled task's
-  prompt reads as typed until the host labels it. Test: `TestPromptSaysUserIsBack`.
+  submitted for someone else (another session, a subagent, a background task, the alarm) add nothing. Why: a session ended
+  turn after turn, alarms, crons and other sessions' messages included, with the same question, while another kept
+  asking about a closed topic; the user wants a question asked once, and again, whole, when they come back. A scheduled task's
+  prompt (cron, /loop) adds nothing either: Claude Code writes its row, `turnOrigin` "scheduled", before the hook
+  runs, so the hook reads the transcript's last user row and skips the prompt when that row is scheduled and holds
+  the same words. Why: before, the line fired on scheduled turns, with gaps that only grew, as those turns are not the
+  user's. Test: `TestPromptSaysUserIsBack`.
 
 Not decided yet: times of repeating tasks (T32) that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
 (`claude -p`, `codex exec`) for tasks the agent should do alone; an MCP entry point for adding tasks.

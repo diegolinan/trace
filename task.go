@@ -27,7 +27,7 @@ func cmdTask(o opts) error {
 		run = taskCommands[o.args[0]]
 	}
 	if run == nil {
-		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list or help (the guide to the board)`)}
+		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list [-ready] [-text "<words>"] or help (the guide to the board)`)}
 	}
 	if o.args[0] == "at" && len(o.args) == 3 {
 		o.at = o.args[2] // read as task add reads -at, with -zone (SPEC T31)
@@ -53,7 +53,7 @@ type taskCommand func(db *sql.DB, o opts, t newTask) error
 // taskCommands are the task subcommands by name.
 var taskCommands = map[string]taskCommand{
 	"add":  func(db *sql.DB, o opts, t newTask) error { return taskAddWake(db, o.dbPath, t) },
-	"list": func(db *sql.DB, o opts, t newTask) error { return taskList(db, os.Stdout, o.args[1:]) },
+	"list": func(db *sql.DB, o opts, t newTask) error { return taskList(db, os.Stdout, o.args[1:], listFilter(o.text, o.ready)) },
 	"board": func(db *sql.DB, o opts, t newTask) error {
 		return taskBoard(db, filepath.Join(filepath.Dir(o.dbPath), "board.html"), os.Stdout)
 	},
@@ -243,14 +243,22 @@ func afterClose(db *sql.DB, how, task string, w io.Writer) error {
 
 // taskList prints every open task as a tree, children indented under their parent, each group in its order
 // (SPEC T13, T17).
-func taskList(db *sql.DB, w io.Writer, args []string) error {
-	if len(args) > 0 { // one session's tasks (SPEC T3a)
-		lines, err := openTasks(db, sessionTasks(args[0]))
+func taskList(db *sql.DB, w io.Writer, args []string, filter string) error {
+	if len(args) > 0 || filter != "" { // one session's tasks (SPEC T3a), or only those that pass -ready and -text (T3b)
+		cond := filter
+		if len(args) > 0 {
+			cond += sessionTasks(args[0])
+		}
+		lines, _, err := openTaskRows(db, cond, wholeNotes)
 		if err != nil {
 			return err
 		}
-		if len(lines) == 0 {
+		if len(lines) == 0 && filter == "" {
 			_, err = fmt.Fprintf(w, "No open tasks that session %s added, started or noted.\n", args[0])
+			return err
+		}
+		if len(lines) == 0 {
+			_, err = fmt.Fprintln(w, "No open tasks match.")
 			return err
 		}
 		_, err = fmt.Fprintln(w, strings.Join(lines, "\n"))
@@ -266,6 +274,28 @@ func taskList(db *sql.DB, w io.Writer, args []string) error {
 	}
 	_, err = fmt.Fprintln(w, strings.Join(tree, "\n"))
 	return err
+}
+
+// listFilter is openTasks' condition for task list -ready and -text (SPEC T3b): -ready keeps the tasks with no unmet
+// -after or -needs; each word of text must be in the task's words or in one of its notes, case aside. A quote is
+// doubled, so a word never reaches SQL as code. shortcut: lower() folds ASCII only, so "Ñ" does not find "ñ"; fold in
+// Go if agents search with capitals and accents.
+func listFilter(text string, ready bool) string {
+	text = strings.Map(func(r rune) rune { // as SQLite's lower(): ASCII only, so "ÑANDÚ" still finds itself
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, text)
+	var b strings.Builder
+	if ready {
+		b.WriteString(" and not exists (select 1 from task_condition c where c.task_id = t.id and c.met_at is null and c.done_when is null)")
+	}
+	for _, w := range strings.Fields(text) {
+		q := "'" + strings.ReplaceAll(w, "'", "''") + "'"
+		fmt.Fprintf(&b, " and (instr(lower(t.text), %[1]s) > 0 or exists (select 1 from task_note n where n.task_id = t.id and instr(lower(n.text), %[1]s) > 0))", q)
+	}
+	return b.String()
 }
 
 // openTree is every open task's line in tree order, indented two spaces a level (SPEC T13, T17), with notes as v shows
@@ -413,7 +443,7 @@ func taskHelp(w io.Writer, user string) error {
 		"task then <id> \"<criterion>\" adds one later; task met <id> <n> meets one when the user says so, and task done needs every criterion met. "+
 		"task start <id> also puts a ready task in progress, and task stop <id> puts it back to to do. "+
 		"%s%s"+
-		"task show <id> prints a task whole, with every note; task at <id> \"<when>\" changes its time (\"\" for none). "+
+		"task show <id> prints a task whole, with every note; to find tasks, filter instead of reading the whole board: task list -ready (only what waits on nothing), task list -text \"<words>\" (only tasks whose words or notes hold them all);task at <id> \"<when>\" changes its time (\"\" for none). "+
 		"-every day|week|<n>d|<n>h with -at repeats a task: task done adds the next one, task done -final <id> closes it as done and ends the series, task drop ends it. "+
 		"When a sprint's review fires, go over each story left with the user "+
 		"(done, back to the backlog with task sprint out <id>, or into the next sprint), then task sprint close. "+

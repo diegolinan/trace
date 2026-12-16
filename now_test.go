@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,6 +89,19 @@ func TestPromptSaysUserIsBack(t *testing.T) {
 	}
 	if got := prompt("what is a <task-notification>?"); !strings.Contains(got, back) {
 		t.Errorf("a typed prompt that names a tag reads as the host's: %q", got)
+	}
+	// A scheduled prompt (cron, /loop): the host writes its row, turnOrigin "scheduled", before the hook runs.
+	tr := filepath.Join(t.TempDir(), "s1.jsonl")
+	os.WriteFile(tr, []byte(`{"type":"user","isMeta":true,"turnOrigin":"scheduled","message":{"role":"user","content":"revisá el correo"}}`+"\n"+
+		`{"type":"queue-operation"}`+"\n"), 0o644)
+	sched := func(text string) string {
+		return smHook(t, hookInput{Event: "UserPromptSubmit", SessionID: "s1", Cwd: filepath.Dir(dbPath), Transcript: tr, Prompt: text}, dbPath, false)
+	}
+	if got := sched("revisá el correo"); strings.Contains(got, back) {
+		t.Errorf("a scheduled prompt says the user is back: %q", got)
+	}
+	if got := sched("ya volví"); !strings.Contains(got, back) {
+		t.Errorf("a typed prompt after a scheduled one does not say the user is back: %q", got)
 	}
 	rzEvent(t, db, "s1", 3, "2026-11-21T11:40:00Z", "user", "steering", "sigue")
 	if got := prompt("otra"); strings.Contains(got, back) {

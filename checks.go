@@ -185,9 +185,10 @@ var notTyped = regexp.MustCompile(`^\s*$|^\s*(<cross-session-message|<agent-mess
 // userBack says the user is back when they type a prompt backAfter or more after their previous one in this session,
 // so a question still unanswered is asked again, whole, now and not at the end of other turns (SPEC A11b, TRACE #121).
 // The prompt being answered is not stored yet: the import runs at each Stop.
-// shortcut: a scheduled task's prompt (/loop, cron) reads as typed; mark it when the host labels it.
+// A scheduled prompt (cron, /loop) is not the user either: Claude Code writes its row, turnOrigin "scheduled", before
+// the hook runs.
 func userBack(in hookInput, store *lazyStore) string {
-	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) {
+	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) || scheduledPrompt(in) {
 		return ""
 	}
 	if _, err := os.Stat(store.path); err != nil {
@@ -209,6 +210,28 @@ func userBack(in hookInput, store *lazyStore) string {
 	}
 	return fmt.Sprintf("%s writes again, %s after their previous message here: if a question you asked is still unanswered "+
 		"and this message is not about something else, ask it again now, whole, so it reads on its own.", userName(), sinceText(gap))
+}
+
+// scheduledPrompt says the transcript's last user row is a scheduled turn with the prompt's words (SPEC A11b). Only
+// that row counts: a typed prompt whose row is not written yet must never read as an older scheduled one.
+func scheduledPrompt(in hookInput) bool {
+	lines := fileTail(in.Transcript)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var r struct {
+			Type       string   `json:"type"`
+			TurnOrigin string   `json:"turnOrigin"`
+			Message    *message `json:"message"`
+		}
+		if json.Unmarshal(lines[i], &r) != nil || r.Type != "user" {
+			continue
+		}
+		if r.TurnOrigin != "scheduled" || r.Message == nil {
+			return false
+		}
+		s, _ := asText(r.Message.Content)
+		return strings.TrimSpace(s) == strings.TrimSpace(in.Prompt)
+	}
+	return false
 }
 
 // checksAfter is what the checks after a tool call found, when checks run in this folder (SPEC G6: the session's own

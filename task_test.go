@@ -410,3 +410,36 @@ func TestTaskListOneSession(t *testing.T) {
 		t.Errorf("another session's tasks listed: %s", got)
 	}
 }
+
+// SPEC T3b: task list -ready keeps the tasks that wait on nothing; -text keeps those whose words or notes hold every
+// word, case aside.
+func TestTaskListFilters(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "Review the Garden plan")
+	tkTrace(t, root, "task", "add", "-text", "call the bank", "-needs", "the account number")
+	tkTrace(t, root, "task", "add", "-text", "renew the domain")
+	tkTrace(t, root, "task", "note", "3", "the GARDEN bill is due")
+	for _, c := range []struct {
+		args     []string
+		has, not []string
+	}{
+		{[]string{"-text", "garden"}, []string{"task 1,", "task 3,"}, []string{"task 2,"}},
+		{[]string{"-text", "garden plan"},[]string{"task 1,"}, []string{"task 2,", "task 3,"}},
+		{[]string{"-ready"}, []string{"task 1,", "task 3,"}, []string{"task 2,"}},
+		{[]string{"-ready", "-text", "bank"}, []string{"No open tasks match."}, []string{"task "}},
+		{[]string{"-text", "it's 100%"}, []string{"No open tasks match."}, nil},
+		{[]string{"-text", "bill"}, []string{"task 3,", "the GARDEN bill is due"}, []string{"task 1,"}},
+	} {
+		out := tkTrace(t, root, append([]string{"task", "list"}, c.args...)...)
+		for _, h := range c.has {
+			if !strings.Contains(out, h) {
+				t.Errorf("task list %q: no %q in\n%s", c.args, h, out)
+			}
+		}
+		for _, n := range c.not {
+			if strings.Contains(out, n) {
+				t.Errorf("task list %q: %q should not show in\n%s", c.args, n, out)
+			}
+		}
+	}
+}
