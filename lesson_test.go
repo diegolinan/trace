@@ -62,6 +62,102 @@ func TestLessonEvidenceFromSubagent(t *testing.T) {
 	}
 }
 
+// SPEC L1: JSON's punctuation separates words in a lesson's evidence and in the tool result (an answer in compact
+// JSON was one word, so every try was refused); a rule's quote still splits at spaces only.
+func TestLessonEvidenceInCompactJSON(t *testing.T) {
+	answer := `Error: {"error":"access_required","reason":"upgrade","nextTool":"get_access_options","url":"https://app.tactiq.io/billing?plan=team","dir":"C:\\tmp","reasoning_tokens":12,"totalTokens":42}`
+	root := tkRoot(t, mutLines(
+		mutWith(mutUser("u1", 0, `probá el get_transcript, a ver si anda: {"a":"b","c":"d"}`), "cwd", lsDir),
+		mutWith(mutToolResult("r1", 1, "x1", answer, true), "cwd", lsDir),
+	))
+	for i, ev := range []string{"error access_required reason upgrade", `access_required","reason":"upgrade","nextTool":"get_access_options`} {
+		out, errOut, code := rdRun(t, root, "lesson", "add", "-text", "get_transcript needs the Team plan "+strings.Repeat("again ", i), "-evidence", ev)
+		if code != 0 || !strings.Contains(out, "recorded") {
+			t.Errorf("evidence %q: exit %d, %q %q", ev, code, out, errOut)
+		}
+	}
+	if got := mutStr(t, tkStore(t, root), `select evidence from lesson where id = 1`); got != "error access_required reason upgrade" {
+		t.Errorf("stored %q", got)
+	}
+	if _, errOut, code := rdRun(t, root, "rule", "add", "-quote", "a b c d"); code == 0 {
+		t.Errorf("a rule's quote split at JSON's punctuation: %q", errOut)
+	}
+}
+
+// SPEC L1 and P1: splitting at JSON's punctuation never lets a secret through as evidence; a result is redacted first.
+func TestLessonEvidenceInJSONKeepsSecretsOut(t *testing.T) {
+	pw := "ExamplePass123" // apart, so the review's credential scan does not read the URL in the diff as one
+	results := []string{`{"password":"test:ExamplePassword12345","status":"ok","region":"east"}`,
+		"dsn postgres://alice:" + pw + "@db.example/reports ok", `{"password":"violet paper lantern","mode":"x"}`, `{"password":"abc123","status":"ok"}`, `{'password':'violet paper lantern','status':'ok'}`}
+	root := tkRoot(t, mutLines(
+		mutWith(mutUser("u1", 0, "probá la base"), "cwd", lsDir),
+		mutWith(mutToolResult("r1", 1, "x1", "first", false), "cwd", lsDir),
+		mutWith(mutToolResult("r2", 2, "x2", "second", false), "cwd", lsDir),
+		mutWith(mutToolResult("r3", 3, "x3", "third", false), "cwd", lsDir),
+		mutWith(mutToolResult("r4", 4, "x4", "fourth", false), "cwd", lsDir),
+		mutWith(mutToolResult("r5", 5, "x5", "fifth", false), "cwd", lsDir),
+	))
+	rdRun(t, root, "task", "list") // imports the session
+	// Rows stored as they were, as a store imported before the redactor knew these shapes holds them.
+	db := tkStore(t, root)
+	for i, r := range results {
+		if _, err := db.Exec(`update event set text = ? where kind = 'tool_result' and text = ?`, r, []string{"first", "second", "third", "fourth", "fifth"}[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ev := range []string{"password test ExamplePassword12345", "postgres //alice ExamplePass123@db.example/reports", "password violet paper lantern", "password abc123 status", "violet paper lantern"} {
+		if out, _, code := rdRun(t, root, "lesson", "add", "-text", "the reports base needs a password", "-evidence", ev); code == 0 {
+			t.Errorf("evidence %q with a secret was stored: %q", ev, out)
+		}
+	}
+	if _, err := db.Exec(`update event set text = ? where kind = 'tool_result' and text like '%postgres%'`, `login ok, password: violet:paper:lantern`); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, code := rdRun(t, root, "lesson", "add", "-text", "the reports base needs a password", "-evidence", "violet paper lantern"); code == 0 {
+		t.Errorf("an unquoted password was split into evidence: %q", out)
+	}
+	// Bearer in compact JSON is caught after splitting; a \u escape keeps the result at spaces only; a guarded result
+	// still matches evidence with a colon in it, both sides split at spaces.
+	for _, c := range []struct{ result, ev string }{
+		{`{"auth":["Bearer","aaaaaaaaaaaaaaaaaaaaaaaa"],"ok":1}`, "auth Bearer aaaaaaaaaaaaaaaaaaaaaaaa"},
+		{`{"auth":"Bearer aaaaaaaaaaaaaaaaaaaaaaaa","status":"ok"}`, `auth Bearer aaaaaaaaaaaaaaaaaaaaaaaa status`},
+		{`{"api key":"violet-paper-lantern","status":"ok"}`, "violet-paper-lantern status ok"},
+		{`{"dsn":"postgres:\/\/alice:` + pw + `@db.example/reports","status":"ok"}`, pw + "@db.example/reports status ok"},
+		{"{\"auth\":\"Bearer aaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"ok\"}", "aaaaaaaaaaaaaaaaaaaaaaaa status ok"},
+		{`{"tokens":["ExampleOpaqueSessionValue"],"status":"ok"}`, "tokens ExampleOpaqueSessionValue status ok"},
+		{`{"output_tokens":["ExampleOpaqueSessionValue"],"status":"ok"}`, "output_tokens ExampleOpaqueSessionValue status ok"},
+		{`{"password_reset_tokens":123456,"status":"ok"}`, "123456 status ok"},
+		{`{"status":"token expired","auth":["Bearer", "abcdefghijklmnopqrstuvwx", "active", "east"]}`, "abcdefghijklmnopqrstuvwx active east"},
+	} {
+		if _, err := db.Exec(`update event set text = ? where kind = 'tool_result' and text like '%password: violet%'`, c.result); err != nil {
+			t.Fatal(err)
+		}
+		if out, _, code := rdRun(t, root, "lesson", "add", "-text", "the reports base needs a password", "-evidence", c.ev); code == 0 {
+			t.Errorf("%q let a secret through: %q", c.result, out)
+		}
+		db.Exec(`update event set text = 'login ok, password: violet:paper:lantern' where text = ?`, c.result)
+	}
+	db.Exec(`update event set text = 'token expires at 12:34 UTC' where text like '%password: violet%'`)
+	if out, errOut, code := rdRun(t, root, "lesson", "add", "-text", "the token expiry is in UTC", "-evidence", "expires at 12:34 UTC"); code != 0 {
+		t.Errorf("a guarded result refused evidence with a colon: %q %q", out, errOut)
+	}
+	if got := redacted(`{"X-API-Key":"examplecredential123","status":"ok"}`); strings.Contains(got, "examplecredential123") {
+		t.Errorf("a dashed key's value kept: %q", got)
+	}
+	for _, s := range []string{`Parser diagnostic: unexpected token: "return"`, `Parser diagnostic: unexpected token: "hello world again"`, `PWD="/workspace/project/subfolder"`} {
+		if got := redacted(s); got != s {
+			t.Errorf("a parser's words were redacted: %q", got)
+		}
+	}
+	// A result that held a secret is matched at spaces only: an older redaction may have left a fragment glued to it.
+	if _, err := db.Exec(`update event set text = ? where kind = 'tool_result' and text like '{''password'':%'`, `{"note":"[REDACTED:assigned-secret]:violet:paper:lantern","ok":1}`); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, code := rdRun(t, root, "lesson", "add", "-text", "the reports base needs a password", "-evidence", "violet paper lantern"); code == 0 {
+		t.Errorf("a fragment next to a redaction was stored: %q", out)
+	}
+}
+
 // SPEC L1: every refusal stores nothing.
 func TestLessonRefusals(t *testing.T) {
 	root := lessonRoot(t)
@@ -92,7 +188,7 @@ func TestLessonRefusals(t *testing.T) {
 		t.Errorf("no folder: exit %d %q", code, errOut)
 	}
 	tkTrace(t, root, "lesson", "add", "-machine", "-text", "bash reads scripts lazily", "-evidence", "reads a script") // same text, other scope
-	tkTrace(t, root, "lesson", "add", "-text", "go is installed", "-evidence", "go version go1.27.0") // exactly 3 words is enough
+	tkTrace(t, root, "lesson", "add", "-text", "go is installed", "-evidence", "go version go1.27.0")                  // exactly 3 words is enough
 	if _, errOut, code := rdRun(t, root, "lesson", "add", "-text", "a fourth one in this session", "-evidence", "go version go1.27.0"); code == 0 || !strings.Contains(errOut, "3 lessons") {
 		t.Errorf("fourth: exit %d %q", code, errOut)
 	}

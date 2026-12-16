@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,7 +25,10 @@ var secretPatterns = []struct {
 	{"aws-key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
 	{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
 	{"bearer", regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{20,}=*`)},
-	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_]*(?:API_KEY|APIKEY|TOKEN|SECRET|PASSWORD)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{16,}`)},
+	// A password or secret's quoted value goes whole, whatever its length; a token's or key's needs 16 characters, as
+	// "unexpected token: "return"" is a parser's words.
+	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:SECRET|PASSWORD|PASSWD)["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)+"|'(?:[^'\\\n]|\\.)+'|["']?[A-Za-z0-9._~+/-]{16,})`)},
+	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN)["']?\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{16,}`)},
 }
 
 // redacted is s with its secrets replaced, for text stored outside events (SPEC P1).
@@ -36,7 +40,9 @@ func redact(s string) (string, string) {
 	for _, p := range secretPatterns {
 		if p.re.MatchString(s) {
 			s = p.re.ReplaceAllString(s, "[REDACTED:"+p.name+"]")
-			hit = append(hit, p.name)
+			if !slices.Contains(hit, p.name) { // two patterns share assigned-secret
+				hit = append(hit, p.name)
+			}
 		}
 	}
 	return s, strings.Join(hit, ",")
@@ -52,6 +58,7 @@ func kindsIn(list string) string {
 	for _, p := range secretPatterns {
 		if named[p.name] {
 			out = append(out, p.name)
+			delete(named, p.name) // two patterns share assigned-secret
 		}
 	}
 	return strings.Join(out, ",")
@@ -104,3 +111,32 @@ func textAnchors(text string, put func(typ, value string)) {
 		put("url", strings.TrimRight(m, ".,;:"))
 	}
 }
+
+// secretNamed is a text that held a secret or names a kind of one: a lesson's evidence never splits such a result at
+// JSON's punctuation (SPEC L1).
+var secretNamed = regexp.MustCompile(`(?i)\[REDACTED:|password|passwd|pwd|secret|token|api[ _-]?key|credential`)
+
+// splitsAtJSON says a lesson's evidence may split this redacted result at JSON's punctuation (SPEC L1): not when it names a
+// secret, was cut at import, or holds a JSON escape other than \\ (\u, \/, \n...), which can hide the space or text a pattern needs.
+func splitsAtJSON(text string) bool {
+	return !secretNamed.MatchString(withoutTokenCounts(text)) && !strings.Contains(text, " chars cut, full text in the raw copy") && !strings.Contains(strings.ReplaceAll(text, `\\`, ""), `\`) // a path's \\ hides no space
+}
+
+// hidesSecret says splitting this result at JSON's punctuation shows a secret the redactor missed in it whole, so it is
+// no lesson's evidence at all (SPEC L1).
+func hidesSecret(text string) bool { _, kinds := redact(wordsSpaced(text)); return kinds != "" }
+
+// wordsSpaced is text split at JSON's punctuation with its words one ASCII space apart, as the matcher sees them: a
+// no-break space splits words for strings.Fields but is no \s for the redaction patterns.
+func wordsSpaced(text string) string { return strings.Join(strings.Fields(jsonSpaced(text)), " ") }
+
+// tokenCounts are fields named like a model's usage counters ("…_tokens") whose value is a number. Such a number could
+// be a code, but the same field written with spaces is quotable too, and no pattern redacts a bare number (SPEC L1's bar).
+// Only the word "tokens" leaves the field's name: password_reset_tokens still names a password.
+var tokenCounts = regexp.MustCompile(`(?i)"\w*_?tokens"\s*:\s*\d+\s*[,}]`)
+
+func withoutTokenCounts(text string) string {
+	return tokenCounts.ReplaceAllStringFunc(text, func(s string) string { return tokensWord.ReplaceAllString(s, "count") })
+}
+
+var tokensWord = regexp.MustCompile(`(?i)tokens`)

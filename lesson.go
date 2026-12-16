@@ -28,10 +28,11 @@ func lessonAdd(db *sql.DB, o opts, w io.Writer) error {
 	if err := lessonCaller(db, session, &l); err != nil {
 		return err
 	}
-	ev, said, _, err := quotedEvent(db, `kind = 'tool_result'`, session, ruleWords(o.evidence), false, true)
+	ev, said, _, err := quotedEvent(db, `kind = 'tool_result'`, session, nil, false, o.evidence)
 	if err != nil {
 		return err
 	}
+	said = clip(redacted(said), 300) // what is stored is what is shown
 	if said == "" {
 		return fmt.Errorf("no tool result of this session holds those words; nothing stored. No test run in the session, no lesson")
 	}
@@ -42,7 +43,7 @@ func lessonAdd(db *sql.DB, o opts, w io.Writer) error {
 	return writeTx(db, w, func(w io.Writer) error {
 		res, err := db.Exec(`insert into lesson(text, evidence, event_id, machine, cwd, role, session_id, about, added_at)
 		values (?, ?, ?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from lesson where id = ?)), ?)`,
-			l.text, clip(redacted(said), 300), ev, l.machine, l.cwd, l.role, session, o.about, o.replaces, now)
+			l.text, said, ev, l.machine, l.cwd, l.role, session, o.about, o.replaces, now)
 		return recorded(db, "lesson", res, err, l.text, session, now, o.replaces, w)
 	})
 }
@@ -53,7 +54,7 @@ func lessonFromFlags(o opts) (lesson, error) {
 	if len(ruleWords(o.text)) < 3 {
 		return lesson{}, usageError{fmt.Errorf(`lesson add needs -text "<the lesson>", at least 3 words; nothing stored`)}
 	}
-	if len(ruleWords(o.evidence)) < 3 {
+	if len(ruleWords(jsonSpaced(o.evidence))) < 3 {
 		return lesson{}, usageError{fmt.Errorf(`lesson add needs -evidence "<words of a tool result>", at least 3 words of one result; nothing stored`)}
 	}
 	if re, err := regexp.Compile("(?i)" + o.about); o.about != "" && (err != nil || re.MatchString("")) {

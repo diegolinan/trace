@@ -132,7 +132,7 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 // messages, or that only an accepted suggestion holds them (I12), with no messages to quote in its place.
 func ruleMessage(db *sql.DB, session string, quote []string, whole, decision bool) (int64, string, error) {
 	// one search over both: an older typed message never stands in for a newer suggestion with the same words
-	id, said, last, err := quotedEvent(db, `speaker = 'user' and (kind in `+ruleTypedKinds+` or kind = 'suggestion')`, session, quote, whole, false)
+	id, said, last, err := quotedEvent(db, `speaker = 'user' and (kind in `+ruleTypedKinds+` or kind = 'suggestion')`, session, quote, whole, "")
 	if err != nil {
 		return 0, "", err
 	}
@@ -153,10 +153,11 @@ func ruleMessage(db *sql.DB, session string, quote []string, whole, decision boo
 
 // quotedEvent is the newest event of the session matching where whose words hold quote (with whole, are quote), as its
 // id and the quoted span in the event's own spelling; when none does, said is "" and last has the start of the newest 3.
-// The sessions searched are session alone, or with subagents also its subagents: a lesson's evidence may be a tool result a
-// subagent saw (SPEC L1); a rule's quote never comes from a subagent, whose prompt is the agent's words.
-func quotedEvent(db *sql.DB, where, session string, quote []string, whole, subagents bool) (id int64, said string, last []string, err error) {
-	rows, err := db.Query(`select id, text from event where (session_id = ? or (? and session_id in (select id from session where parent_id = ?))) and `+where+` order by ts desc, id desc limit 500`, session, subagents, session)
+// With evidence (a lesson's, SPEC L1) the sessions searched are session and its subagents, which may have run the test,
+// and JSON's punctuation separates words in each text (quote is already split so); a rule's quote never comes from a
+// subagent, whose prompt is the agent's words.
+func quotedEvent(db *sql.DB, where, session string, quote []string, whole bool, evidence string) (id int64, said string, last []string, err error) {
+	rows, err := db.Query(`select id, text from event where (session_id = ? or (? and session_id in (select id from session where parent_id = ?))) and `+where+` order by ts desc, id desc limit 500`, session, evidence != "", session)
 	if err != nil {
 		return 0, "", nil, err
 	}
@@ -164,7 +165,21 @@ func quotedEvent(db *sql.DB, where, session string, quote []string, whole, subag
 	for rows.Next() {
 		var text string
 		rows.Scan(&id, &text)
-		if said := quoteIn(text, quote); said != "" && (!whole || len(ruleWords(text)) == len(quote)) {
+		text = redacted(text) // an older store may hold a secret its import missed; first, as the patterns need JSON's punctuation
+		q := quote
+		if evidence != "" { // both sides split alike, and 3 words in that mode
+			q = ruleWords(evidence)
+			if hidesSecret(text) {
+				continue
+			}
+			if splitsAtJSON(text) {
+				text, q = redacted(wordsSpaced(text)), ruleWords(jsonSpaced(evidence)) // again: a pattern may need the spaces
+			}
+			if len(q) < 3 {
+				continue
+			}
+		}
+		if said := quoteIn(text, q); said != "" && (!whole || len(ruleWords(text)) == len(q)) {
 			return id, said, nil, nil
 		}
 		if len(last) < 3 {
@@ -208,7 +223,8 @@ func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, 
 	if err := db.QueryRow(`select text from event where id = ?`, ev).Scan(&text); err != nil {
 		return 0, err
 	}
-	at := quoteAt(text, quote)
+	// Older quotes were found in the stored message, newer ones in the redacted one: words overlap if they do in either.
+	texts := []string{text, redacted(text)}
 	rows, err := db.Query(`select id, quote from rule where event_id = ? and out_at is null and id != ?`, ev, replaces)
 	if err != nil {
 		return 0, err
@@ -221,13 +237,17 @@ func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, 
 			return 0, err
 		}
 		w := ruleWords(said)
-		if s := quoteAt(text, w); s < at+len(quote) && at < s+len(w) {
-			return id, nil
+		for _, t := range texts {
+			if at, s := quoteAt(t, quote), quoteAt(t, w); at >= 0 && s >= 0 && s < at+len(quote) && at < s+len(w) {
+				return id, nil
+			}
 		}
 	}
 	return 0, rows.Err()
 }
 
+// jsonSpaced is s with JSON's punctuation as spaces, so that compact JSON has words (SPEC L1).
+var jsonSpaced = strings.NewReplacer(`"`, " ", ",", " ", ":", " ", "{", " ", "}", " ", "[", " ", "]", " ").Replace
 
 // ruleWords are a quote's words, folded, with empty ones left out.
 func ruleWords(s string) []string {
