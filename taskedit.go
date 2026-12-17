@@ -157,7 +157,9 @@ func taskAt(db *sql.DB, args []string, t newTask, w io.Writer) error {
 	}
 	at, zone := dueZone(t.due)
 	var every string
-	if db.QueryRow(`select coalesce(every, '') from task where id = ?`, args[1]).Scan(&every); at == "" && every != "" {
+	if err := db.QueryRow(`select coalesce(every, '') from task where id = ?`, args[1]).Scan(&every); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s cannot be read: %v; nothing changed", args[1], err) // a repeating task must not lose its time
+	} else if at == "" && every != "" {
 		return fmt.Errorf("task %s repeats every %s, so it needs a time; drop it to end the series; nothing changed", args[1], every)
 	}
 	res, err := db.Exec(`update task set due = nullif(?1, ''), zone = nullif(?2, ''), announced_at = null, told_at = null, fire_state = null,

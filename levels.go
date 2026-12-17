@@ -179,7 +179,9 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 		return fmt.Errorf("%v; nothing changed", err)
 	}
 	var parentLevel string
-	db.QueryRow(`select coalesce(p.level, '') from task t left join task p on p.id = t.parent_id where t.id = ?`, args[1]).Scan(&parentLevel)
+	if err := db.QueryRow(`select coalesce(p.level, '') from task t left join task p on p.id = t.parent_id where t.id = ?`, args[1]).Scan(&parentLevel); err != nil {
+		return fmt.Errorf("its parent cannot be read: %v; nothing changed", err)
+	}
 	if err := fitsUnder(args[2], parentLevel); err != nil {
 		return fmt.Errorf("%v; nothing changed", err)
 	}
@@ -187,7 +189,9 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 		return fmt.Errorf("%v; nothing changed", err) // a kind or points only a story has (SPEC T14, T15)
 	}
 	var child string
-	db.QueryRow(`select level from task where parent_id = ? and closed_at is null`, args[1]).Scan(&child)
+	if err := db.QueryRow(`select level from task where parent_id = ? and closed_at is null`, args[1]).Scan(&child); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("the tasks under it cannot be read: %v; nothing changed", err)
+	}
 	if err := fitsUnder(child, args[2]); child != "" && err != nil {
 		return fmt.Errorf("an open task under it is a %s: %v; nothing changed", child, err)
 	}

@@ -372,16 +372,18 @@ func TestAlarmTakesLockBackForLateTask(t *testing.T) {
 	if err != nil || lock == nil {
 		t.Fatal("cannot take the alarm's lock", err)
 	}
-	if got := idle(db, lock, lockPath); got != nil {
+	if got, err := idle(db, lock, lockPath); got != nil {
 		got.Close()
 		t.Fatal("with nothing to fire, the alarm kept its lock")
+	} else if err != nil {
+		t.Fatal("with nothing to fire, the alarm exits with an error:", err)
 	}
 	lock, err = tryLock(lockPath)
 	if err != nil || lock == nil {
 		t.Fatal("the idle alarm did not release its lock", err)
 	}
 	tkTask(t, db, "added meanwhile", "2026-11-20T10:00:00Z", "2026-11-12T10:00:00Z", "s", 0)
-	back := idle(db, lock, lockPath)
+	back, _ := idle(db, lock, lockPath)
 	if back == nil {
 		t.Fatal("the alarm left a task added meanwhile with no alarm")
 	}

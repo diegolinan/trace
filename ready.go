@@ -120,7 +120,9 @@ func waitersOf(db *sql.DB, task string) ([]string, error) {
 	var out []string
 	for rows.Next() {
 		var id int64
-		rows.Scan(&id)
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
 		out = append(out, fmt.Sprintf("task %d waits on it", id))
 	}
 	return out, rows.Err()
@@ -163,11 +165,28 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 		return fmt.Errorf("task %s is not an open task", args[1])
 	}
 	name := tagged(id, g.String())
-	waiting := waitingOn(db, id, 0)
+	readWait := func() (string, error) {
+		waiting, err := waitingOn(db, id, 0)
+		if err != nil {
+			return "", fmt.Errorf("what %s waits on cannot be read: %v; nothing changed", name, err)
+		}
+		return waiting, nil
+	}
+	waiting, err := readWait() // a blocked task is told so without the write lock
+	if err != nil {
+		return err
+	}
 	if waiting == "" {
-		if err := writeTx(db, io.Discard, func(io.Writer) error { return startOpen(db, id) }); err != nil {
+		if err := writeTx(db, io.Discard, func(io.Writer) error { // read again under the lock that writes the start
+			if waiting, err = readWait(); err != nil || waiting != "" {
+				return err
+			}
+			return startOpen(db, id)
+		}); err != nil {
 			return err
 		}
+	}
+	if waiting == "" {
 		fmt.Fprintf(w, "%s is ready; now in progress\n", name)
 	} else {
 		fmt.Fprintf(w, "%s is not ready: %s\n", name, waiting)
@@ -227,25 +246,25 @@ func criteriaText(db *sql.DB, task string) (string, error) {
 }
 
 // waitingOn is "waiting on: ..." with a task's unmet conditions, at most limit (0: all) and how many more, or "" when
-// it waits on nothing (SPEC T7). -needs words are clipped to one line and quoted.
-func waitingOn(db *sql.DB, task int64, limit int) string {
-	parts := unmetConditions(db, task, conditionText)
-	if len(parts) == 0 {
-		return ""
+// it waits on nothing (SPEC T7). -needs words are clipped to one line and quoted. A failed read is an error, never "".
+func waitingOn(db *sql.DB, task int64, limit int) (string, error) {
+	parts, err := unmetConditions(db, task, conditionText)
+	if err != nil || len(parts) == 0 {
+		return "", err
 	}
 	if limit > 0 && len(parts) > limit {
 		parts = append(parts[:limit], fmt.Sprintf("and %d more", len(parts)-limit))
 	}
-	return "waiting on: " + strings.Join(parts, "; ")
+	return "waiting on: " + strings.Join(parts, "; "), nil
 }
 
 // unmetConditions is each unmet condition of a task, in order, as show writes it (SPEC T7, T24).
-func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, how string, waits bool) string) []string {
+func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, how string, waits bool) string) ([]string, error) {
 	rows, err := db.Query(`select c.n, coalesce(c.after_id, 0), coalesce(c.needs, ''), coalesce(a.closed_how, ''),
 		exists (select 1 from task_condition x where x.task_id = c.after_id and x.met_at is null)
 		from task_condition c left join task a on a.id = c.after_id where c.task_id = ? and c.met_at is null and c.done_when is null order by c.n`, task)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	var parts []string
@@ -253,10 +272,12 @@ func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, ho
 		var n, after int64
 		var needs, how string
 		var waits bool
-		rows.Scan(&n, &after, &needs, &how, &waits)
+		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil {
+			return nil, err
+		}
 		parts = append(parts, show(n, after, needs, how, waits))
 	}
-	return parts
+	return parts, rows.Err()
 }
 
 // conditionText is one unmet condition as shown: need n: "<words>", or after task <id> and its state.
@@ -277,7 +298,9 @@ func conditionText(n, after int64, needs, how string, waits bool) string {
 // withWaiting adds to each task line what its task waits on, at most three conditions (SPEC T7).
 func withWaiting(db *sql.DB, lines []string, ids []int64) []string {
 	for i, id := range ids {
-		if w := waitingOn(db, id, 3); w != "" {
+		if w, err := waitingOn(db, id, 3); err != nil {
+			lines[i] += " waiting on: cannot be read" // never the error: these lines reach sessions, and it can quote a stored value
+		} else if w != "" {
 			lines[i] += " " + w
 		}
 	}

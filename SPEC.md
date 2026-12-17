@@ -488,6 +488,14 @@ sees a board, only an agent that remembers and asks.
   starts: it prints `task <id> is ready` and exits 0, or prints what it waits on and exits 3; it records nothing. An
   unknown or closed task fails with exit 1. `trace task help` (B1) tells the agent about `-after`, `-needs`, `task met` and
   `task start`. Tests: `TestWaitingOnShownEverywhere`, `TestAlarmMessageSaysWaitingOn`, `TestTaskStartChecks`.
+  What a task waits on that cannot be read is never "nothing": `task start` reads it under the lock that writes the
+  start and refuses ("cannot be read ... nothing changed"), `task list` and the alarm's message say `waiting on: cannot
+  be read` (the reminder still goes, and the other due tasks with it), and the board and the alarm's look for more due
+  tasks fail with the error. A lookup of the open sprint, of a
+  sprint's stories, of a task's parent or children for `task level`, or of a task's repeat for `task at` that fails
+  refuses the command; only no row means none (no sprint open, no child). Tests:
+  `TestTaskStartRefusedWhenItsWaitCannotBeRead`, `TestReadinessReadersSayWhenTheyCannotRead`,
+  `TestLookupsRefuseWhenTheyCannotRead`, `TestSprintSectionSaysWhenTheSprintCannotBeRead`.
 
 - **T8.** Conditions of done (Gherkin). `task add -then "<criterion>"` (repeats) and `trace task then <id>
   "<criterion>"` on an open task add a criterion of done: how to tell the task is done. Criteria share the task's

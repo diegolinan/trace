@@ -57,16 +57,23 @@ func toFire(db *sql.DB, now string) ([]dueTask, error) {
 	for rows.Next() {
 		var t dueTask
 		var g taskTag
+		// shortcut: a malformed row goes with what was read before the bad column, unreported, so it neither drops the
+		// others nor keeps the alarm waking for it; report it by id if one shows up (task 157).
 		rows.Scan(append([]any{&t.id, &t.added, &t.due, &t.zone, &t.text, &t.asked, &t.self}, g.dest()...)...)
 		t.tag = g.String()
 		due = append(due, t)
 	}
 	rows.Close() // read whole before asking more: the store has one connection
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for i := range due {
-		due[i].waiting = waitingOn(db, due[i].id, 3)
+		if due[i].waiting, err = waitingOn(db, due[i].id, 3); err != nil { // the reminder still goes, and says so
+			due[i].waiting = "waiting on: cannot be read" // never the error: it can quote a stored value to another session
+		}
 		due[i].note = noteOf(db, due[i].id, wholeNotes)
 	}
-	return due, rows.Err()
+	return due, nil
 }
 
 // fire claims one task for its target (none: no session qualifies, and why says so), delivers it and records how that
@@ -188,32 +195,34 @@ func watch(db *sql.DB, lock *os.File, dbPath, exe string, ticks int) error {
 		if err := fireDue(db); err != nil {
 			return err
 		}
-		if waiting(db) {
+		if yes, err := waiting(db); err != nil {
+			return err
+		} else if yes {
 			alarmSleep(30 * time.Second)
-		} else if lock = idle(db, lock, dbPath+".alarm.lock"); lock == nil {
-			return nil
+		} else if lock, err = idle(db, lock, dbPath+".alarm.lock"); lock == nil {
+			return err
 		}
 	}
 	return nil
 }
 
 // idle releases the alarm's lock and looks once more: a task added just before saw the lock held and started no
-// alarm, so this one takes the lock back for it. It returns the lock retaken, or nil when the alarm exits.
-func idle(db *sql.DB, lock *os.File, lockPath string) *os.File {
+// alarm, so this one takes the lock back for it. It returns the lock retaken, or nil when the alarm exits, with the
+// error when the store cannot be read.
+func idle(db *sql.DB, lock *os.File, lockPath string) (*os.File, error) {
 	lock.Close()
-	if !waiting(db) {
-		return nil
+	if yes, err := waiting(db); err != nil || !yes {
+		return nil, err
 	}
-	back, _ := tryLock(lockPath) // held by another alarm, or not to be had: either way this one exits
-	return back
+	return tryLock(lockPath) // nil and no error: held by another alarm, and this one exits
 }
 
 // waiting says whether an open task has a time and was not fired yet; a fired task never fires again, so it keeps no
-// alarm. A store that cannot be read says no, and the alarm exits.
-func waiting(db *sql.DB) bool {
+// alarm. A store that cannot be read is an error, never "nothing waits".
+func waiting(db *sql.DB) (bool, error) {
 	var yes bool
-	db.QueryRow(`select exists (select 1 from task where closed_at is null and announced_at is null and due is not null)`).Scan(&yes)
-	return yes
+	err := db.QueryRow(`select exists (select 1 from task where closed_at is null and announced_at is null and due is not null)`).Scan(&yes)
+	return yes, err
 }
 
 // fileStamp is a file's size and modification time, or zeros when it cannot be read.
@@ -278,8 +287,11 @@ func wakeAlarm(dbPath string) error {
 	if err != nil {
 		return err
 	}
-	wait := waiting(db)
+	wait, err := waiting(db)
 	db.Close()
+	if err != nil {
+		return err
+	}
 	// shortcut: only a sandbox that names itself in CODEX_SANDBOX is seen (Codex's macOS seatbelt is said to; not checked
 	// against a live Codex). An alarm started inside another dies with it and the start hook restarts it. Upgrade when
 	// such a sandbox shows up.

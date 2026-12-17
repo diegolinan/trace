@@ -136,7 +136,7 @@ func TestWaitingOnShownEverywhere(t *testing.T) {
 			t.Errorf("the start block lacks %q:\n%s", want, block.String())
 		}
 	}
-	if long := waitingOn(db, 2, 9); !strings.Contains(long, `need 4: "long long`) || len(long) > 600 {
+	if long, _ := waitingOn(db, 2, 9);!strings.Contains(long, `need 4: "long long`) || len(long) > 600 {
 		t.Errorf("a long need is not clipped: %d characters", len(long))
 	}
 	rzExec(t, db, "update task set due = '2026-11-12T10:00:00Z' where id = 2")
@@ -204,10 +204,10 @@ func TestConditionsMetOnDoneAndShownExactly(t *testing.T) {
 		t.Errorf("start shows all conditions, uncut: %q", out)
 	}
 	db := tkStore(t, root)
-	if got := waitingOn(db, 3, 3); strings.Contains(got, "more") {
+	if got, err := waitingOn(db, 3, 3); err != nil || got != `waiting on: need 1: "x"; need 2: "y"; need 3: "z"` {
 		t.Errorf("three conditions cut at three: %q", got)
 	}
-	if got := waitingOn(db, 3, 1); got != `waiting on: need 1: "x"; and 2 more` {
+	if got, _ := waitingOn(db, 3, 1); got !=`waiting on: need 1: "x"; and 2 more` {
 		t.Errorf("cut at one: %q", got)
 	}
 	db.Close()

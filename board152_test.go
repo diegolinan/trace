@@ -110,7 +110,8 @@ func TestTaskStartSaysWhenCriteriaCannotBeRead(t *testing.T) {
 	root := spRoot(t)
 	tkTrace(t, root, "task", "then", "4", "x")
 	db := tkStore(t, root)
-	rzExec(t, db, `alter table task_condition rename column done_when to gone`)
+	// Only the criteria read fails: what the task waits on reads no criterion, so the start goes ahead (SPEC T7).
+	rzExec(t, db, `update task_condition set n = 'x' where task_id = 4`)
 	var b strings.Builder
 	taskStart(db, []string{"start", "4"}, &b)
 	if !strings.Contains(b.String(), "done when: cannot be read") {

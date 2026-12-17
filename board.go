@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -106,11 +107,16 @@ func boardRead(db *sql.DB) (boardData, error) {
 	}
 	d := boardData{When: showAt(now, time.Local)}
 	var due, zone string
-	db.QueryRow(`select s.goal, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s left join task r on r.id = s.review_task
-		where s.closed_at is null`).Scan(&d.SprintGoal, &due, &zone)
+	if err := db.QueryRow(`select s.goal, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s left join task r on r.id = s.review_task
+		where s.closed_at is null`).Scan(&d.SprintGoal, &due, &zone); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return boardData{}, err
+	}
 	d.SprintDue = dueText(due, zone, "")
 	for _, c := range all {
-		c.Waits, c.Criteria = unmetConditions(db, c.ID, boardCondition), boardCriteria(db, c.ID)
+		if c.Waits, err = unmetConditions(db, c.ID, boardCondition); err != nil {
+			return boardData{}, err
+		}
+		c.Criteria = boardCriteria(db, c.ID)
 		if c.Sprint != "" {
 			c.Sprint = d.SprintGoal
 		}

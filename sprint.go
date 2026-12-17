@@ -75,8 +75,11 @@ func sprintOut(db *sql.DB, args []string, w io.Writer) error {
 func sprintOpen(db *sql.DB, ids []string, t newTask, w io.Writer) error {
 	var open int64
 	var goal string
-	if db.QueryRow(`select id, goal from sprint where closed_at is null`).Scan(&open, &goal) == nil {
+	switch err := db.QueryRow(`select id, goal from sprint where closed_at is null`).Scan(&open, &goal); {
+	case err == nil:
 		return fmt.Errorf("sprint %d is open (%q); close it first (task sprint close); nothing stored", open, goal)
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("the open sprint cannot be read: %v; nothing stored", err)
 	}
 	if err := sprintNeeds(db, ids, t); err != nil {
 		return fmt.Errorf("%v; nothing stored", err)
@@ -116,7 +119,9 @@ func sprintNeeds(db *sql.DB, ids []string, t newTask) error {
 	}
 	for _, id := range ids {
 		var n int
-		if db.QueryRow(`select count(*) from task where id = ? and closed_at is null and level = 'story'`, id).Scan(&n); n == 0 {
+		if err := db.QueryRow(`select count(*) from task where id = ? and closed_at is null and level = 'story'`, id).Scan(&n); err != nil {
+			return fmt.Errorf("task %s cannot be read: %v", id, err)
+		} else if n == 0 {
 			return fmt.Errorf("task %s is not an open story", id)
 		}
 	}
@@ -156,8 +161,10 @@ func tallyText(done, all, donePoints, allPoints int) string {
 // with the user (SPEC T18).
 func sprintClose(db *sql.DB, w io.Writer) error {
 	var sprint, review int64
-	if err := db.QueryRow(`select id, review_task from sprint where closed_at is null`).Scan(&sprint, &review); err != nil {
+	if err := db.QueryRow(`select id, review_task from sprint where closed_at is null`).Scan(&sprint, &review); errors.Is(err, sql.ErrNoRows) {
 		return errors.New("no sprint is open; nothing changed")
+	} else if err != nil {
+		return fmt.Errorf("the open sprint cannot be read: %v; nothing changed", err)
 	}
 	done, all, donePoints, allPoints, left, err := sprintTally(db, sprint)
 	if err != nil {
@@ -210,8 +217,11 @@ func sprintClose(db *sql.DB, w io.Writer) error {
 func sprintSection(db *sql.DB, w io.Writer) {
 	var sprint int64
 	var goal, due, zone string
-	if db.QueryRow(`select s.id, s.goal, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s left join task r on r.id = s.review_task
-		where s.closed_at is null`).Scan(&sprint, &goal, &due, &zone) != nil {
+	if err := db.QueryRow(`select s.id, s.goal, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s left join task r on r.id = s.review_task
+		where s.closed_at is null`).Scan(&sprint, &goal, &due, &zone); errors.Is(err, sql.ErrNoRows) {
+		return
+	} else if err != nil {
+		fmt.Fprintf(w, "### Sprint\nthe open sprint cannot be read: %v\n", err)
 		return
 	}
 	done, all, donePoints, allPoints, left, err := sprintTally(db, sprint)
