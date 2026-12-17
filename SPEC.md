@@ -299,6 +299,13 @@ the project folder; nothing ran, and nothing said so.
 - **I12.** A Claude Code prompt the user sent by accepting a suggestion the model wrote (`promptSource`
   `suggestion_accepted`) is stored with kind `suggestion`. The start block shows it as one, and it never counts as a
   refusal or rule the user stated. It may back a decision, and that record says so (D1). Test: `TestAcceptedSuggestionIsNotTheUsersWords`.
+- **I22.** A Claude Code prompt a scheduled task fired (`turnOrigin` `scheduled`) never counts as the user's words,
+  as the time the user last wrote, as typed for the status line and the request nudge, or as a rule. In a row not
+  marked meta, text that would be a prompt is stored as a harness boundary, so it stays searchable with `trace
+  search -all` (a hand-back or harness notice keeps its own filing); a meta row is dropped like any other
+  harness row. A tool result in that row and an alarm's message (A9) keep their own filing. Events stored before
+  this rule keep what they have: a reimport skips rows it already has. Tests: `TestScheduledRowIsNotAPrompt`,
+  `TestScheduledRowIsNotTyped`, `TestScheduledBeatsSuggestion`.
 - **I16.** In a session a program started (I9), a denied tool call and an answer to a question are the program's,
   like its prompts: they are never shown or counted as refusals or rules the user stated. A newcomer's
   `claude -p` on 2026-11-19 had two permission denials shown as the user's last words. Test:

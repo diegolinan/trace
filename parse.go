@@ -23,7 +23,8 @@ type row struct {
 	Version          string          `json:"version"`
 	Entrypoint       string          `json:"entrypoint"`
 	PromptSource     string          `json:"promptSource"`
-	IsMeta           bool            `json:"isMeta"`
+	TurnOrigin       string          `json:"turnOrigin"`
+	IsMeta          bool            `json:"isMeta"`
 	IsCompactSummary bool            `json:"isCompactSummary"`
 	IsSidechain      bool            `json:"isSidechain"`
 	ToolDenialKind   string          `json:"toolDenialKind"`
@@ -135,6 +136,7 @@ func boolp(b bool) *bool { return &b }
 func parseRow(r *row, sub bool) parsed {
 	rp := sides(sub, r.Entrypoint)
 	rp.suggested = r.PromptSource == "suggestion_accepted" // SPEC I12
+	rp.scheduled = r.TurnOrigin == "scheduled"
 	switch r.Type {
 	case "ai-title":
 		rp.p.title = r.AiTitle
@@ -177,10 +179,14 @@ type rowParser struct {
 	p               parsed
 	asker, answerer string
 	suggested       bool // the user sent a suggestion the model worded: its prompt is a suggestion
+	scheduled       bool // a cron fired this turn: its prompt is nobody's words now
 }
 
 // add keeps an event that has words.
 func (rp *rowParser) add(e ev) {
+	if rp.scheduled && e.kind == "prompt" && !alarmMarker.MatchString(e.text) { // the alarm's keeps its filing (SPEC A9)
+		e.speaker, e.kind = "harness", "boundary"
+	}
 	if rp.suggested && e.kind == "prompt" {
 		e.kind = "suggestion"
 	}

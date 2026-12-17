@@ -51,7 +51,7 @@ func requestsSinceTyped(transcript string) (n int, uuid string) {
 // typedRow says whether a user row is a message the person typed: not a tool result, and words parseRow files as a
 // prompt (or a suggestion the person sent), so meta rows, compaction summaries and harness text are not.
 func typedRow(r *row) bool {
-	if r.Type != "user" || len(r.ToolUseResult) > 0 {
+	if r.Type != "user" || len(r.ToolUseResult) > 0 || r.TurnOrigin == "scheduled" {
 		return false
 	}
 	for _, e := range parseRow(r, false).events {
