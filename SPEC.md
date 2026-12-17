@@ -908,10 +908,19 @@ reason (A9 matches the marker in every shape listed there).
   submitted for someone else (another session, a subagent, a background task, the alarm) add nothing. Why: a session ended
   turn after turn, alarms, crons and other sessions' messages included, with the same question, while another kept
   asking about a closed topic; the user wants a question asked once, and again, whole, when they come back. A scheduled task's
-  prompt (cron, /loop) adds nothing either: Claude Code writes its row, `turnOrigin` "scheduled", before the hook
-  runs, so the hook reads the transcript's last user row and skips the prompt when that row is scheduled and holds
-  the same words. Why: before, the line fired on scheduled turns, with gaps that only grew, as those turns are not the
-  user's. Test: `TestPromptSaysUserIsBack`.
+  prompt (cron, /loop) adds nothing either: when the hook runs, Claude Code has written the fire row (`system`,
+  `scheduled_task_fire`, with the prompt's first 200 characters) but not yet the prompt's own row (`turnOrigin`
+  "scheduled", whose `scheduledFireId` is the fire row's `uuid`). The hook skips the prompt when a fire with no row
+  yet holds the prompt as Claude Code writes it there: each run of spaces and newlines made one space, cut to 200
+  characters, compared as is. A typed turn's row (`turnOrigin` "human") ends every fire before it, as a fire's own
+  row always comes first; and a fire counts from a minute ahead of the clock to 5 minutes old. The prompt is also
+  scheduled when the last user row, with no reply yet, has the hook's `prompt_id` (or, without one, its words). In
+  Claude Code, a prompt that is only the /loop notice "[N prior /loop wakeups found nothing actionable; loop is
+  healthy.]" is not typed either, while a /loop's fire waits. Why: before, the line fired on scheduled turns, with
+  gaps that only grew, as those turns are not the user's; a first fix read the prompt's own row, which is not on disk
+  yet when the hook runs. Replayed on real transcripts, every scheduled prompt was skipped and no typed one. Known
+  limit: a typed prompt sharing those 200 characters with a fire whose turn never came loses the line, as the hook's
+  input names no fire. Test: `TestPromptSaysUserIsBack`.
 
 Not decided yet: times of repeating tasks (T32) that follow the user (A10); a notification to the user's desktop or phone when no session is open; starting an agent
 (`claude -p`, `codex exec`) for tasks the agent should do alone; an MCP entry point for adding tasks.

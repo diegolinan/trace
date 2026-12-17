@@ -24,6 +24,7 @@ type hookInput struct {
 	ToolInput   json.RawMessage `json:"tool_input"`       // PostToolUse
 	AgentID     string          `json:"agent_id"`         // set inside a subagent, whose payload names the parent's transcript
 	Prompt      string          `json:"prompt"`           // UserPromptSubmit: what the user typed
+	PromptID    string          `json:"prompt_id"`        // UserPromptSubmit, Claude Code: its transcript row's promptId
 	StopActive  bool            `json:"stop_hook_active"` // Stop: a stop hook already kept this turn going
 	Error       string          `json:"error"`            // PostToolUseFailure: "Exit code <n>\n<output>"
 	IsInterrupt bool            `json:"is_interrupt"`     // PostToolUseFailure: the person stopped the call

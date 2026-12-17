@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // check is one project rule a command can verify. After a tool call whose name matches On and whose file path or
@@ -160,7 +161,7 @@ func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer)
 	store := &lazyStore{path: dbPath}
 	defer store.close()
 	parts := slices.DeleteFunc([]string{promptNow(in), dueTasks(in, host, store), checksAfter(in, checks, store), promptNet(in, store),
-		decidedBefore(in, role, store), dueCard(in, role, host, store), userBack(in, store)}, func(s string) bool { return s == "" })
+		decidedBefore(in, role, store), dueCard(in, role, host, store), userBack(in, host, store)}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
 		return nil
 	}
@@ -182,13 +183,20 @@ const backAfter = 30 * time.Minute
 // TRACE's alarm) from one the user typed.
 var notTyped = regexp.MustCompile(`^\s*$|^\s*(<cross-session-message|<agent-message|<task-notification|\[\[bridge-)|` + alarmMarker.String())
 
+// fireWindow is how long a fire can wait for its turn; seconds are what real transcripts show.
+const fireWindow = 5 * time.Minute
+
+// loopWakeup is the whole prompt Claude Code submits when a /loop wakes with nothing new.
+var loopWakeup = regexp.MustCompile(`^\s*\[\d+ prior /loop wakeups? found nothing actionable; loop is healthy\.\]\s*$`)
+
 // userBack says the user is back when they type a prompt backAfter or more after their previous one in this session,
 // so a question still unanswered is asked again, whole, now and not at the end of other turns (SPEC A11b, TRACE #121).
 // The prompt being answered is not stored yet: the import runs at each Stop.
 // A scheduled prompt (cron, /loop) is not the user either: Claude Code writes its row, turnOrigin "scheduled", before
 // the hook runs.
-func userBack(in hookInput, store *lazyStore) string {
-	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) || scheduledPrompt(in) {
+func userBack(in hookInput, host string, store *lazyStore) string {
+	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) ||
+		host == "claude-code" && scheduledPrompt(in) {
 		return ""
 	}
 	if _, err := os.Stat(store.path); err != nil {
@@ -212,24 +220,94 @@ func userBack(in hookInput, store *lazyStore) string {
 		"and this message is not about something else, ask it again now, whole, so it reads on its own.", userName(), sinceText(gap))
 }
 
-// scheduledPrompt says the transcript's last user row is a scheduled turn with the prompt's words (SPEC A11b). Only
-// that row counts: a typed prompt whose row is not written yet must never read as an older scheduled one.
+// scheduledPrompt says the prompt is a scheduled turn (SPEC A11b). When the hook runs, Claude Code has written the
+// fire row (system, scheduled_task_fire, with the prompt's first 200 characters) but not yet the prompt's own row
+// (scheduledFireId: the fire row's uuid). So the prompt is scheduled when a recent fire with no
+// row yet holds its first 200 characters, or when the last user row is a recent scheduled one with its words and no
+// reply yet (its row written already). Two
+// crons firing back to back each keep their own fire, and a fire whose turn never came covers only a prompt with its
+// very words, and only for fireWindow. A /loop wakeup notice is scheduled only while a recent fire waits.
 func scheduledPrompt(in hookInput) bool {
-	lines := fileTail(in.Transcript)
-	for i := len(lines) - 1; i >= 0; i-- {
+	type fire struct {
+		prompt string
+		at     time.Time
+	}
+	fires := map[string]fire{}   // every fire in the tail, by uuid
+	waiting := map[string]bool{} // fires with no row yet
+	var row *fire                // the last user row, when it is a scheduled one with no reply yet: its whole words
+	rowID := ""                  // and its promptId
+	typed := false               // a typed row with the hook's prompt_id
+	for _, l := range fileTail(in.Transcript) {
 		var r struct {
-			Type       string   `json:"type"`
-			TurnOrigin string   `json:"turnOrigin"`
-			Message    *message `json:"message"`
+			Type            string   `json:"type"`
+			Subtype         string   `json:"subtype"`
+			UUID            string   `json:"uuid"`
+			Prompt          string   `json:"prompt"`
+			Timestamp       string   `json:"timestamp"`
+			ScheduledFireID string   `json:"scheduledFireId"`
+			TurnOrigin      string   `json:"turnOrigin"`
+			PromptID        string   `json:"promptId"`
+			Message         *message `json:"message"`
 		}
-		if json.Unmarshal(lines[i], &r) != nil || r.Type != "user" {
+		if json.Unmarshal(l, &r) != nil {
 			continue
 		}
-		if r.TurnOrigin != "scheduled" || r.Message == nil {
-			return false
+		at, _ := time.Parse(time.RFC3339Nano, r.Timestamp) // unreadable: too old to count
+		switch r.Type {
+		case "system":
+			if r.Subtype == "scheduled_task_fire" {
+				fires[r.UUID], waiting[r.UUID] = fire{r.Prompt, at}, true
+			}
+		case "assistant":
+			row = nil // that turn has begun: its row is not this prompt's
+		case "user":
+			row, rowID = nil, ""
+			if r.TurnOrigin == "scheduled" && r.Message != nil {
+				s, _ := asText(r.Message.Content)
+				row, rowID = &fire{s, at}, r.PromptID
+			}
+			if r.ScheduledFireID != "" {
+				delete(waiting, r.ScheduledFireID)
+			} else if r.TurnOrigin == "human" {
+				clear(waiting) // a fire's row comes before any later typed turn, so these never ran
+				typed = typed || in.PromptID != "" && r.PromptID == in.PromptID
+			}
 		}
-		s, _ := asText(r.Message.Content)
-		return strings.TrimSpace(s) == strings.TrimSpace(in.Prompt)
+	}
+	if typed { // this very prompt's row is on disk, and it is the user's
+		return false
+	}
+	recent := func(at time.Time) bool { age := clockNow().Sub(at); return age >= -time.Minute && age <= fireWindow } // a clock stepped back a little
+	// Its row may be written already: the same prompt id, whatever the clock; with no id from the hook, recent same words.
+	if row != nil {
+		if in.PromptID != "" {
+			if in.PromptID == rowID {
+				return true
+			}
+		} else if recent(row.at) && strings.TrimSpace(row.prompt) != "" && strings.TrimSpace(row.prompt) == strings.TrimSpace(in.Prompt) {
+			return true
+		}
+	}
+	// shortcut: the hook's input names no fire, so text is the only link; until the next typed turn, a prompt sharing
+	// the first 200 characters with a fire whose turn never came loses the line. Link by id if the host ever passes one.
+	// shortcut: a fire more than fileTail's 512 KiB back is missed (real transcripts show tens of KB between a fire and its row); read
+	// further back if a turn ever writes that much before a queued fire's hook.
+	// The fire row holds the prompt with each run of spaces and newlines made one space, cut to 200 characters; build the same and compare as is, a space at either end included.
+	one := strings.Join(strings.Fields(in.Prompt), " ")
+	if one != "" && strings.TrimLeftFunc(in.Prompt, unicode.IsSpace) != in.Prompt {
+		one = " " + one
+	}
+	if one != "" && strings.TrimRightFunc(in.Prompt, unicode.IsSpace) != in.Prompt {
+		one += " "
+	}
+	p := []rune(one)
+	cut := string(p[:min(len(p), 200)])
+	for id := range waiting {
+		f := fires[id]
+		if recent(f.at) && (strings.TrimSpace(f.prompt) != "" && f.prompt == cut ||
+			strings.HasPrefix(f.prompt, "/loop ") && loopWakeup.MatchString(in.Prompt)) { // the notice only for a /loop's fire
+			return true
+		}
 	}
 	return false
 }
