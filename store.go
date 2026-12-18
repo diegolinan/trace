@@ -302,9 +302,18 @@ func migrate(db *sql.DB) error {
 	}
 	// Sessions the prompt log stored before their transcript kept host prompt-log, so no start block, list or
 	// -session found them (SPEC I21): any event read from a Claude Code transcript says whose it is.
-	if _, err := db.Exec(`update session set host = 'claude-code' where host = 'prompt-log'
-		and exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id and f.host = 'claude-code')`); err != nil {
+	// Read first: an update takes the write lock even when it changes nothing, and a command that only reads must open
+	// while another process writes (task 157).
+	const promptLogged = `host = 'prompt-log'
+		and exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id and f.host = 'claude-code')`
+	var stale bool
+	if err := db.QueryRow(`select exists (select 1 from session where ` + promptLogged + `)`).Scan(&stale); err != nil {
 		return err
+	}
+	if stale {
+		if _, err := db.Exec(`update session set host = 'claude-code' where ` + promptLogged); err != nil {
+			return err
+		}
 	}
 	if err := mendNewSecretKinds(db); err != nil {
 		return err
