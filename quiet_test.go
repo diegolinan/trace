@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,34 @@ func TestQuietSideImportAndStats(t *testing.T) {
 	out, errOut, code := runTrace(t, root, "", nil, "stats")
 	if code != 0 || strings.Contains(out, "<nil>") || !strings.Contains(out, "hook output that never reached the session\ncount  last\n0  -") {
 		t.Errorf("stats: exit %d\n%s%s", code, out, errOut)
+	}
+}
+
+// SPEC E4: while another import holds the lock, a command's own first import says nothing, so its answer is the first
+// line an agent reads (one read only the skip line through `2>&1|head -1` and retried in a loop).
+func TestSkippedSideImportIsQuiet(t *testing.T) {
+	root := t.TempDir()
+	dbPath := mmStore(t, root)
+	lock, err := tryLock(dbPath + ".lock")
+	if err != nil || lock == nil {
+		t.Fatalf("cannot take the lock: %v", err)
+	}
+	defer lock.Close()
+	for _, args := range [][]string{{"rule", "list", "-codex="}, {"lesson", "list", "-codex="}, {"task", "list", "-codex="}, {"search", "-codex=", "anything"}} {
+		_, errOut, code := runTrace(t, root, "", nil, args...)
+		if code != 0 || strings.Contains(errOut, "another import") {
+			t.Errorf("%v: exit %d, said the skip:\n%s", args, code, errOut)
+		}
+	}
+	// an import the user asked for still says it was skipped; a hook's detached one does not
+	ran := false
+	run := func(*sql.DB) error { ran = true; return nil }
+	for trigger, want := range map[string]bool{"manual": true, "restore": true, "install": true, "hook:Stop": false} {
+		var err error
+		said := smStderr(t, func() { err = askedImport(dbPath, 0, trigger, run) })
+		if err != nil || ran || strings.Contains(said, "another import is running; skipped") != want {
+			t.Errorf("%s: err %v, ran %v, said %q", trigger, err, ran, said)
+		}
 	}
 }
 

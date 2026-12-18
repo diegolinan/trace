@@ -450,7 +450,7 @@ func (o opts) installCodex() error {
 // firstImport is the import an install ends with; when it fails the integration stays installed.
 func (o opts) firstImport(projects, history, scope string) error {
 	fmt.Println("first import...")
-	err := importOnce(o.dbPath, time.Minute, func(db *sql.DB) error {
+	err := askedImport(o.dbPath, time.Minute, "install", func(db *sql.DB) error {
 		return runImport(db, projects, history, o.codexDir, o.archive, scope, "install")
 	})
 	if err != nil {
@@ -530,7 +530,7 @@ func keptOutWhy(cwd string) string {
 
 // cmdImport waits for a running import: the hook that fired last must still read the newest bytes.
 func cmdImport(o opts) error {
-	return importOnce(o.dbPath, time.Minute, o.importFn(o.trigger))
+	return askedImport(o.dbPath, time.Minute, o.trigger, o.importFn(o.trigger))
 }
 
 // cmdRestore reads the raw copies back into the store: for a lost or broken trace.db, or a transcript the host
@@ -542,7 +542,7 @@ func cmdRestore(o opts) error {
 	if st, err := os.Stat(o.archive); err != nil || !st.IsDir() {
 		return fmt.Errorf("restore needs the raw copies folder; %s is not one (set -archive)", o.archive)
 	}
-	return importOnce(o.dbPath, time.Minute, func(db *sql.DB) error {
+	return askedImport(o.dbPath, time.Minute, "restore", func(db *sql.DB) error {
 		// shortcut: the prompt log's copy is where the archive puts ~/.claude/history.jsonl; a -history elsewhere
 		// is archived under another folder and not restored. Upgrade if anyone moves it.
 		return runImport(db, o.archive, filepath.Join(o.archive, ".claude", "history.jsonl.gz"), "", "", o.scope, "restore")
@@ -656,6 +656,16 @@ func importNow(dbPath string, run func(*sql.DB) error) error {
 	return quietSkip(importLocked(dbPath, tryLock, run))
 }
 
+// askedImport is importOnce for the imports that report (SPEC E4): when trigger is one the user asked for, a skip is
+// said on stderr, so `trace import` never seems to have read nothing new.
+func askedImport(dbPath string, wait time.Duration, trigger string, run func(*sql.DB) error) error {
+	err := importLocked(dbPath, waitFor(wait), run)
+	if errors.Is(err, errSkipped) && reportedImport[trigger] {
+		fmt.Fprintln(os.Stderr, errSkipped)
+	}
+	return quietSkip(err)
+}
+
 // quietSkip is err, except that a skipped import is none: the next import reads everything new.
 func quietSkip(err error) error {
 	if errors.Is(err, errSkipped) {
@@ -691,8 +701,7 @@ func importLocked(dbPath string, lockFn func(string) (*os.File, error), run func
 	if err != nil {
 		return err
 	}
-	if lock == nil {
-		fmt.Fprintln(os.Stderr, errSkipped)
+	if lock == nil { // said only by askedImport: a side import's skip would hide the command's answer (SPEC E4)
 		return errSkipped // so a skip is never taken for an import that ran (SPEC Y1)
 	}
 	defer lock.Close()

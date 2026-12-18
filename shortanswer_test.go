@@ -48,6 +48,41 @@ func TestShortAnswerRecordedWithTheAgentsReading(t *testing.T) {
 	}
 }
 
+// SPEC D1b (a real case, with its words made up): a short quote inside a longer message is refused by saying so in the
+// first line, with that message's length and start, not by "no message holds those words", which sent the agent into
+// a loop waiting for an import.
+func TestShortQuoteInsideALongerMessageSaysSo(t *testing.T) {
+	msg := "¿Pasamos la reunión del martes al jueves a la tarde? seguramente"
+	root := tkRoot(t, mutLines(
+		mutUser("u1", 0, "eso lo vemos mañana"),
+		mutUser("u2", 1, msg),
+	))
+	_, errOut, code := rdRun(t, root, "rule", "add", "-decision", "-quote", "seguramente", "-text", "la reunión pasa al jueves")
+	if code == 0 {
+		t.Fatal("a one-word quote inside a longer message was recorded")
+	}
+	first := strings.SplitN(strings.TrimPrefix(errOut, "trace: "), "\n", 2)[0]
+	want := `a quote of 1 or 2 words is taken only as the user's whole message; the newest message that holds "seguramente" has 11 words: "` + msg + `"; quote 3 or more of its words, or all of it; nothing stored`
+	if first != want {
+		t.Errorf("first line %q, want %q", first, want)
+	}
+	if strings.Contains(errOut, "no message of the user") || strings.Contains(errOut, "eso lo vemos") {
+		t.Errorf("the refusal says no message holds the words, or lists others: %q", errOut)
+	}
+	if out := tkTrace(t, root, "rule", "add", "-decision", "-quote", msg, "-text", "la reunión pasa al jueves"); !strings.Contains(out, "rule 1 recorded") {
+		t.Errorf("the whole message, as the refusal says: %q", out)
+	}
+	_, errOut, _ = rdRun(t, root, "rule", "add", "-quote", "jamás", "-text", "x")
+	if !strings.Contains(errOut, "no message of the user in this session holds those words") {
+		t.Errorf("a short quote no message holds: %q", errOut)
+	}
+	// only an accepted suggestion holds it: quoting more would not help, so the suggestion refusal stands (I12)
+	root = tkRoot(t, mutLines(mutUser("u1", 0, "dale, pasala al jueves", "promptSource", "suggestion_accepted")))
+	if _, errOut, code := rdRun(t, root, "rule", "add", "-quote", "jueves", "-text", "x"); code == 0 || !strings.Contains(errOut, "those words are from a suggestion") {
+		t.Errorf("a short quote only a suggestion holds: %d %q", code, errOut)
+	}
+}
+
 // SPEC D1b: a -text over 200 characters is refused with its length and how much to cut, counted in characters, not
 // bytes, so the agent shortens it once.
 func TestTextTooLongSaysByHowMuch(t *testing.T) {

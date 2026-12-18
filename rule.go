@@ -127,6 +127,9 @@ func recorded(db *sql.DB, table string, res sql.Result, err error, said, session
 	return nil
 }
 
+// errSuggestion refuses a rule whose words only an accepted suggestion holds (I12).
+var errSuggestion = errors.New("those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule (as a decision, with -decision, it is), and no other message stands in for it; nothing stored")
+
 // ruleMessage is the newest message of the user in the session whose words hold quote (with whole, are quote), as its
 // id and the quoted span in the user's own spelling; when none does, an error with the start of the user's last 3
 // messages, or that only an accepted suggestion holds them (I12), with no messages to quote in its place.
@@ -146,7 +149,23 @@ func ruleMessage(db *sql.DB, session string, quote []string, whole, decision boo
 		return id, said, nil
 	}
 	if said != "" {
-		return 0, "", errors.New("those words are from a suggestion the model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the user's rule (as a decision, with -decision, it is), and no other message stands in for it; nothing stored")
+		return 0, "", errSuggestion
+	}
+	if whole { // a short quote that a longer message holds: say so, not that no message holds it (SPEC D1b)
+		if id, part, _, err := quotedEvent(db, `speaker = 'user' and (kind in `+ruleTypedKinds+` or kind = 'suggestion')`, session, quote, false, ""); err != nil || part != "" {
+			if err != nil {
+				return 0, "", err
+			}
+			var text, kind string
+			if err := db.QueryRow(`select text, kind from event where id = ?`, id).Scan(&text, &kind); err != nil {
+				return 0, "", err
+			}
+			if kind == "suggestion" && !decision { // quoting more of it would not help
+				return 0, "", errSuggestion
+			}
+			text = redacted(text) // counted as shown and as matched, in an older store too
+			return 0, "", fmt.Errorf("a quote of 1 or 2 words is taken only as the user's whole message; the newest message that holds %q has %d words: %q; quote 3 or more of its words, or all of it; nothing stored", part, len(ruleWords(text)), clip(strings.Join(strings.Fields(text), " "), 80))
+		}
 	}
 	return 0, "", fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))
 }

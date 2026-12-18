@@ -367,6 +367,12 @@ the project folder; nothing ran, and nothing said so.
   `<nil>`, and each table starts with a line naming its columns. A newcomer on 2026-11-19 saw the import line before
   every answer, in the transcript after each hook, `<nil>` in stats, and stats columns with no names. Test:
   `TestQuietSideImportAndStats`.
+  - **A skipped import is said only where an import line would be.** When another import holds the lock, only those
+    same three (`import` with no `-trigger`, `restore`, `install`) print "another import is running; skipped". The
+    import a command runs first and a hook's import say nothing: the command's own answer follows as if the import
+    had run. Found in a session where `trace rule add … 2>&1|head -1` showed only the skip line, which comes first
+    and hid the answer; the agent took it for a failure. From then on it wrapped about 110 trace calls in `for i in 1 2 3 4 5 …; do … && break; sleep 3; done`, so a refusal that can never pass
+    (`-text is 252 characters, at most 200`) ran five times. Test: `TestSkippedSideImportIsQuiet`.
 - **E5.** Flag help names the folders TRACE really reads: `$CLAUDE_CONFIG_DIR` or `~/.claude` (I13). Test:
   `TestFlagHelpNamesClaudeConfigDir`.
 - **E6. A flag after the words is refused, never read as words.** Flags go before the words. For task, rule and
@@ -1006,6 +1012,17 @@ The agent, which understands what the user meant, records each rule or decision 
       shown as for any record (D4).
     - It refuses and stores nothing when a quote of 1 or 2 words has no `-text`, or matches no whole message, and when
       `-text` is longer than 200 characters.
+    - **A short quote inside a longer message.** When no message of the user is the whole of a quote of 1 or 2 words
+      (a whole one, even older, is recorded as before), and the newest message that holds it is longer, the refusal
+      says so in its first line, with how many words that message has and its start, and lists no other messages
+      (when that message is an accepted suggestion and this is no decision, the suggestion's refusal stands): `a quote of 1 or 2 words is taken only as the user's whole message; the
+      newest message that holds "<quote>" has <n> words: "<its start, clipped to 80>"; quote 3 or more of its words,
+      or all of it; nothing stored`. "No message holds those words" stays for a quote no message holds.
+      - **Why:** the user typed a question with a one-word answer at its end, and the agent quoted only that word.
+        It was told "no message of the user in this session holds those words", which was false. It took this for an
+        import that had not run yet and ran `rule add` in a retry loop with sleeps until the command timed out, and
+        only minutes later recorded the whole message. It read only the refusal's first line (`| head -1`), so the message it needed was never on screen.
+      - **Test:** `TestShortQuoteInsideALongerMessageSaysSo`.
     - **A text too long** is refused with its length and what to cut: `rule add -text is 214 characters, at most 200:
       cut 14 or more; nothing stored`. Characters are counted as the user sees them, so an accent is one.
       - **Why:** an agent cannot count the characters of its own text. In one session of relay-store (bed97433,
@@ -1697,8 +1714,9 @@ below stay silent when everything works, make no model call, and add no store ro
     clears `import_error`. When it fails on that file, it sets `import_error` and leaves the rest. A session with no
     heartbeat or no open request gets no write: one whose hooks never ran is not live, and a closed request needs
     nothing.
-  - **A skipped import stamps nothing.** `importLocked` returns a sentinel when another import holds the lock, which
-    `importOnce` and `importNow` turn back into the quiet skip they always were; SessionStart reads it (Y2a).
+  - **A skipped import stamps nothing.** `importLocked` returns a sentinel when another import holds the lock, and
+    prints nothing. `importOnce` and `importNow` turn it back into the quiet skip they always were; `askedImport`
+    says it only for the imports the user asked for (E4); SessionStart reads it (Y2a).
 
   Tests:
   - `TestHeartbeatWritten`: each lifecycle event writes one; a context event that ends well writes none, and one that
