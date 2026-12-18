@@ -188,12 +188,17 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 	if err := sized(args[2], kind, points); err != nil {
 		return fmt.Errorf("%v; nothing changed", err) // a kind or points only a story has (SPEC T14, T15)
 	}
-	var child string
-	if err := db.QueryRow(`select level from task where parent_id = ? and closed_at is null`, args[1]).Scan(&child); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	children, err := openChildLevels(db, args[1])
+	if err != nil {
 		return fmt.Errorf("the tasks under it cannot be read: %v; nothing changed", err)
 	}
-	if err := fitsUnder(child, args[2]); child != "" && err != nil {
-		return fmt.Errorf("an open task under it is a %s: %v; nothing changed", child, err)
+	for _, child := range children {
+		if levelRank(child) < 0 { // never the stored value: it can be anything
+			return errors.New("an open task under it has a level that is not one; nothing changed")
+		}
+		if err := fitsUnder(child, args[2]); err != nil {
+			return fmt.Errorf("an open task under it is a %s: %v; nothing changed", child, err)
+		}
 	}
 	if err := relevelHeld(db, args[1], args[2]); err != nil {
 		return err
@@ -203,6 +208,24 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "task %s: %s\n", args[1], args[2])
 	return nil
+}
+
+// openChildLevels is the level of each open task directly under a task, every one of them.
+func openChildLevels(db *sql.DB, task string) ([]string, error) {
+	rows, err := db.Query(`select distinct level from task where parent_id = ? and closed_at is null`, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var levels []string
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			return nil, err
+		}
+		levels = append(levels, l)
+	}
+	return levels, rows.Err()
 }
 
 // relevelHeld says why the board holds an open task's change to level: a story in the open sprint becoming anything

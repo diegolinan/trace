@@ -99,7 +99,12 @@ func boardRead(db *sql.DB) (boardData, error) {
 	}
 	var all []*boardCard
 	for rows.Next() {
-		all = append(all, boardScan(rows, now))
+		c, err := boardScan(rows, now)
+		if err != nil {
+			rows.Close()
+			return boardData{}, err
+		}
+		all = append(all, c)
 	}
 	rows.Close() // read whole before asking more: the store has one connection
 	if err := rows.Err(); err != nil {
@@ -126,11 +131,13 @@ func boardRead(db *sql.DB) (boardData, error) {
 }
 
 // boardScan is one row as a card: its words marked, its due time shown, and whether it is overdue and not told.
-func boardScan(rows *sql.Rows, now time.Time) *boardCard {
+func boardScan(rows *sql.Rows, now time.Time) (*boardCard, error) {
 	c := &boardCard{}
 	var due, zone, how string
 	var self, started, untold, inSprint bool
-	rows.Scan(&c.ID, &c.Level, &c.Kind, &c.Points, &c.parent, &c.words, &c.Asked, &self, &due, &zone, &started, &how, &untold, &inSprint)
+	if err := rows.Scan(&c.ID, &c.Level, &c.Kind, &c.Points, &c.parent, &c.words, &c.Asked, &self, &due, &zone, &started, &how, &untold, &inSprint); err != nil {
+		return nil, fmt.Errorf("task %d: a stored value cannot be read", c.ID) // never err: it can quote the value
+	}
 	c.Text, c.Due, c.Asked = boardMarks(c.words), dueText(due, zone, ""), cleanAsked(c.Asked)
 	if self {
 		c.Asked = "added by an agent on its own"
@@ -142,7 +149,7 @@ func boardScan(rows *sql.Rows, now time.Time) *boardCard {
 	at, err := time.Parse(time.RFC3339, due)
 	c.Overdue = err == nil && c.Closed == "" && untold && at.Before(now)
 	c.State = boardStateOf(c.Closed != "", started)
-	return c
+	return c, nil
 }
 
 // boardStateOf is a card's column before its conditions are read: closed, in progress, or to do.

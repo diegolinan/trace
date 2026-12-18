@@ -528,8 +528,23 @@ func dueTasks(in hookInput, host string, store *lazyStore) string {
 func nameUntold(d *sql.DB, session string) ([]string, error) {
 	// One statement claims, so two sessions never both fire a task. The line below delivers it into the prompting
 	// session (SPEC A2), so the alarm never fires it again.
-	if _, err := d.Exec(`update task set announced_at = ?1, fire_state = 'delivered', fire_session = ?2, marker = `+markerSQL("id")+`
-		where closed_at is null and announced_at is null and due <= ?1`, clockNow().UTC().Format(time.RFC3339), session); err != nil {
+	claim, err := d.Query(`update task set announced_at = ?1, fire_state = 'delivered', fire_session = ?2, marker = `+markerSQL("id")+`
+		where closed_at is null and announced_at is null and due <= ?1 returning id, marker`, clockNow().UTC().Format(time.RFC3339), session)
+	if err != nil {
+		return nil, err
+	}
+	claimed := map[int64]string{} // this call's own claims: only these may be marked failed below
+	for claim.Next() {
+		var id int64
+		var marker string
+		if err := claim.Scan(&id, &marker); err != nil {
+			claim.Close()
+			return nil, err
+		}
+		claimed[id] = marker
+	}
+	claim.Close()
+	if err := claim.Err(); err != nil {
 		return nil, err
 	}
 	rows, err := d.Query(`select t.id, t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, `+tagSQL+` from task t left join event e on e.id = t.asked_event
@@ -539,19 +554,30 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	var ids []int64
+	var lines, unread []string // unread apart: lines and ids stay one to one for withWaiting and withNotes
+	var ids, bad []int64
 	for rows.Next() {
 		var id int64
 		var due, zone, text, asked string
 		var self bool
 		var g taskTag
-		rows.Scan(append([]any{&id, &due, &zone, &text, &asked, &self}, g.dest()...)...)
-		lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "), taskWords(text, asked, self)))
+		if rows.Scan(append([]any{&id, &due, &zone, &text, &asked, &self}, g.dest()...)...) != nil { // never the error: it can quote a stored value
+			unread = append(unread, fmt.Sprintf("Reminder for %s: task %d is due, but a stored value of it cannot be read", userName(), id))
+			bad = append(bad, id) // not named: once repaired, its whole reminder still comes
+			continue
+		} else {
+			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "), taskWords(text, asked, self)))
+		}
 		ids = append(ids, id)
 	}
 	rows.Close() // read whole before writing: the store has one connection
-	lines = withNotes(d, withWaiting(d, lines, ids), ids, wholeNotes)
+	for _, id := range bad { // the doctor shows it; only a claim this call made, by its marker, never another delivery
+		if marker, ok := claimed[id]; ok {
+			d.Exec(`update task set fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
+				where id = ? and fire_state = 'delivered' and marker = ?`, id, marker)
+		}
+	}
+	lines = append(withNotes(d, withWaiting(d, lines, ids), ids, wholeNotes), unread...)
 	for _, id := range ids {
 		if _, err := d.Exec(`insert or ignore into task_named(task_id, session_id) values (?, ?)`, id, session); err != nil {
 			return lines, err

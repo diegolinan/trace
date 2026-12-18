@@ -38,11 +38,14 @@ func TestReadinessReadersSayWhenTheyCannotRead(t *testing.T) {
 	if _, err := boardRead(db); err == nil {
 		t.Errorf("the board read a task's wait as none")
 	}
-	// A malformed due row drops neither itself nor the healthy ones (Codex review of task 155).
+	// A malformed due row drops none of the healthy ones, and is itself a failed delivery the doctor shows (task 157).
 	tkTrace(t, root, "task", "add", "-text", "z", "-at", "2026-11-12T09:30:00Z")
 	rzExec(t, db, `update task set self = 2 where id = 6`)
-	if due, err := toFire(db, "2026-11-12T10:00:00Z"); err != nil || len(due) != 2 || due[0].id != 5 || due[1].id != 6 {
+	if due, err := toFire(db, "2026-11-12T10:00:00Z"); err != nil || len(due) != 1 || due[0].id != 5 {
 		t.Errorf("a malformed due row dropped tasks: %+v %v", due, err)
+	}
+	if got := mutStr(t, db, `select fire_state from task where id = 6`); got != "failed" {
+		t.Errorf("the malformed due row is %q, not a failed delivery", got)
 	}
 	rzExec(t, db, `alter table task rename column announced_at to gone`)
 	if yes, err := waiting(db); err == nil {

@@ -161,14 +161,16 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 	}
 	var id int64
 	var g taskTag
-	if err := db.QueryRow(`select t.id, `+tagSQL+` from task t left join task p on p.id = t.parent_id where t.id = ? and t.closed_at is null`, args[1]).Scan(append([]any{&id}, g.dest()...)...); err != nil {
+	if err := db.QueryRow(`select t.id, `+tagSQL+` from task t left join task p on p.id = t.parent_id where t.id = ? and t.closed_at is null`, args[1]).Scan(append([]any{&id}, g.dest()...)...); errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is not an open task", args[1])
+	} else if err != nil {
+		return fmt.Errorf("task %s cannot be read; nothing changed", args[1]) // never err: it can quote a stored value
 	}
 	name := tagged(id, g.String())
 	readWait := func() (string, error) {
 		waiting, err := waitingOn(db, id, 0)
 		if err != nil {
-			return "", fmt.Errorf("what %s waits on cannot be read: %v; nothing changed", name, err)
+			return "", fmt.Errorf("what %s waits on cannot be read; nothing changed", name) // never err: it can quote a stored value
 		}
 		return waiting, nil
 	}
@@ -176,8 +178,22 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if waiting != "" { // closed by another process meanwhile: not "not ready"
+		var open bool
+		if err := db.QueryRow(`select exists (select 1 from task where id = ? and closed_at is null)`, id).Scan(&open); err != nil {
+			return fmt.Errorf("%s cannot be read; nothing changed", name)
+		} else if !open {
+			return fmt.Errorf("task %s is not an open task", args[1])
+		}
+	}
 	if waiting == "" {
 		if err := writeTx(db, io.Discard, func(io.Writer) error { // read again under the lock that writes the start
+			var open bool
+			if err := db.QueryRow(`select exists (select 1 from task where id = ? and closed_at is null)`, id).Scan(&open); err != nil {
+				return fmt.Errorf("%s cannot be read; nothing changed", name)
+			} else if !open {
+				return fmt.Errorf("task %s is not an open task", args[1]) // closed by another process since it was read
+			}
 			if waiting, err = readWait(); err != nil || waiting != "" {
 				return err
 			}
@@ -261,7 +277,7 @@ func waitingOn(db *sql.DB, task int64, limit int) (string, error) {
 // unmetConditions is each unmet condition of a task, in order, as show writes it (SPEC T7, T24).
 func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, how string, waits bool) string) ([]string, error) {
 	rows, err := db.Query(`select c.n, coalesce(c.after_id, 0), coalesce(c.needs, ''), coalesce(a.closed_how, ''),
-		exists (select 1 from task_condition x where x.task_id = c.after_id and x.met_at is null)
+		exists (select 1 from task_condition x where x.task_id = c.after_id and x.met_at is null and x.done_when is null)
 		from task_condition c left join task a on a.id = c.after_id where c.task_id = ? and c.met_at is null and c.done_when is null order by c.n`, task)
 	if err != nil {
 		return nil, err

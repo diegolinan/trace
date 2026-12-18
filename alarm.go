@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -45,27 +46,45 @@ type dueTask struct {
 }
 
 // toFire reads the tasks due and not fired, whole, before any delivery: the store has one connection.
+// dueSQL reads a task as the alarm delivers it, the columns in dueTask's scan order.
+const dueSQL = `select t.id, coalesce(t.added_session, ''), t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, ` + tagSQL + ` from task t
+		left join event e on e.id = t.asked_event left join task p on p.id = t.parent_id`
+
 func toFire(db *sql.DB, now string) ([]dueTask, error) {
-	rows, err := db.Query(`select t.id, coalesce(t.added_session, ''), t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, `+tagSQL+` from task t
-		left join event e on e.id = t.asked_event left join task p on p.id = t.parent_id
-		where t.closed_at is null and t.announced_at is null and t.due <= ? order by t.id`, now)
+	rows, err := db.Query(dueSQL+` where t.closed_at is null and t.announced_at is null and t.due <= ? order by t.id`, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var due []dueTask
+	var bad []dueTask
 	for rows.Next() {
 		var t dueTask
 		var g taskTag
-		// shortcut: a malformed row goes with what was read before the bad column, unreported, so it neither drops the
-		// others nor keeps the alarm waking for it; report it by id if one shows up (task 157).
-		rows.Scan(append([]any{&t.id, &t.added, &t.due, &t.zone, &t.text, &t.asked, &t.self}, g.dest()...)...)
+		if err := rows.Scan(append([]any{&t.id, &t.added, &t.due, &t.zone, &t.text, &t.asked, &t.self}, g.dest()...)...); err != nil {
+			bad = append(bad, t) // id, due and zone come first and are an integer key and two strings, so they are there
+			continue
+		}
 		t.tag = g.String()
 		due = append(due, t)
 	}
 	rows.Close() // read whole before asking more: the store has one connection
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	// A failed delivery the doctor shows, never a reminder with half its values; claimed like a delivery, at the time it
+	// was read due. A mark that cannot be written is tried again next round and stops nothing.
+	for _, t := range bad {
+		writeTx(db, io.Discard, func(io.Writer) error { // read again under the lock that marks it: a repair meanwhile wins
+			var x dueTask
+			var g taskTag
+			if db.QueryRow(dueSQL+` where t.id = ?`, t.id).Scan(append([]any{&x.id, &x.added, &x.due, &x.zone, &x.text, &x.asked, &x.self}, g.dest()...)...) == nil {
+				return nil
+			}
+			_, err := db.Exec(`update task set announced_at = ?1, fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
+				where id = ?2 and announced_at is null and closed_at is null and due = ?3 and coalesce(zone, '') = ?4`, now, t.id, t.due, t.zone)
+			return err
+		})
 	}
 	for i := range due {
 		if due[i].waiting, err = waitingOn(db, due[i].id, 3); err != nil { // the reminder still goes, and says so

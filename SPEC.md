@@ -500,9 +500,14 @@ sees a board, only an agent that remembers and asks.
   be read` (the reminder still goes, and the other due tasks with it), and the board and the alarm's look for more due
   tasks fail with the error. A lookup of the open sprint, of a
   sprint's stories, of a task's parent or children for `task level`, or of a task's repeat for `task at` that fails
-  refuses the command; only no row means none (no sprint open, no child). Tests:
+  refuses the command; only no row means none (no sprint open, no child). `task start` says "not an open task" only
+  when no open task has that id, also when another process closed it after the first read; `task level` checks every
+  open task under it. A task row the board cannot read fails the board; a due task the alarm cannot read is not
+  delivered with half its values but stored as a failed delivery (`fire_reason` `unreadable: ...`), and the other due
+  tasks still go. A criterion of done (`-then`) never makes a task "itself waiting". Tests:
   `TestTaskStartRefusedWhenItsWaitCannotBeRead`, `TestReadinessReadersSayWhenTheyCannotRead`,
-  `TestLookupsRefuseWhenTheyCannotRead`, `TestSprintSectionSaysWhenTheSprintCannotBeRead`.
+  `TestLookupsRefuseWhenTheyCannotRead`, `TestSprintSectionSaysWhenTheSprintCannotBeRead`, `TestCriteriaAreNotWaiting`,
+  `TestBoardRowUnreadable`, `TestAlarmRowUnreadable`, `TestLevelChecksEveryChild`.
 
 - **T8.** Conditions of done (Gherkin). `task add -then "<criterion>"` (repeats) and `trace task then <id>
   "<criterion>"` on an open task add a criterion of done: how to tell the task is done. Criteria share the task's
