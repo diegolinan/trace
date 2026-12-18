@@ -84,9 +84,10 @@ func tagged(id int64, tag string) string {
 
 // tagSQL selects a task t's taskTag: its level, its parent's level, its parent's id (0 for none), its points, an
 // epic's being the sum of its stories' not dropped (SPEC T15), and whether it is in progress (SPEC T16); it needs
-// "left join task p on p.id = t.parent_id".
+// "left join task p on p.id = t.parent_id". total, not sum: sum's overflow fails the whole read (the alarm's batch); total
+// is exact up to 2^53 and rounds above it, which only hand-edited points reach (the CLI stores 1 to 13).
 const tagSQL = `t.level, coalesce(p.level, ''), coalesce(t.parent_id, 0), coalesce(case when t.level = 'epic'
-	then (select sum(c.points) from task c where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop') else t.points end, 0), t.started_at is not null`
+	then (select cast(total(c.points) as integer) from task c where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop') else t.points end, 0), t.started_at is not null`
 
 // openLevel is an open task's level, or an error naming it as not open.
 func openLevel(db *sql.DB, id string) (string, error) {

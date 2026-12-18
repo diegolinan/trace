@@ -82,7 +82,7 @@ func toFire(db *sql.DB, now string) ([]dueTask, error) {
 				return nil
 			}
 			_, err := db.Exec(`update task set announced_at = ?1, fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
-				where id = ?2 and announced_at is null and closed_at is null and due = ?3 and coalesce(zone, '') = ?4`, now, t.id, t.due, t.zone)
+				where id = ?2 and announced_at is null and closed_at is null and due = ?3 and cast(coalesce(zone, '') as text) = ?4`, now, t.id, t.due, t.zone)
 			return err
 		})
 	}
@@ -104,7 +104,7 @@ func fire(db *sql.DB, now string, t dueTask, to *liveTarget, why string) error {
 	}
 	var marker string
 	err := db.QueryRow(`update task set announced_at = ?1, fire_state = 'delivering', fire_session = ?2, marker = `+markerSQL("id")+`
-		where id = ?3 and closed_at is null and announced_at is null and due = ?4 and coalesce(zone, '') = ?5 returning marker`,
+		where id = ?3 and closed_at is null and announced_at is null and due = ?4 and cast(coalesce(zone, '') as text) = ?5 returning marker`,
 		now, target, t.id, t.due, t.zone).Scan(&marker)
 	if err == sql.ErrNoRows {
 		return nil

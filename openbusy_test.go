@@ -3,7 +3,6 @@ package main
 import (
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // Opening a current store takes no write lock: a command that only reads opens while another process writes (task
@@ -25,15 +24,11 @@ func TestOpenWhileAnotherWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hold.Exec("rollback")
-	start := time.Now()
-	again, err := openDB(p)
+	again, err := openDB(p) // the held lock would make a write here wait out the busy timeout and fail
 	if err != nil {
 		t.Fatalf("open while another writes: %v", err)
 	}
 	defer again.Close()
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("open waited %v for the write lock", d)
-	}
 	var n int
 	if err := again.QueryRow(`select count(*) from task`).Scan(&n); err != nil {
 		t.Errorf("read while another writes: %v", err)

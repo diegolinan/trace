@@ -88,7 +88,7 @@ func taskBoard(db *sql.DB, path string, w io.Writer) error {
 func boardRead(db *sql.DB) (boardData, error) {
 	now := clockNow()
 	since := now.Add(-14 * 24 * time.Hour).UTC().Format(time.RFC3339)
-	rows, err := db.Query(`select t.id, t.level, coalesce(t.kind, ''), case when t.level = 'epic' then coalesce((select sum(c.points) from task c
+	rows, err := db.Query(`select t.id, t.level, coalesce(t.kind, ''), case when t.level = 'epic' then coalesce((select cast(total(c.points) as integer) from task c
 		where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop'), 0) else coalesce(t.points, 0) end, coalesce(t.parent_id, 0), t.text,
 		coalesce(e.text, ''), t.self, coalesce(t.due, ''), coalesce(t.zone, ''), t.started_at is not null, coalesce(t.closed_how, ''),
 		t.told_at is null, coalesce(t.sprint_id = (select id from sprint where closed_at is null), 0)
