@@ -497,8 +497,13 @@ sees a board, only an agent that remembers and asks.
   `task start`. Tests: `TestWaitingOnShownEverywhere`, `TestAlarmMessageSaysWaitingOn`, `TestTaskStartChecks`.
   What a task waits on that cannot be read is never "nothing": `task start` reads it under the lock that writes the
   start and refuses ("cannot be read ... nothing changed"), `task list` and the alarm's message say `waiting on: cannot
-  be read` (the reminder still goes, and the other due tasks with it), and the board and the alarm's look for more due
-  tasks fail with the error. A lookup of the open sprint, of a
+  be read` (the reminder still goes, and the other due tasks with it), and the alarm's look for more due tasks fails
+  with the error. The board shows a condition row it cannot use (a dangling `-after`, a number outside 1 to the task's
+  count) as `cannot be read` beside the card's other waits and still opens; a failed query of the conditions still stops
+  it (task 161). Stored values never reach an agent's output as they are: a row TRACE cannot read is named by its task
+  and what, a level, kind, close state or repeat is shown only when it is one TRACE writes, points only when 1 to 13, and
+  no epic or sprint total that includes others; a database scan diagnostic left in an error is replaced whole (task 161;
+  `TestStoredValuesStayInTheStore`). A lookup of the open sprint, of a
   sprint's stories, of a task's parent or children for `task level`, or of a task's repeat for `task at` that fails
   refuses the command; only no row means none (no sprint open, no child). `task start` says "not an open task" only
   when no open task has that id, also when another process closed it after the first read; `task level` checks every

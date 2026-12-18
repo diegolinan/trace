@@ -227,15 +227,15 @@ func taskClose(db *sql.DB, args []string, final bool, w io.Writer) error {
 			return fmt.Errorf("task %s: its tasks cannot be read: %v; nothing changed", args[1], err)
 		}
 		if open != "" {
-			return fmt.Errorf("task %s has open tasks under it: %s; ask the user about each one; nothing changed", args[1], open)
+			return saidWhole{fmt.Sprintf("task %s has open tasks under it: %s; ask the user about each one; nothing changed", args[1], open)}
 		}
 		if args[0] == "done" { // drop closes whatever the criteria (T9)
 			unmet, err := criteriaText(db, args[1])
 			if err != nil {
-				return fmt.Errorf("task %s: its criteria cannot be read: %v; nothing changed", args[1], err)
+				return fmt.Errorf("%v; nothing changed", err) // criteriaText names the task and what
 			}
 			if unmet != "" {
-				return fmt.Errorf("task %s is not done: %s; nothing changed", args[1], unmet)
+				return saidWhole{fmt.Sprintf("task %s is not done: %s; nothing changed", args[1], unmet)}
 			}
 		}
 		res, err := db.Exec(`update task set closed_at = ?1, told_at = coalesce(told_at, ?1), closed_how = ?2, closed_event = `+newestTyped("?4")+` where id = ?3 and closed_at is null`,
@@ -518,7 +518,7 @@ func dueTasks(in hookInput, host string, store *lazyStore) string {
 	}
 	lines, err := nameUntold(d, in.SessionID)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "trace: tasks:", err)
+		fmt.Fprintln(os.Stderr, "trace: tasks:", shown(err))
 	}
 	return strings.Join(lines, "\n")
 }

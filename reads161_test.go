@@ -1,9 +1,6 @@
 package main
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // An epic whose stories' points overflow a sum still goes out with the rest of the batch.
 func TestEpicPointsOverflowKeepsTheBatch(t *testing.T) {
@@ -18,8 +15,8 @@ func TestEpicPointsOverflowKeepsTheBatch(t *testing.T) {
 	if err != nil || len(due) != 3 {
 		t.Fatalf("due: %+v, %v", due, err)
 	}
-	if !strings.Contains(due[0].tag, "9223372036854775807") {
-		t.Errorf("the epic's points do not saturate: %q", due[0].tag)
+	if due[0].tag != "epic, points cannot be read" { // only points outside 1-13 overflow, and those are withheld
+		t.Errorf("the epic's points: %q", due[0].tag)
 	}
 }
 

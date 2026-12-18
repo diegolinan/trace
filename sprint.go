@@ -133,8 +133,9 @@ func sprintNeeds(db *sql.DB, ids []string, t newTask) error {
 func sprintTally(db *sql.DB, sprint int64) (done, all, donePoints, allPoints int, left []string, err error) {
 	// a row with closed_how 'drop' but closed_at null is still open: it is listed, and only the tally leaves it out
 	rows, err := db.Query(`select id, level, text, closed_at is null, count(*) filter (where closed_how = 'done') over (),
-		count(*) filter (where coalesce(closed_how, '') != 'drop') over (), coalesce(sum(points) filter (where closed_how = 'done') over (), 0),
-		coalesce(sum(points) filter (where coalesce(closed_how, '') != 'drop') over (), 0)
+		count(*) filter (where coalesce(closed_how, '') != 'drop') over (),
+		case when max(coalesce(points, 0) not in (0, 1, 2, 3, 5, 8, 13)) filter (where coalesce(closed_how, '') != 'drop') over () then -1 else coalesce(sum(points) filter (where closed_how = 'done' and points in (1, 2, 3, 5, 8, 13)) over (), 0) end,
+		case when max(coalesce(points, 0) not in (0, 1, 2, 3, 5, 8, 13)) filter (where coalesce(closed_how, '') != 'drop') over () then -1 else coalesce(sum(points) filter (where coalesce(closed_how, '') != 'drop' and points in (1, 2, 3, 5, 8, 13)) over (), 0) end
 		from task where sprint_id = ? and (closed_at is null or coalesce(closed_how, '') != 'drop') order by rank, id`, sprint)
 	if err != nil {
 		return
@@ -148,7 +149,7 @@ func sprintTally(db *sql.DB, sprint int64) (done, all, donePoints, allPoints int
 			return
 		}
 		if open {
-			left = append(left, fmt.Sprintf("task %d (%s): %q", id, level, clip(text, 300)))
+			left = append(left, fmt.Sprintf("task %d (%s): %q", id, known(level, storedLevel(level)), clip(text, 300)))
 		}
 	}
 	err = rows.Err()
@@ -157,6 +158,9 @@ func sprintTally(db *sql.DB, sprint int64) (done, all, donePoints, allPoints int
 
 // tallyText is "<d> of <n> stories done, <p> of <q> points".
 func tallyText(done, all, donePoints, allPoints int) string {
+	if allPoints < 0 { // a stored point not 1-13: no total that gives it away
+		return fmt.Sprintf("%d of %d stories done, points cannot be read", done, all)
+	}
 	return fmt.Sprintf("%d of %d stories done, %d of %d points", done, all, donePoints, allPoints)
 }
 
@@ -174,8 +178,8 @@ func sprintClose(db *sql.DB, w io.Writer) error {
 		return fmt.Errorf("sprint %d: its stories cannot be read: %v; nothing changed", sprint, err)
 	}
 	if len(left) > 0 {
-		return fmt.Errorf("sprint %d has open stories: %s; ask the user about each one: done, back to the backlog (task sprint out <id>) or into the next sprint; nothing changed",
-			sprint, strings.Join(left, "; "))
+		return saidWhole{fmt.Sprintf("sprint %d has open stories: %s; ask the user about each one: done, back to the backlog (task sprint out <id>) or into the next sprint; nothing changed",
+			sprint, strings.Join(left, "; "))}
 	}
 	// An open review is closed as done, so it passes what task done checks (SPEC T9); a closed one is left as it is.
 	var reviewOpen bool
@@ -188,14 +192,14 @@ func sprintClose(db *sql.DB, w io.Writer) error {
 			return fmt.Errorf("the review, task %d: its tasks cannot be read: %v; nothing changed", review, err)
 		}
 		if open != "" {
-			return fmt.Errorf("the review, task %d, has open tasks under it: %s; ask the user about each one; nothing changed", review, open)
+			return saidWhole{fmt.Sprintf("the review, task %d, has open tasks under it: %s; ask the user about each one; nothing changed", review, open)}
 		}
 		unmet, err := criteriaText(db, fmt.Sprint(review))
 		if err != nil {
-			return fmt.Errorf("the review, task %d: its criteria cannot be read: %v; nothing changed", review, err)
+			return fmt.Errorf("the review: %v; nothing changed", err) // criteriaText names the task and what
 		}
 		if unmet != "" {
-			return fmt.Errorf("the review, task %d, is not done: %s; nothing changed", review, unmet)
+			return saidWhole{fmt.Sprintf("the review, task %d, is not done: %s; nothing changed", review, unmet)}
 		}
 	}
 	now, session := clockNow().UTC().Format(time.RFC3339), closerSession()
@@ -224,12 +228,12 @@ func sprintSection(db *sql.DB, w io.Writer) {
 		where s.closed_at is null`).Scan(&sprint, &goal, &due, &zone); errors.Is(err, sql.ErrNoRows) {
 		return
 	} else if err != nil {
-		fmt.Fprintf(w, "### Sprint\nthe open sprint cannot be read: %v\n", err)
+		fmt.Fprintf(w, "### Sprint\nthe open sprint cannot be read: %s\n", shown(err))
 		return
 	}
 	done, all, donePoints, allPoints, left, err := sprintTally(db, sprint)
 	if err != nil { // a failed read is not "nothing done, nothing left"
-		fmt.Fprintf(w, "### Sprint: %q, until %s\nits stories cannot be read: %v\n", goal, dueText(due, zone, ""), err)
+		fmt.Fprintf(w, "### Sprint: %q, until %s\nits stories cannot be read: %s\n", goal, dueText(due, zone, ""), shown(err))
 		return
 	}
 	var ids []string

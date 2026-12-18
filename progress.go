@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -41,7 +42,7 @@ func storyInProgress(db *sql.DB, id any) error {
 		return fmt.Errorf("%s is in progress: finish it, stop it (task stop %d) or ask the user first; nothing changed", tagged(other, g.String()), other)
 	}
 	if err != sql.ErrNoRows {
-		return err // a failed read is no proof of none in progress: the transaction rolls back
+		return errors.New("a story in progress cannot be read; nothing changed") // never err: it can quote a stored value; no proof of none, so it rolls back
 	}
 	return nil
 }

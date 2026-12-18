@@ -60,13 +60,17 @@ func (g *taskTag) dest() []any {
 func (g taskTag) String() string {
 	var parts []string
 	if g.parent != 0 || g.level != "task" {
-		parts = append(parts, g.level)
+		parts = append(parts, known(g.level, storedLevel(g.level)))
 	}
-	if g.points > 0 {
+	if g.points < 0 { // a stored point not 1-13, its own or a story's under an epic: never shown, nor a sum that gives it away
+		parts = append(parts, "points cannot be read")
+	} else if g.points > 0 {
 		parts = append(parts, pointsText(g.points))
 	}
-	if g.parent != 0 {
-		parts = append(parts, fmt.Sprintf("in %s %d", g.parentLevel, g.parent))
+	if g.parent < 0 {
+		parts = append(parts, "its parent cannot be read")
+	} else if g.parent != 0 {
+		parts = append(parts, fmt.Sprintf("in %s %d", known(g.parentLevel, storedLevel(g.parentLevel)), g.parent))
 	}
 	if g.started {
 		parts = append(parts, "in progress")
@@ -86,14 +90,18 @@ func tagged(id int64, tag string) string {
 // epic's being the sum of its stories' not dropped (SPEC T15), and whether it is in progress (SPEC T16); it needs
 // "left join task p on p.id = t.parent_id". total, not sum: sum's overflow fails the whole read (the alarm's batch); total
 // is exact up to 2^53 and rounds above it, which only hand-edited points reach (the CLI stores 1 to 13).
-const tagSQL = `t.level, coalesce(p.level, ''), coalesce(t.parent_id, 0), coalesce(case when t.level = 'epic'
-	then (select cast(total(c.points) as integer) from task c where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop') else t.points end, 0), t.started_at is not null`
+const tagSQL = `t.level, coalesce(p.level, ''), case when t.parent_id is null then 0 when p.id is null then -1 else t.parent_id end,
+	case when t.level = 'epic' then (select case when max(coalesce(c.points, 0) not in (0, 1, 2, 3, 5, 8, 13)) then -1 else cast(total(c.points) as integer) end from task c
+	where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop') when coalesce(t.points, 0) not in (0, 1, 2, 3, 5, 8, 13) then -1 else coalesce(t.points, 0) end, t.started_at is not null`
 
 // openLevel is an open task's level, or an error naming it as not open.
 func openLevel(db *sql.DB, id string) (string, error) {
 	var level string
 	if err := db.QueryRow(`select level from task where id = ? and closed_at is null`, id).Scan(&level); err != nil {
 		return "", fmt.Errorf("task %s is not an open task", id)
+	}
+	if !storedLevel(level) {
+		return "", unread(id, "its stored level")
 	}
 	return level, nil
 }
@@ -106,6 +114,9 @@ func placeTask(db *sql.DB, level, under string) (string, int64, error) {
 	if under != "" {
 		if err := db.QueryRow(`select id, level from task where id = ? and closed_at is null`, under).Scan(&parent, &parentLevel); err != nil {
 			return level, parent, fmt.Errorf("-under %s is not an open task; nothing stored", under)
+		}
+		if !storedLevel(parentLevel) {
+			return level, parent, fmt.Errorf("%v; nothing stored", unread(under, "its stored level"))
 		}
 	}
 	if level == "" {
@@ -176,12 +187,19 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 		return usageError{errors.New("task level needs a task id and a level")}
 	}
 	_, kind, points, err := openSize(db, args[1])
+	if err == nil {
+		err = keptSize(args[1], kind, points)
+	}
 	if err != nil {
 		return fmt.Errorf("%v; nothing changed", err)
 	}
 	var parentLevel string
-	if err := db.QueryRow(`select coalesce(p.level, '') from task t left join task p on p.id = t.parent_id where t.id = ?`, args[1]).Scan(&parentLevel); err != nil {
-		return fmt.Errorf("its parent cannot be read: %v; nothing changed", err)
+	var hasParent bool
+	if err := db.QueryRow(`select t.parent_id is not null, coalesce(p.level, '') from task t left join task p on p.id = t.parent_id where t.id = ?`, args[1]).Scan(&hasParent, &parentLevel); err != nil {
+		return fmt.Errorf("%v; nothing changed", unread(args[1], "its parent"))
+	}
+	if hasParent && !storedLevel(parentLevel) { // a parent gone or malformed is no "none"
+		return fmt.Errorf("%v; nothing changed", unread(args[1], "its parent's stored level"))
 	}
 	if err := fitsUnder(args[2], parentLevel); err != nil {
 		return fmt.Errorf("%v; nothing changed", err)
@@ -260,7 +278,7 @@ func openChildren(db *sql.DB, task string) (string, error) {
 		if err := rows.Scan(&id, &level, &text); err != nil {
 			return "", err
 		}
-		parts = append(parts, fmt.Sprintf("task %d (%s): %q", id, level, clip(text, 300)))
+		parts = append(parts, fmt.Sprintf("task %d (%s): %q", id, known(level, storedLevel(level)), clip(text, 300)))
 	}
 	return strings.Join(parts, "; "), rows.Err()
 }

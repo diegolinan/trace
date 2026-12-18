@@ -225,7 +225,7 @@ func beatError(home string, in hookInput, err error, now time.Time) {
 func (h *hookBeat) setError(err error, now time.Time) {
 	h.HookError, h.HookErrorAt = "", ""
 	if err != nil {
-		h.HookError, h.HookErrorAt = clip(redacted(err.Error()), 200), stamp(now)
+		h.HookError, h.HookErrorAt = clip(redacted(shown(err)), 200), stamp(now)
 	}
 }
 

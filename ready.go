@@ -208,7 +208,7 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 		fmt.Fprintf(w, "%s is not ready: %s\n", name, waiting)
 	}
 	if done, err := criteriaText(db, args[1]); err != nil {
-		fmt.Fprintf(w, "done when: cannot be read: %v\n", err)
+		fmt.Fprintf(w, "done when: cannot be read: %s\n", shown(err))
 	} else if done != "" {
 		fmt.Fprintf(w, "done when: %s\n", done)
 	}
@@ -244,7 +244,7 @@ func taskThen(db *sql.DB, args []string, w io.Writer) error {
 // criteriaText is a task's unmet criteria of done as then <n>: "<words>", joined, or "" when none is unmet (SPEC T9);
 // a failed read is an error, never "none".
 func criteriaText(db *sql.DB, task string) (string, error) {
-	rows, err := db.Query(`select n, done_when from task_condition where task_id = ? and done_when is not null and met_at is null order by n`, task)
+	rows, err := db.Query(`select case when n between 1 and (select count(*) from task_condition k where k.task_id = task_condition.task_id) then n else -1 end, done_when from task_condition where task_id = ? and done_when is not null and met_at is null order by n`, task)
 	if err != nil {
 		return "", err
 	}
@@ -253,8 +253,8 @@ func criteriaText(db *sql.DB, task string) (string, error) {
 	for rows.Next() {
 		var n int64
 		var words string
-		if err := rows.Scan(&n, &words); err != nil {
-			return "", err
+		if err := rows.Scan(&n, &words); err != nil || n < 1 {
+			return "", unread(task, "its criteria")
 		}
 		parts = append(parts, fmt.Sprintf("then %d: %s", n, strconv.Quote(strings.Join(strings.Fields(clip(words, 300)), " "))))
 	}
@@ -276,7 +276,7 @@ func waitingOn(db *sql.DB, task int64, limit int) (string, error) {
 
 // unmetConditions is each unmet condition of a task, in order, as show writes it (SPEC T7, T24).
 func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, how string, waits bool) string) ([]string, error) {
-	rows, err := db.Query(`select c.n, coalesce(c.after_id, 0), coalesce(c.needs, ''), coalesce(a.closed_how, ''),
+	rows, err := db.Query(`select case when c.n between 1 and (select count(*) from task_condition k where k.task_id = c.task_id) then c.n else -1 end, case when c.after_id is not null and a.id is null then -1 else coalesce(c.after_id, 0) end, coalesce(c.needs, ''), coalesce(a.closed_how, ''),
 		exists (select 1 from task_condition x where x.task_id = c.after_id and x.met_at is null and x.done_when is null)
 		from task_condition c left join task a on a.id = c.after_id where c.task_id = ? and c.met_at is null and c.done_when is null order by c.n`, task)
 	if err != nil {
@@ -284,16 +284,24 @@ func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, ho
 	}
 	defer rows.Close()
 	var parts []string
+	bad := false
 	for rows.Next() {
 		var n, after int64
 		var needs, how string
 		var waits bool
-		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil {
-			return nil, err
+		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil || after < 0 || n < 1 { // after < 0: a task it waits on is no task
+			bad, parts = true, append(parts, "cannot be read") // the board shows the others beside it; every caller gets the error
+			continue
 		}
 		parts = append(parts, show(n, after, needs, how, waits))
 	}
-	return parts, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if bad {
+		return parts, unread(task, "its conditions")
+	}
+	return parts, nil
 }
 
 // conditionText is one unmet condition as shown: need n: "<words>", or after task <id> and its state.

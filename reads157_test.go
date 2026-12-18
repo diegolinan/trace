@@ -30,8 +30,12 @@ func TestBoardRowUnreadable(t *testing.T) {
 		t.Errorf("the board's error quotes the stored value, or there is none: %v", err)
 	}
 	mustExec(t, db, `update task set self = 0, points = 'sk-secret-456' where id = 1`)
-	if _, errOut, code := rdRun(t, root, "task", "start", "1"); code == 0 || strings.Contains(errOut, "sk-secret") || !strings.Contains(errOut, "cannot be read") {
-		t.Errorf("task start passes, or quotes the stored value: %d %s", code, errOut)
+	// points not 1-13 read as "cannot be read" since task 161, so the start goes and the value stays out
+	if out, errOut, code := rdRun(t, root, "task", "start", "1"); code != 0 || strings.Contains(out+errOut, "sk-secret") || !strings.Contains(out, "now in progress") {
+		t.Errorf("task start: %d %s %s", code, out, errOut)
+	}
+	if out, _, _ := rdRun(t, root, "task", "list"); strings.Contains(out, "sk-secret") || !strings.Contains(out, "points cannot be read") {
+		t.Errorf("task list: %s", out)
 	}
 }
 

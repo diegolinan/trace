@@ -88,8 +88,9 @@ func taskBoard(db *sql.DB, path string, w io.Writer) error {
 func boardRead(db *sql.DB) (boardData, error) {
 	now := clockNow()
 	since := now.Add(-14 * 24 * time.Hour).UTC().Format(time.RFC3339)
-	rows, err := db.Query(`select t.id, t.level, coalesce(t.kind, ''), case when t.level = 'epic' then coalesce((select cast(total(c.points) as integer) from task c
-		where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop'), 0) else coalesce(t.points, 0) end, coalesce(t.parent_id, 0), t.text,
+	rows, err := db.Query(`select t.id, t.level, coalesce(t.kind, ''), case when t.level = 'epic' then coalesce((select case when max(coalesce(c.points, 0) not in (0, 1, 2, 3, 5, 8, 13)) then -1 else cast(total(c.points) as integer) end from task c
+		where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop'), 0) when coalesce(t.points, 0) not in (0, 1, 2, 3, 5, 8, 13) then -1 else coalesce(t.points, 0) end,
+		case when typeof(t.parent_id) = 'integer' then t.parent_id else 0 end, t.text,
 		coalesce(e.text, ''), t.self, coalesce(t.due, ''), coalesce(t.zone, ''), t.started_at is not null, coalesce(t.closed_how, ''),
 		t.told_at is null, coalesce(t.sprint_id = (select id from sprint where closed_at is null), 0)
 		from task t left join event e on e.id = t.asked_event where t.closed_at is null or t.closed_at >= ?
@@ -118,8 +119,9 @@ func boardRead(db *sql.DB) (boardData, error) {
 	}
 	d.SprintDue = dueText(due, zone, "")
 	for _, c := range all {
-		if c.Waits, err = unmetConditions(db, c.ID, boardCondition); err != nil {
-			return boardData{}, err
+		// one bad row shows as "cannot be read" beside the others and the board still opens; task start stays blocked
+		if c.Waits, err = unmetConditions(db, c.ID, boardCondition); err != nil && !errors.Is(err, errUnread) {
+			return boardData{}, err // a failed query is no "waits on nothing" for any card (task 155)
 		}
 		c.Criteria = boardCriteria(db, c.ID)
 		if c.Sprint != "" {
@@ -138,6 +140,7 @@ func boardScan(rows *sql.Rows, now time.Time) (*boardCard, error) {
 	if err := rows.Scan(&c.ID, &c.Level, &c.Kind, &c.Points, &c.parent, &c.words, &c.Asked, &self, &due, &zone, &started, &how, &untold, &inSprint); err != nil {
 		return nil, fmt.Errorf("task %d: a stored value cannot be read", c.ID) // never err: it can quote the value
 	}
+	c.Kind, c.Level = known(c.Kind, storedKind(c.Kind)), known(c.Level, storedLevel(c.Level)) // labels and search data: never a stored value
 	c.Text, c.Due, c.Asked = boardMarks(c.words), dueText(due, zone, ""), cleanAsked(c.Asked)
 	if self {
 		c.Asked = "added by an agent on its own"
@@ -426,7 +429,7 @@ blockquote { margin: 0; border-left: 3px solid var(--rule); padding: 2px 0 2px 1
 {{range .Columns}}<section class="col{{if eq .Key $.Start}} shown{{end}}" data-col="{{.Key}}" data-count="{{len .Cards}}"><h2>{{.Title}}<b>{{len .Cards}}</b></h2><div class="cards">
 {{range .Cards}}<button class="card" data-open="d{{.ID}}" data-epic="{{if .Epic}}{{.Epic.ID}}{{else}}none{{end}}" data-flags="{{.Flags}}" data-find="{{.Find}}" aria-haspopup="dialog">
 {{if .Epic}}<span class="ctx">{{.Epic.Text}}</span>{{end}}
-<span class="k"><span>#{{.ID}}</span><span>{{if .Kind}}{{.Kind}}{{else}}{{.Level}}{{end}}</span>{{if .Points}}<span class="pts">{{.Points}} pts</span>{{end}}</span>
+<span class="k"><span>#{{.ID}}</span><span>{{if .Kind}}{{.Kind}}{{else}}{{.Level}}{{end}}</span>{{if lt .Points 0}}<span class="pts">? pts</span>{{else if .Points}}<span class="pts">{{.Points}} pts</span>{{end}}</span>
 <span class="t">{{.Text}}</span>
 {{if and .Waits (not .Closed)}}<span class="wait">Waits: {{index .Waits 0}}{{if gt (len .Waits) 1}} · +{{more (len .Waits)}} more{{end}}</span>{{end}}
 <span class="foot">{{if eq .State "progress"}}<span class="tag progress">In progress</span>{{end}}{{if .Overdue}}<span class="tag overdue">&#9888; Overdue, not told</span>{{end}}{{if .Due}}<span>{{.Due}}</span>{{end}}{{if .Criteria}}<span>{{.Met}}/{{len .Criteria}} criteria</span>{{end}}{{if .NoCriteria}}<span class="tag">No criteria</span>{{end}}{{if eq .Closed "done"}}<span class="tag">&#10003; Done</span>{{end}}{{if eq .Closed "dropped"}}<span class="tag">Dropped</span>{{end}}</span>
@@ -438,7 +441,7 @@ blockquote { margin: 0; border-left: 3px solid var(--rule); padding: 2px 0 2px 1
 <div class="dbody">
 {{if .Path}}<nav class="crumbs" aria-label="Path">{{range .Path}}<button data-open="d{{.ID}}">#{{.ID}} {{.Text}}</button><span>&rsaquo;</span>{{end}}<span>#{{.ID}}</span></nav>{{end}}
 <h3 id="h{{.ID}}">{{.Text}}</h3>
-<div class="facts mono"><span>{{if .Closed}}{{.Closed}}{{else if eq .State "progress"}}in progress{{else if eq .State "waiting"}}waiting{{else}}to do{{end}}</span>{{if .Points}}<span>{{.Points}} pts</span>{{end}}{{if .Due}}<span>due {{.Due}}</span>{{end}}{{if .Overdue}}<span>&#9888; overdue, not told</span>{{end}}</div>
+<div class="facts mono"><span>{{if .Closed}}{{.Closed}}{{else if eq .State "progress"}}in progress{{else if eq .State "waiting"}}waiting{{else}}to do{{end}}</span>{{if lt .Points 0}}<span>points cannot be read</span>{{else if .Points}}<span>{{.Points}} pts</span>{{end}}{{if .Due}}<span>due {{.Due}}</span>{{end}}{{if .Overdue}}<span>&#9888; overdue, not told</span>{{end}}</div>
 {{if .Waits}}<h4>What Holds It</h4><ul>{{range .Waits}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{if ne .Level "epic"}}<h4>Criteria Of Done</h4>{{if .Criteria}}<p class="mono">{{.Met}} of {{len .Criteria}} met</p><ul>{{range .Criteria}}<li class="crit{{if .Met}} met{{end}}"><b>{{if .Met}}Met{{else}}Open{{end}}</b><span>{{.Text}}</span></li>{{end}}</ul>{{else}}<p>This {{.Level}} has no criteria of done yet.</p>{{end}}{{end}}
 <h4>Asked</h4>{{if .Asked}}<blockquote>{{.Asked}}</blockquote>{{else}}<p>The message that asked for it is not known.</p>{{end}}

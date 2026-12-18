@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,9 +75,12 @@ func nextOf(db *sql.DB, id string, w io.Writer) error {
 	}
 	step, err := everyStep(every)
 	if err != nil {
-		return err
+		return unread(id, "its stored repeat") // never err: it quotes the stored value
 	}
-	next, _ := time.Parse(time.RFC3339, due)
+	next, err := time.Parse(time.RFC3339, due)
+	if err != nil {
+		return unread(id, "its stored due time") // a next one centuries back is worse than none: the transaction rolls back
+	}
 	next = next.Add(step)
 	if now := clockNow(); !next.After(now) {
 		next = next.Add((now.Sub(next)/step + 1) * step)
@@ -103,7 +107,7 @@ func endSeries(db *sql.DB, id string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "series ended (was every %s); no next task\n", every)
+	_, err = fmt.Fprintf(w, "series ended (was every %s); no next task\n", everyShown(every))
 	return err
 }
 
@@ -114,13 +118,19 @@ func taskShow(db *sql.DB, args []string, w io.Writer) error {
 	}
 	var text, state, due, zone, level, kind, parent, every string
 	err := db.QueryRow(`select text, case when closed_at is null then 'open' || case when started_at is not null then ', in progress' else '' end
-		when closed_how = 'drop' then 'dropped' else closed_how end, coalesce(due, ''), coalesce(zone, ''), level, coalesce(kind, ''),
-		coalesce(cast(parent_id as text), ''), coalesce(every, '') from task where id = ?`, args[1]).Scan(&text, &state, &due, &zone, &level, &kind, &parent, &every)
+		when closed_how = 'drop' then 'dropped' when closed_how = 'done' then 'done' else '(cannot be read)' end, coalesce(due, ''), coalesce(zone, ''), level, coalesce(kind, ''),
+		case when parent_id is null then '' when typeof(parent_id) = 'integer' and exists (select 1 from task p where p.id = task.parent_id) then cast(parent_id as text) else '(cannot be read)' end, coalesce(every, '') from task where id = ?`, args[1]).Scan(&text, &state, &due, &zone, &level, &kind, &parent, &every)
 	if err == sql.ErrNoRows {
 		return fmt.Errorf("task %s: no such task", args[1])
 	}
 	if err != nil {
 		return err
+	}
+	// a stored enum is shown only as a value TRACE writes; the text and notes are the user's and shown whole (task 161)
+	state = known(state, slices.Contains([]string{"open", "open, in progress", "done", "dropped"}, state))
+	level, kind = known(level, storedLevel(level)), known(kind, storedKind(kind))
+	if every != "" {
+		every = everyShown(every)
 	}
 	if level == "task" {
 		level = ""
@@ -160,7 +170,7 @@ func taskAt(db *sql.DB, args []string, t newTask, w io.Writer) error {
 	if err := db.QueryRow(`select coalesce(every, '') from task where id = ?`, args[1]).Scan(&every); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s cannot be read: %v; nothing changed", args[1], err) // a repeating task must not lose its time
 	} else if at == "" && every != "" {
-		return fmt.Errorf("task %s repeats every %s, so it needs a time; drop it to end the series; nothing changed", args[1], every)
+		return fmt.Errorf("task %s repeats every %s, so it needs a time; drop it to end the series; nothing changed", args[1], everyShown(every))
 	}
 	res, err := db.Exec(`update task set due = nullif(?1, ''), zone = nullif(?2, ''), announced_at = null, told_at = null, fire_state = null,
 		fire_session = null, fire_reason = null, holds = 0, marker = null where id = ?3 and closed_at is null`, at, zone, args[1])

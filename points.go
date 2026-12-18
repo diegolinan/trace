@@ -75,6 +75,9 @@ func taskKind(db *sql.DB, args []string, w io.Writer) error {
 		return usageError{errors.New("task kind needs a task id and a kind")}
 	}
 	return resize(db, args[1], w, func(level, _ string, points int) (string, any, string, error) {
+		if err := keptSize(args[1], "", points); err != nil {
+			return "", nil, "", err
+		}
 		return "kind = " + kindSQL, args[2], args[2], sized(level, args[2], points)
 	})
 }
@@ -90,6 +93,9 @@ func taskPoints(db *sql.DB, args []string, w io.Writer) error {
 			s = ""
 		}
 		n, err := readPoints(s)
+		if err == nil {
+			err = keptSize(args[1], kind, 0)
+		}
 		if err == nil {
 			err = sized(level, kind, n)
 		}
@@ -134,7 +140,7 @@ func pointsText(n int) string {
 func taskSizes(db *sql.DB, w io.Writer) error {
 	rows, err := db.Query(`select id, points, coalesce(kind, 'story'), text, coalesce(started_at, created_at), closed_at,
 		case when started_at is null then 'added' else 'started' end from task
-		where level = 'story' and closed_how = 'done' and points > 0 order by closed_at desc, id desc limit 20`)
+		where level = 'story' and closed_how = 'done' and points in (1, 2, 3, 5, 8, 13) order by closed_at desc, id desc limit 20`)
 	if err != nil {
 		return err
 	}
@@ -147,7 +153,7 @@ func taskSizes(db *sql.DB, w io.Writer) error {
 		rows.Scan(&id, &points, &kind, &text, &created, &closed, &from)
 		c, _ := time.Parse(time.RFC3339, created)
 		d, _ := time.Parse(time.RFC3339, closed)
-		lines = append(lines, fmt.Sprintf("- task %d (%s, %s): %q, %s from %s to done", id, kind, pointsText(points), clip(text, 300), d.Sub(c).Round(time.Minute), from))
+		lines = append(lines, fmt.Sprintf("- task %d (%s, %s): %q, %s from %s to done", id, known(kind, storedKind(kind)), pointsText(points), clip(text, 300), d.Sub(c).Round(time.Minute), from))
 	}
 	if len(lines) == 0 {
 		lines = []string{"No story closed as done with points yet."}

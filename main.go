@@ -325,7 +325,7 @@ func runHook(o opts) {
 			os.Exit(2) // the one exit 2 a hook gives: a Claude Code Stop that keeps the turn going (SPEC A8)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "trace hook:", err)
+			fmt.Fprintln(os.Stderr, "trace hook:", shown(err))
 		}
 	}, func(err error) { beatFailed(o.home, in, o.host, o.projects, err, time.Now()) })
 }
@@ -709,7 +709,7 @@ func importLocked(dbPath string, lockFn func(string) (*os.File, error), run func
 }
 
 func fail(err error) {
-	fmt.Fprintln(os.Stderr, "trace:", err)
+	fmt.Fprintln(os.Stderr, "trace:", shown(err))
 	var own exitCodeError
 	if errors.As(err, &own) {
 		os.Exit(own.code)
