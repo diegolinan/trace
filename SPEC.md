@@ -361,14 +361,14 @@ the project folder; nothing ran, and nothing said so.
   version Go records (`go install ...@v0.3.36`); else `dev`, with the commit Go records when there is one. Found
   by a newcomer on 2026-11-19: nothing told which version was installed. Tests: `TestVersionCommand`,
   `TestVersionString`.
-- **E4.** Only an import the user asked for prints the "files N, events added N" line: `trace import` (with no
-  `-trigger`), `restore` and `install`. The import a command runs first (search, resume, task) and the hooks' imports
+- **E4.** Only an import the user asked for prints the "files N, events added N" line: `trace import` (with its
+  default trigger, `manual`), `restore` and `install`. The import a command runs first (search, resume, task) and the hooks' imports
   print none; a hook's stderr ends up in the host's transcript. `trace stats` prints an empty value as `-`, never Go's
   `<nil>`, and each table starts with a line naming its columns. A newcomer on 2026-11-19 saw the import line before
   every answer, in the transcript after each hook, `<nil>` in stats, and stats columns with no names. Test:
   `TestQuietSideImportAndStats`.
   - **A skipped import is said only where an import line would be.** When another import holds the lock, only those
-    same three (`import` with no `-trigger`, `restore`, `install`) print "another import is running; skipped". The
+    same three (`import` with its default trigger, `restore`, `install`) print "another import is running; skipped". The
     import a command runs first and a hook's import say nothing: the command's own answer follows as if the import
     had run. Found in a session where `trace rule add … 2>&1|head -1` showed only the skip line, which comes first
     and hid the answer; the agent took it for a failure. From then on it wrapped about 110 trace calls in `for i in 1 2 3 4 5 …; do … && break; sleep 3; done`, so a refusal that can never pass
@@ -1006,22 +1006,27 @@ The agent, which understands what the user meant, records each rule or decision 
     "arreglalo ahora").
     - A quote of 1 or 2 words is taken only when it is the user's whole message, so "sí" never matches inside a longer
       one; it needs `-text "<what the answer decided>"`, written by the agent.
+    - **The newest message decides.** The message is the newest of the user's that holds the quote. When that one is
+      longer than the quote, the quote is refused, even if an older message is the quote itself: an older "sí" never
+      stands in for a newer "sí, pero el jueves" (Diego, 2026-12-18, #129: "que gane el más nuevo"). Test:
+      `TestShortQuoteTheNewestMessageDecides`.
     - `-text` (at most 200 characters) is stored with the record, with any quote. It is the agent's reading, so it is
       always shown apart from the user's quote and named as the agent's: `"sí" (the agent's reading: "<text>")`, in
       `rule list`, the start block, the card and before a tool call (D11). The end of the reply the answer answered is
       shown as for any record (D4).
     - It refuses and stores nothing when a quote of 1 or 2 words has no `-text`, or matches no whole message, and when
       `-text` is longer than 200 characters.
-    - **A short quote inside a longer message.** When no message of the user is the whole of a quote of 1 or 2 words
-      (a whole one, even older, is recorded as before), and the newest message that holds it is longer, the refusal
-      says so in its first line, with how many words that message has and its start, and lists no other messages
-      (when that message is an accepted suggestion and this is no decision, the suggestion's refusal stands): `a quote of 1 or 2 words is taken only as the user's whole message; the
+    - **A short quote inside a longer message.** When the newest message that holds a quote of 1 or 2 words is longer,
+      the refusal says so in its first line, with how many words that message has and its start, and lists no other
+      messages (when that message is an accepted suggestion and this is no decision, the suggestion's refusal stands):
+      `a quote of 1 or 2 words is taken only as the user's whole message; the
       newest message that holds "<quote>" has <n> words: "<its start, clipped to 80>"; quote 3 or more of its words,
       or all of it; nothing stored`. "No message holds those words" stays for a quote no message holds.
       - **Why:** the user typed a question with a one-word answer at its end, and the agent quoted only that word.
         It was told "no message of the user in this session holds those words", which was false. It took this for an
         import that had not run yet and ran `rule add` in a retry loop with sleeps until the command timed out, and
-        only minutes later recorded the whole message. It read only the refusal's first line (`| head -1`), so the message it needed was never on screen.
+        only minutes later recorded the whole message. It read only the refusal's first line (`| head -1`), so the
+        message it needed was never on screen.
       - **Test:** `TestShortQuoteInsideALongerMessageSaysSo`.
     - **A text too long** is refused with its length and what to cut: `rule add -text is 214 characters, at most 200:
       cut 14 or more; nothing stored`. Characters are counted as the user sees them, so an accent is one.

@@ -10,8 +10,8 @@ import (
 func TestShortAnswerRecordedWithTheAgentsReading(t *testing.T) {
 	root := tkRoot(t, mutLines(
 		mutUser("u1", 0, "mirá, sí, eso lo vemos después"),
-		mutUser("u2", 1, "Sí"),
-		mutUser("u3", 2, "sí, pero otro día"),
+		mutUser("u3", 1, "sí, pero otro día"),
+		mutUser("u2", 2, "Sí"),
 	))
 	refused := func(why string, args ...string) {
 		t.Helper()
@@ -45,6 +45,19 @@ func TestShortAnswerRecordedWithTheAgentsReading(t *testing.T) {
 	}
 	if !strings.Contains(ruleInstruction, "-text") {
 		t.Error("the agent is not told how to record a short answer (D9)")
+	}
+}
+
+// SPEC D1b (Diego, #129: "que gane el más nuevo"): the newest message that holds a short quote decides; an older
+// message that is the whole quote never stands in for a newer, longer one.
+func TestShortQuoteTheNewestMessageDecides(t *testing.T) {
+	root := tkRoot(t, mutLines(
+		mutUser("u1", 0, "sí"),
+		mutUser("u2", 1, "sí, pero el jueves"),
+	))
+	_, errOut, code := rdRun(t, root, "rule", "add", "-decision", "-quote", "sí", "-text", "x")
+	if code == 0 || !strings.Contains(errOut, `the newest message that holds "sí," has 4 words: "sí, pero el jueves"`) {
+		t.Errorf("an older whole message stood in for the newer one: %d %q", code, errOut)
 	}
 }
 
