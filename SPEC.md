@@ -281,6 +281,17 @@ the project folder; nothing ran, and nothing said so.
 - **I7.** A Claude Code transcript rewritten in place keeps its old raw copy, set aside as `.replaced-<time>.gz`,
   also when the import that sees the rewrite finds no whole line in it yet. Test:
   `TestRewriteCaughtMidLineKeepsOldRawCopy`.
+- **I7a.** A raw copy recorded with a length of 0 bytes has an unknown length: the archive_bytes backfill gives 0 to
+  a copy it could not find (a drive not plugged in, a folder moved). A later import that would append to such a copy
+  sets it aside whole, as I7 does, and starts a new copy with the new lines: the old copy is neither cut nor appended
+  to, so a copy that comes back keeps its history and a killed append cannot damage it. A copy whose presence cannot
+  be checked (an error other than not found) fails that file's import (I8) instead of being cut. A copy never
+  recorded (raw copies turned on later) is still cut back to 0, so a member half-written by a killed run is dropped as
+  before. Copies set aside in the same second get `-2`, `-3` after the time, never one over another. Why: cutting to
+  the recorded 0 erased the whole archived history of a copy that was only out of reach during the backfill. Known
+  limit: `trace restore` reads only `.claude/history.jsonl.gz` as the prompt log, not a prompt log's set-aside
+  copies, whose prompts stay on disk (KENT task 172). Tests: `TestCopyOfUnknownLengthKeepsItsHistory`,
+  `TestImportKeepsACopyTheBackfillFoundMissing`, `TestSetAsideTwiceInOneSecondKeepsBoth`.
 - **I8.** When the import cannot write a transcript's raw copy, its session names or the rule-file texts it
   loaded, that file's import fails and keeps nothing of it, so the next run reads it again. Tests:
   `TestRawCopyFailureKeepsNothing`, `TestNameStoreFailureKeepsNothing`, `TestRuleTextStoreFailureKeepsNothing`.

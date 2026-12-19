@@ -138,7 +138,7 @@ func writeWhole(path string, b []byte) error {
 // sessionFor names the session a transcript file belongs to and its role.
 // rawCopy matches a transcript's raw copy (archive): <session>.jsonl.gz, or a copy set aside when the transcript was
 // rewritten, <session>.jsonl.replaced-<UTC time>.gz. `trace restore` reads them as transcripts.
-var rawCopy = regexp.MustCompile(`\.jsonl(\.replaced-\d{8}T\d{6})?\.gz$`)
+var rawCopy = regexp.MustCompile(`\.jsonl(\.replaced-\d{8}T\d{6}(-\d+)?)?\.gz$`)
 
 func sessionFor(path string) (id, role, parent, excluded string) {
 	base := rawCopy.ReplaceAllString(filepath.Base(path), ".jsonl")
@@ -209,6 +209,9 @@ func (im *importer) readNew(tx *sql.Tx, host, path string, st os.FileInfo, row t
 // record copies the span just read to the raw folder and stores how far the file has been read.
 func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcriptRow, s span, bad int) error {
 	archived, archBytes := "", row.archBytes
+	if archBytes == 0 && row.archived {
+		archBytes = -1 // recorded with no length: the backfill found the copy missing (SPEC I7a)
+	}
 	if (s.end > s.from || s.restart) && im.archiveDir != "" { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
 		archived = archivePath(im.archiveDir, f.Name())
 		if err := archive(archived, f.Name(), s, archBytes, im.keepLine(f.Name())); err != nil {
@@ -229,6 +232,7 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 type transcriptRow struct {
 	id, from, archBytes int64
 	tailSha             sql.NullString
+	archived            bool // a raw copy was recorded: with archBytes 0, its length is unknown (SPEC I7a)
 }
 
 // span is the part of a file one import reads: from the stored offset, or from 0 when the file was rewritten, to end.
@@ -250,7 +254,7 @@ func loadTranscriptRow(tx *sql.Tx, host, path string) (transcriptRow, error) {
 	if _, err := tx.Exec("insert or ignore into source_file(host, path) values (?, ?)", host, path); err != nil {
 		return row, err
 	}
-	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes)
+	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes, archived_as is not null from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes, &row.archived)
 	return row, err
 }
 
@@ -648,6 +652,11 @@ func archive(dst, path string, s span, size int64, keep func([]byte) bool) error
 	}
 	if s.from == 0 { // a read from the start, as every rewrite is, starts the copy over
 		size = 0
+	} else if size < 0 { // a copy of unknown length (-1) is set aside whole, as a rewrite's is, and a new one started
+		if err := keepReplaced(dst); err != nil { // (SPEC I7a): neither cut nor appended to, so its history stays
+			return err
+		}
+		size = 0
 	}
 	return appendMember(dst, path, s.from, s.end, size, keep)
 }
@@ -673,10 +682,24 @@ func archivePath(archiveDir, path string) string {
 // keepReplaced moves the copy of a transcript that was rewritten (possibly losing history, #104123) beside the new
 // one, named by when it was replaced.
 func keepReplaced(dst string) error {
-	if _, err := os.Stat(dst); err != nil {
+	if st, err := os.Lstat(dst); os.IsNotExist(err) { // Lstat: a link there, even a broken one, is not a copy
 		return nil
+	} else if err != nil { // unknown, not absent: never cut a copy that may be there
+		return err
+	} else if !st.Mode().IsRegular() { // a folder or device where the copy goes is not moved; the import fails (I8)
+		return fmt.Errorf("%s is not a raw copy file", dst)
 	}
-	return os.Rename(dst, strings.TrimSuffix(dst, ".gz")+".replaced-"+time.Now().UTC().Format("20060102T150405")+".gz")
+	name := strings.TrimSuffix(dst, ".gz") + ".replaced-" + time.Now().UTC().Format("20060102T150405")
+	aside := name + ".gz"
+	for n := 2; ; n++ { // never over a copy set aside before in the same second: a rename would replace it
+		if _, err := os.Lstat(aside); os.IsNotExist(err) { // a broken link there takes the name too
+			break
+		} else if err != nil {
+			return err
+		}
+		aside = fmt.Sprintf("%s-%d.gz", name, n)
+	}
+	return os.Rename(dst, aside)
 }
 
 // appendMember cuts dst back to size, then appends path's bytes from from to end as one gzip member.
