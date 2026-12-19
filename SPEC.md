@@ -924,6 +924,18 @@ reason (A9 matches the marker in every shape listed there).
   night, told him "tomorrow" for a call that same day and wrote "in the small hours" into Cora (Diego: "TRACE tiene
   que ser time-aware y Cora tambien... mas que nadie", TRACE #85). Only where the prompt hook is installed (it is
   optional, U-items). Test: `TestSessionKnowsTheTime`; every prompt test checks it through `withoutNow`.
+  - **A busy store never costs a prompt its time.** The hooks that run while the agent works (prompt and tool calls)
+    wait for another process's lock up to a second while opening the store and up to a second in all for their writes,
+    counting only time spent waiting, not the 10 s per statement of commands and imports; opening is tried once per
+    hook. A write that cannot get the lock goes without (a due task is told on a later prompt, the card comes later)
+    and the rest is still printed. A check's run is the exception: every run is logged (C3). Each run is logged as its
+    check ends, without waiting; one the store was too busy for, or that ran while the store could not be opened
+    because it was busy, is tried again after every check has given its verdict, reopening the store if needed, for up
+    to 10 s and until 3 s past the checks' 45 s (C2); a reopening started before that may wait up to about two seconds
+    more, so the hook is expected to end well within the host's 60 s (opening itself has no strict bound). The log never takes a check's time or turns a failed
+    check into one not run. Why: the host cancels the prompt hook at 10 s, and SQLite's 10 s
+    wait made it do so four times in one week while another process wrote, so those prompts went without the time and
+    the rules. Test: `TestPromptHookDoesNotWaitOutABusyStore`.
 - **A11b. A prompt says when the user is back.** A prompt the user typed 30 minutes or more after their previous one
   in the same session (the last stored `prompt` or `steering`) adds "<user> writes again, <gap> after their previous
   message here: if a question you asked is still unanswered and this message is not about something else, ask it

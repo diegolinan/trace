@@ -22,7 +22,7 @@ func TestCheckKillsWhatItStarted(t *testing.T) {
 	defer func() { checkLimit = old }()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cs := []check{{Name: "slow", On: "Bash", Run: "sleep 30 & echo $! > '" + pidFile + "'; wait"}}
-	runChecks(nil, hookInput{SessionID: "s", ToolName: "Bash", ToolInput: []byte(`{"command":"x"}`), Cwd: t.TempDir()}, cs, runShell)
+	runChecks(storeOf(nil), hookInput{SessionID: "s", ToolName: "Bash", ToolInput: []byte(`{"command":"x"}`), Cwd: t.TempDir()}, cs, runShell)
 	b, err := os.ReadFile(pidFile)
 	if err != nil {
 		t.Fatalf("the check did not start its child: %v", err)

@@ -77,7 +77,7 @@ func TestNoSecretInTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A check: the command and its output name the secret (check_run).
-	runChecks(db, hookInput{SessionID: "s9", ToolName: "Bash", ToolInput: []byte(`{"command":"curl -H 'Authorization: token ` + tok + `'"}`), Cwd: dir},
+	runChecks(storeOf(db), hookInput{SessionID: "s9", ToolName: "Bash", ToolInput: []byte(`{"command":"curl -H 'Authorization: token ` + tok + `'"}`), Cwd: dir},
 		[]check{{Name: "leak", On: "Bash", Run: "echo " + tok + " && exit 1"}}, runShell)
 	// The Claude and Codex instruction copies (claude_instructions, codex_instructions).
 	srcs := claudeSources(db, transcript)

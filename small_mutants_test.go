@@ -85,7 +85,7 @@ func TestCheckTargetSkipsEmptyFields(t *testing.T) {
 	cs := []check{{Name: "commit", On: "Bash", Match: `^git commit`, Run: "lint"}}
 	fail := func(context.Context, string, string, ...string) (string, error) { return "broken\n", errors.New("exit status 1") }
 	in := hookInput{SessionID: "s", ToolName: "Bash", ToolInput: json.RawMessage(`{"file_path":"","command":"git commit -m x"}`), Cwd: "w"}
-	if got := runChecks(db, in, cs, fail); !strings.Contains(got, `"commit" failed`) {
+	if got := runChecks(storeOf(db), in, cs, fail); !strings.Contains(got, `"commit" failed`) {
 		t.Fatalf("the check did not apply to the command: %q", got)
 	}
 	if n := count(t, db, "select count(*) from check_run where target = 'git commit -m x'"); n != 1 {

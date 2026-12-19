@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/ncruces/go-sqlite3"
 )
 
 // check is one project rule a command can verify. After a tool call whose name matches On and whose file path or
@@ -71,18 +74,22 @@ func toolTarget(raw json.RawMessage) string {
 
 // runChecks runs every check that matches this tool call, logs each run, and returns the text the agent sees:
 // empty when all passed. A check whose patterns do not compile is reported, never skipped silently.
-func runChecks(db *sql.DB, in hookInput, cs []check, shell shellFunc) string {
-	failed, notes := checkFindings(db, in, cs, shell)
+func runChecks(store *lazyStore, in hookInput, cs []check, shell shellFunc) string {
+	failed, notes := checkFindings(store, in, cs, shell)
 	// Claude Code swaps hook text over 10,000 characters for a file path and a preview the agent may never open.
 	return clip(strings.Join(append(notes, failed...), "\n\n"), 9000)
 }
 
 // checkFindings runs every check that matches this tool call and logs each run: failed are the checks that failed,
 // notes those that could not judge (misconfigured, or out of time), which never stop a call (SPEC C3).
-func checkFindings(db *sql.DB, in hookInput, cs []check, shell shellFunc) (failed, notes []string) {
+func checkFindings(store *lazyStore, in hookInput, cs []check, shell shellFunc) (failed, notes []string) {
+	db := store.open()
 	target := toolTarget(in.ToolInput)
 	ctx, cancel := context.WithTimeout(context.Background(), checkLimit)
 	defer cancel()
+	var busy [][]any // runs the store was too busy to log: tried again after every verdict, so never at a check's cost
+	limit := time.Now().Add(checkLimit + 3*time.Second)
+	defer func() { logCheckRuns(store, busy, limit) }()
 	for _, c := range cs {
 		applies, err := c.applies(in.ToolName, target)
 		if err != nil {
@@ -96,7 +103,11 @@ func checkFindings(db *sql.DB, in hookInput, cs []check, shell shellFunc) (faile
 			notes = append(notes, fmt.Sprintf("TRACE check %q was not run: the checks' %s for this tool call ran out.", c.Name, checkLimit))
 			continue
 		}
-		if text, cut := runCheck(ctx, db, in, c, target, shell); cut {
+		text, cut, run := runCheck(ctx, db != nil || store.busy, in, c, target, shell)
+		if run != nil && (db == nil || !logCheckRun(db, run)) {
+			busy = append(busy, run)
+		}
+		if cut {
 			notes = append(notes, fmt.Sprintf("TRACE check %q was not run: the checks' %s for this tool call ran out.", c.Name, checkLimit))
 		} else if text != "" {
 			failed = append(failed, text)
@@ -105,21 +116,63 @@ func checkFindings(db *sql.DB, in hookInput, cs []check, shell shellFunc) (faile
 	return failed, notes
 }
 
-// runCheck runs one check and logs it: the failure text, or "" when it passed; cut when a check before the call was
-// stopped by the limit, which gives no verdict, so the call goes on.
-func runCheck(ctx context.Context, db *sql.DB, in hookInput, c check, target string, shell shellFunc) (failure string, cut bool) {
+// runCheck runs one check: the failure text, or "" when it passed; cut when a check before the call was stopped by
+// the limit, which gives no verdict, so the call goes on; run is its check_run row, built only when it can be logged.
+func runCheck(ctx context.Context, rows bool, in hookInput, c check, target string, shell shellFunc) (failure string, cut bool, run []any) {
 	text, err := shell(ctx, in.Cwd, c.Run, "TRACE_TOOL="+in.ToolName, "TRACE_TARGET="+target) // SPEC C4
-	if db != nil {
-		db.Exec("insert into check_run(ts, session_id, name, tool, target, ok, output) values (?, ?, ?, ?, ?, ?, ?)",
-			time.Now().UTC().Format(time.RFC3339), in.SessionID, c.Name, in.ToolName, redacted(target), err == nil, clip(redacted(text), 4000)) // redacted first: a cut can halve a secret
+	// taken first: redacting a long output must not turn a failure into a cut
+	cut = err != nil && c.Before && ctx.Err() != nil
+	if rows { // redacted first: a cut can halve a secret
+		run = []any{time.Now().UTC().Format(time.RFC3339), in.SessionID, c.Name, in.ToolName, redacted(target), err == nil, clip(redacted(text), 4000)}
 	}
-	switch {
-	case err == nil:
-		return "", false
-	case c.Before && ctx.Err() != nil:
-		return "", true
+	if err == nil || cut {
+		return "", cut, run
 	}
-	return checkFailure(c, in.ToolName, err, redacted(text)), false
+	return checkFailure(c, in.ToolName, err, redacted(text)), false, run
+}
+
+// logCheckRun logs a check's run at once, never waiting for the lock, so it takes no check's time (SPEC C3); false
+// when the store was busy (A11a).
+func logCheckRun(db *sql.DB, run []any) bool {
+	if db == nil {
+		return true
+	}
+	_, err := db.ExecContext(context.WithValue(context.Background(), noWait{}, true), "insert into check_run(ts, session_id, name, tool, target, ok, output) values (?, ?, ?, ?, ?, ?, ?)", run...)
+	if err != nil && !isBusy(err) {
+		fmt.Fprintln(os.Stderr, "trace: a check's run was not logged:", err)
+	}
+	return err == nil || !isBusy(err)
+}
+
+func isBusy(err error) bool { return errors.Is(err, sqlite3.BUSY) || errors.Is(err, sqlite3.LOCKED) }
+
+// logCheckRuns tries the busy runs again, for up to 10 s and until limit, a few seconds after the checks' own (SPEC
+// C2; a reopening started before it may end about two seconds after), so every run is logged unless another process
+// holds the store that long; a store the hook could not open because it was busy is opened again first.
+func logCheckRuns(store *lazyStore, runs [][]any, limit time.Time) {
+	if len(runs) == 0 {
+		return
+	}
+	stop := time.Now().Add(10 * time.Second)
+	if limit.Before(stop) {
+		stop = limit
+	}
+	db := store.reopen(stop)
+	if db == nil {
+		fmt.Fprintln(os.Stderr, "trace:", len(runs), "check runs were not logged: the store could not be opened")
+		return
+	}
+	for i := 0; i < len(runs); {
+		if logCheckRun(db, runs[i]) { // never waits: an insert past stop costs milliseconds, not a lost run
+			i++
+			continue
+		}
+		if time.Now().After(stop) {
+			fmt.Fprintln(os.Stderr, "trace:", len(runs)-i, "check runs were not logged: the store stayed busy")
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // checkFailure is what the agent reads about a failed check: after the call, fix it; before, the call did not run.
@@ -316,7 +369,7 @@ func scheduledPrompt(in hookInput) bool {
 // folder, not a repository root above it).
 func checksAfter(in hookInput, checks bool, store *lazyStore) string {
 	if after := checksWhen(cfg.Checks, false); checks && in.Event == "PostToolUse" && anyCheckApplies(in, after) {
-		return runChecks(store.open(), in, after, runShell)
+		return runChecks(store, in, after, runShell)
 	}
 	return ""
 }
@@ -346,14 +399,35 @@ func dueCard(in hookInput, role, host string, store *lazyStore) string {
 // lazyStore opens the store the first time it is needed, so a tool call that needs nothing opens nothing; nil when
 // it cannot be opened (the hook then runs without it).
 type lazyStore struct {
-	path string
-	db   *sql.DB
+	path   string
+	db     *sql.DB
+	failed bool // tried once: the hook's other parts go without, not each with a second of its own (SPEC A11a)
+	busy   bool // it failed because another process held the lock: check runs may open it again (C3)
+}
+
+// storeOf is a lazyStore over an open store, or over none for nil.
+func storeOf(db *sql.DB) *lazyStore { return &lazyStore{db: db, failed: db == nil} }
+
+// reopen opens again a store that was busy, while stop has not passed (an attempt started before it may wait up to
+// two seconds past it, still within the host's 60 s); nil when it cannot.
+func (s *lazyStore) reopen(stop time.Time) *sql.DB {
+	for s.db == nil && s.busy && time.Now().Before(stop) {
+		d, err := openHookDB(s.path)
+		if err == nil {
+			s.db, s.failed, s.busy = d, false, false
+			break
+		}
+		s.busy = isBusy(err)
+		time.Sleep(50 * time.Millisecond)
+	}
+	return s.db
 }
 
 func (s *lazyStore) open() *sql.DB {
-	if s.db == nil {
-		d, err := openDB(s.path)
+	if s.db == nil && !s.failed {
+		d, err := openHookDB(s.path)
 		if err != nil {
+			s.failed, s.busy = true, isBusy(err)
 			fmt.Fprintln(os.Stderr, "trace: running without the store:", err)
 			return nil
 		}

@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
@@ -264,13 +267,41 @@ create trigger if not exists event_au after update of text on event begin
 end;
 `
 
-func openDB(path string) (*sql.DB, error) {
+func openDB(path string) (*sql.DB, error) { return openWaiting(path, 10000, nil) }
+
+// openHookDB is openDB for the hooks that run while the agent works: all its writes together wait at most a second for
+// another process's lock and then go without, so a prompt's hook never waits out the host's 10 s limit (SPEC A11a).
+func openHookDB(path string) (*sql.DB, error) {
+	var waited time.Duration // time spent waiting for the lock, not since opening: a slow check still logs its run
+	// the handler replaces busy_timeout once the connection is open (the driver runs the URI pragmas first)
+	return openWaiting(path, 1000, func(c *sqlite3.Conn) error {
+		return c.BusyHandler(func(ctx context.Context, _ int) bool {
+			if ctx.Err() != nil || waited >= time.Second || ctx.Value(noWait{}) != nil {
+				return false
+			}
+			start := time.Now()
+			time.Sleep(5 * time.Millisecond)
+			waited += time.Since(start)
+			return true
+		})
+	})
+}
+
+// noWait marks a statement's context so that it never waits for another process's lock (a check's first log, C3).
+type noWait struct{}
+
+func openWaiting(path string, busyMs int, setup func(*sqlite3.Conn) error) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
 	// busy_timeout first: pragmas run in order, and journal_mode needs the lock that parallel hooks hold.
-	db, err := driver.Open("file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(wal)&_pragma=synchronous(normal)&_pragma=foreign_keys(on)&_pragma=journal_size_limit(4194304)",
-		func(c *sqlite3.Conn) error { return fts5.Register(c) })
+	db, err := driver.Open("file:"+filepath.ToSlash(path)+fmt.Sprintf("?_pragma=busy_timeout(%d)", busyMs)+"&_pragma=journal_mode(wal)&_pragma=synchronous(normal)&_pragma=foreign_keys(on)&_pragma=journal_size_limit(4194304)",
+		func(c *sqlite3.Conn) error {
+			if err := fts5.Register(c); err != nil || setup == nil {
+				return err
+			}
+			return setup(c)
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -449,17 +480,38 @@ func addColumns(db *sql.DB) error {
 		{"alter table rule add column reading text", nil}, // the agent's reading of a short answer (D1b)
 		{"alter table rule add column about text", nil},   // the files or commands a record is about, a regexp (D11)                              // the sprint a story is in (T18)
 	} {
-		_, err := db.Exec(c.alter)
-		if err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		if err := addColumn(db, c.alter, c.fill); err != nil {
 			return err
-		}
-		if err == nil && c.fill != nil {
-			if err := c.fill(db); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
+}
+
+// addColumn adds one column and runs its fill as one transaction, so a fill that fails (a busy store, SPEC A11a)
+// leaves no column added and empty for the next opening to skip. A plain begin takes no write lock while the column
+// exists, so opening a current store still writes nothing (task 157). openDB's single connection runs the fill in it.
+func addColumn(db *sql.DB, alter string, fill func(*sql.DB) error) error {
+	if _, err := db.Exec("begin"); err != nil {
+		return err
+	}
+	if _, err := db.Exec(alter); err != nil {
+		db.Exec("rollback")
+		if strings.Contains(err.Error(), "duplicate column") { // the column is there: nothing to add or fill
+			return nil
+		}
+		return err
+	}
+	var err error
+	if fill != nil {
+		err = fill(db)
+	}
+	if err == nil {
+		_, err = db.Exec("commit")
+	}
+	if err != nil {
+		db.Exec("rollback")
+	}
+	return err
 }
 
 // fillWith is a migration fill that runs one statement.
@@ -589,10 +641,22 @@ func backfillArchiveBytes(db *sql.DB) error {
 	for rows.Next() {
 		var id int64
 		var p string
-		rows.Scan(&id, &p)
-		if st, err := os.Stat(p); err == nil {
-			sizes[id] = st.Size()
+		if err := rows.Scan(&id, &p); err != nil {
+			rows.Close()
+			return err
 		}
+		st, err := os.Stat(p)
+		switch {
+		case err == nil:
+			sizes[id] = st.Size()
+		case !os.IsNotExist(err): // unreadable now: fill later, never a 0 an import would truncate the archive to
+			rows.Close()
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	rows.Close()
 	for id, n := range sizes {

@@ -28,7 +28,7 @@ func TestChecks(t *testing.T) {
 		return "ok\n", nil
 	}
 	call := func(tool, input, cwd string) string {
-		return runChecks(db, hookInput{SessionID: "s", ToolName: tool, ToolInput: []byte(input), Cwd: cwd}, cs, shell)
+		return runChecks(storeOf(db), hookInput{SessionID: "s", ToolName: tool, ToolInput: []byte(input), Cwd: cwd}, cs, shell)
 	}
 	if got := call("Bash", `{"command":"git status"}`, "clean"); len(ran) != 0 || !strings.Contains(got, `"bad" is misconfigured`) {
 		t.Fatalf("no match should run nothing, and a bad pattern is reported: ran %v, got %q", ran, got)

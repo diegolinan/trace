@@ -48,7 +48,7 @@ func preToolHook(in hookInput, role, dbPath string, cwdIn bool, w io.Writer) err
 	defer store.close()
 	var denied, notes []string
 	if cs := checksWhen(cfg.Checks, true); cwdIn && anyCheckApplies(in, cs) {
-		denied, notes = checkFindings(store.open(), in, cs, runShell)
+		denied, notes = checkFindings(store, in, cs, runShell)
 	}
 	if again := rereadDeny(in, activeHome); again != "" { // SPEC W11
 		denied = append(denied, again)

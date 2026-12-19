@@ -38,7 +38,7 @@ func TestChecksShareOneLimit(t *testing.T) {
 	}
 	cs := []check{{Name: "first", On: "Bash", Run: slow}, {Name: "second", On: "Bash", Run: slow}}
 	start := time.Now()
-	got := runChecks(nil, hookInput{SessionID: "s", ToolName: "Bash", ToolInput: []byte(`{"command":"x"}`), Cwd: t.TempDir()}, cs, runShell)
+	got := runChecks(storeOf(nil), hookInput{SessionID: "s", ToolName: "Bash", ToolInput: []byte(`{"command":"x"}`), Cwd: t.TempDir()}, cs, runShell)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("two slow checks with a 1 s limit took %v", d)
 	}
