@@ -35,7 +35,7 @@ func TestStoredValuesStayInTheStore(t *testing.T) {
 	story2 := []string{"task", "add", "-text", "two", "-level", "story"}
 	plain := []string{"task", "add", "-text", "one"}
 	plain2 := []string{"task", "add", "-text", "two"}
-	pvCase(t, "story in progress, points", [][]string{story, story2, {"task", "start", "1"}}, `update task set points = 'CANARY' where id = 1`, 1, "task 1 (story, points cannot be read, in progress) is in progress", "task", "start", "2")
+	pvCase(t, "story in progress, points", [][]string{story, story2, {"task", "then", "1", "it works"}, {"task", "points", "1", "3"}, {"task", "then", "2", "it works"}, {"task", "points", "2", "3"}, {"task", "start", "1"}}, `update task set points = 'CANARY' where id = 1`, 1, "task 1 (story, points cannot be read, in progress) is in progress", "task", "start", "2")
 	pvCase(t, "parent's level", [][]string{plain, plain2}, `update task set level = 'CANARY' where id = 1`, 1, "task 1: its stored level cannot be read", "task", "under", "2", "1")
 	pvCase(t, "own level, under", [][]string{plain}, `update task set level = 'CANARY' where id = 1`, 1, "task 1: its stored level cannot be read", "task", "under", "1", "none")
 	pvCase(t, "own level, list", [][]string{plain}, `update task set level = 'CANARY' where id = 1`, 0, "task 1 ((cannot be read))", "task", "list")

@@ -165,6 +165,15 @@ create table if not exists task_named (
   session_id text not null,
   primary key (task_id, session_id)
 );
+-- Two tasks linked as related (a < b) or as a duplicate (a duplicates b), by an agent (SPEC T33).
+create table if not exists task_link (
+  a integer not null,
+  b integer not null,
+  kind text not null,
+  created_at text not null,
+  session_id text,
+  primary key (a, b, kind)
+);
 -- A task's conditions of ready (SPEC T5, T6): another task (after_id) or words (needs), numbered per task; met_event is the
 -- typed message the user met it with (task met), none when its task was closed as done.
 create table if not exists task_condition (

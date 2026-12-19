@@ -94,6 +94,10 @@ func TestSprintLiftsWIP(t *testing.T) {
 	root := spRoot(t)
 	tkTrace(t, root, "task", "add", "-text", "outside too", "-level", "story")
 	tkTrace(t, root, "task", "sprint", "-at", "2026-12-04T18:00:00Z", "-text", "goal", "1", "2")
+	for _, id := range []string{"1", "2", "3", "5"} {
+		tkTrace(t, root, "task", "then", id, "it works")
+	}
+	tkTrace(t, root, "task", "points", "5", "3")
 	tkTrace(t, root, "task", "start", "1")
 	tkTrace(t, root, "task", "start", "2")
 	tkTrace(t, root, "task", "start", "3")
@@ -196,6 +200,8 @@ func TestRelevelOutOfSprint(t *testing.T) {
 func TestSprintOutKeepsOneStoryInProgress(t *testing.T) {
 	root := spRoot(t)
 	tkTrace(t, root, "task", "sprint", "-at", "2026-12-04T18:00:00Z", "-text", "goal", "1", "2")
+	tkTrace(t, root, "task", "then", "1", "it works")
+	tkTrace(t, root, "task", "then", "3", "it works")
 	tkTrace(t, root, "task", "start", "1")
 	tkTrace(t, root, "task", "start", "3")
 	_, errOut, code := rdRun(t, root, "task", "sprint", "out", "1")

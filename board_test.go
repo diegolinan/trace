@@ -15,11 +15,11 @@ func TestTaskBoardPage(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "acordate de llamar al banco")))
 	tkTrace(t, root, "task", "add", "-level", "epic", "-text", "Launch")
 	tkTrace(t, root, "task", "add", "-level", "story", "-under", "1", "-kind", "bug", "-points", "3", "-text", "fix <script>alert(1)</script>", "-then", "the page loads", "-then", "the cards fit")
-	tkTrace(t, root, "task", "add", "-text", "waits for Diego", "-needs", "Diego's ok", "-needs", "the credit")
-	tkTrace(t, root, "task", "add", "-level", "story", "-text", "use **bold** and `code`")
-	tkTrace(t, root, "task", "add", "-text", "already finished")
-	tkTrace(t, root, "task", "add", "-text", "closed long ago")
-	tkTrace(t, root, "task", "add", "-text", "closed last week")
+	tkTrace(t, root, "task", "add", "-text", "waits for Diego", "-needs", "Diego's ok", "-needs", "the credit", "-under", "2")
+	tkTrace(t, root, "task", "add", "-level", "story", "-text", "use **bold** and `code`", "-under", "1")
+	tkTrace(t, root, "task", "add", "-text", "already finished", "-under", "2")
+	tkTrace(t, root, "task", "add", "-text", "closed long ago", "-under", "2")
+	tkTrace(t, root, "task", "add", "-text", "closed last week", "-under", "2")
 	tkTrace(t, root, "task", "start", "2")
 	tkTrace(t, root, "task", "met", "2", "1")
 	tkTrace(t, root, "task", "done", "5")
@@ -28,8 +28,9 @@ func TestTaskBoardPage(t *testing.T) {
 	if _, errOut, code := rdRun(t, root, "task", "sprint", "-at", "2026-12-04T18:00:00Z", "-text", "para el viernes", "4"); code != 0 {
 		t.Fatalf("sprint: %s", errOut)
 	}
-	tkTrace(t, root, "task", "add", "-text", "pay the rent")
+	tkTrace(t, root, "task", "add", "-text", "pay the rent", "-under", "2")
 	db := tkStore(t, root)
+	db.Exec("update task set parent_id = null where id = 3") // a loose task from before T11a still shows as one
 	ago := func(days int) string {
 		return clockNow().Add(-time.Duration(days) * 24 * time.Hour).UTC().Format(time.RFC3339)
 	}

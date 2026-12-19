@@ -213,8 +213,13 @@ func anyCheckApplies(in hookInput, cs []check) bool {
 func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer) error {
 	store := &lazyStore{path: dbPath}
 	defer store.close()
-	parts := slices.DeleteFunc([]string{promptNow(in), dueTasks(in, host, store), checksAfter(in, checks, store), promptNet(in, store),
-		decidedBefore(in, role, store), dueCard(in, role, host, store), userBack(in, host, store)}, func(s string) bool { return s == "" })
+	parts := slices.DeleteFunc([]string{promptNow(in), // each part timed for hooktimes.jsonl (SPEC Y2e)
+		timed("tasks", func() string { return dueTasks(in, host, store) }),
+		timed("checks", func() string { return checksAfter(in, checks, store) }),
+		timed("net", func() string { return promptNet(in, store) }),
+		timed("recall", func() string { return decidedBefore(in, role, store) }),
+		timed("card", func() string { return dueCard(in, role, host, store) }),
+		timed("back", func() string { return userBack(in, host, store) })}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
 		return nil
 	}
@@ -425,7 +430,9 @@ func (s *lazyStore) reopen(stop time.Time) *sql.DB {
 
 func (s *lazyStore) open() *sql.DB {
 	if s.db == nil && !s.failed {
+		start := time.Now()
 		d, err := openHookDB(s.path)
+		addStep("open", start) // SPEC Y2e; inside the step that first needed the store
 		if err != nil {
 			s.failed, s.busy = true, isBusy(err)
 			fmt.Fprintln(os.Stderr, "trace: running without the store:", err)

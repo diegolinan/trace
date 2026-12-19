@@ -124,6 +124,19 @@ func setSize(db *sql.DB, id string, w io.Writer, change func(level, kind string,
 	if _, err := db.Exec(`update task set `+set+` where id = ?`, value, id); err != nil {
 		return err
 	}
+	// T15a: a story in progress stays refined; a kind that needs points, or points cleared, would leave it not refined
+	// (Codex review ecd4a84e); the write transaction rolls the change back
+	var started bool
+	if err := db.QueryRow(`select started_at is not null from task where id = ?`, id).Scan(&started); err != nil {
+		return err
+	}
+	if n, _ := strconv.ParseInt(id, 10, 64); started {
+		if lacks, err := unrefined(db, n); err != nil {
+			return err
+		} else if lacks != "" {
+			return fmt.Errorf("task %s is in progress and would be %s; stop it first (task stop %s); nothing changed", id, lacks, id)
+		}
+	}
 	fmt.Fprintf(w, "task %s: %s\n", id, said)
 	return nil
 }

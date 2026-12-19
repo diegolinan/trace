@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -150,6 +151,15 @@ func moveUnder(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) < 3 {
 		return usageError{errors.New("task under needs a task id and a parent id or none")}
 	}
+	id, errID := strconv.ParseInt(args[1], 10, 64)
+	p, errP := strconv.ParseInt(args[2], 10, 64)
+	if errID != nil || (errP != nil && args[2] != "none") { // SQLite would read "2.0" as task 2 (Codex review 37b4774a)
+		return fmt.Errorf("task under needs whole task ids, or none; nothing changed")
+	}
+	args = []string{args[0], strconv.FormatInt(id, 10), args[2]}
+	if args[2] != "none" {
+		args[2] = strconv.FormatInt(p, 10)
+	}
 	level, err := openLevel(db, args[1])
 	if err != nil {
 		return fmt.Errorf("%v; nothing changed", err)
@@ -162,8 +172,33 @@ func moveUnder(db *sql.DB, args []string, w io.Writer) error {
 		}
 		parent = args[2]
 	}
+	relevel := ""
 	if err := fitsUnder(level, parentLevel); err != nil {
-		return fmt.Errorf("%v; nothing changed", err)
+		// T11a: a move under a parent at another level takes the level below it in the same step, so a task never
+		// has to stand loose on the way; setLevel below refuses it if points or open children do not fit
+		r := levelRank(parentLevel) + 1
+		if parent == nil || args[1] == args[2] || r < 1 || r >= len(levels) {
+			return fmt.Errorf("%v; nothing changed", err)
+		}
+		relevel = levels[r]
+	}
+	if parent == nil && level != "epic" {
+		var reminder int
+		if err := db.QueryRow(`select due is not null from task where id = ?`, args[1]).Scan(&reminder); err != nil {
+			return err
+		}
+		if reminder == 0 {
+			if err := needsParent(db, "nothing changed", args[1]); err != nil { // SPEC T11a: a task is not taken out to stand loose
+				return err
+			}
+		}
+	}
+	if parent != nil { // the parent would close only after the task: not if the task already depends on the parent (T33)
+		if loop, err := dependsOn(db, id, p); err != nil {
+			return err
+		} else if loop {
+			return fmt.Errorf("task %s already depends on task %s (it waits on it), so it cannot go under it; nothing changed", args[1], args[2])
+		}
 	}
 	if err := recordMove(db, "parent_id", parent, args[1]); err != nil {
 		return err
@@ -171,6 +206,12 @@ func moveUnder(db *sql.DB, args []string, w io.Writer) error {
 	where := "none"
 	if parent != nil {
 		where = "task " + args[2]
+	}
+	if relevel != "" {
+		if err := setLevel(db, []string{"level", args[1], relevel}, io.Discard); err != nil {
+			return err // the write transaction rolls the move back
+		}
+		where += ", now a " + relevel
 	}
 	fmt.Fprintf(w, "task %s: under %s\n", args[1], where)
 	return nil
@@ -207,6 +248,17 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 	if err := sized(args[2], kind, points); err != nil {
 		return fmt.Errorf("%v; nothing changed", err) // a kind or points only a story has (SPEC T14, T15)
 	}
+	if !hasParent && args[2] != "epic" { // an epic made a story would stand loose beside the other epics (T11a)
+		var reminder bool
+		if err := db.QueryRow(`select due is not null from task where id = ?`, args[1]).Scan(&reminder); err != nil {
+			return err
+		}
+		if !reminder {
+			if err := needsParent(db, "nothing changed", args[1]); err != nil {
+				return err
+			}
+		}
+	}
 	children, err := openChildLevels(db, args[1])
 	if err != nil {
 		return fmt.Errorf("the tasks under it cannot be read: %v; nothing changed", err)
@@ -216,7 +268,7 @@ func setLevel(db *sql.DB, args []string, w io.Writer) error {
 			return errors.New("an open task under it has a level that is not one; nothing changed")
 		}
 		if err := fitsUnder(child, args[2]); err != nil {
-			return fmt.Errorf("an open task under it is a %s: %v; nothing changed", child, err)
+			return fmt.Errorf("an open task under it is a %s: %v; move the tasks under it first (task under <id> <parent>), then this one; nothing changed", child, err)
 		}
 	}
 	if err := relevelHeld(db, args[1], args[2]); err != nil {
@@ -250,15 +302,19 @@ func openChildLevels(db *sql.DB, task string) ([]string, error) {
 // relevelHeld says why the board holds an open task's change to level: a story in the open sprint becoming anything
 // else (a sprint holds stories, SPEC T18), or a task in progress becoming a story while another story is (SPEC T16).
 func relevelHeld(db *sql.DB, id, level string) error {
-	var started, inSprint bool
-	if err := db.QueryRow(`select started_at is not null, coalesce(sprint_id = `+openSprintSQL+`, 0) from task where id = ?`, id).Scan(&started, &inSprint); err != nil {
+	var started, inSprint, story bool
+	if err := db.QueryRow(`select started_at is not null, coalesce(sprint_id = `+openSprintSQL+`, 0), level = 'story' from task where id = ?`, id).Scan(&started, &inSprint, &story); err != nil {
 		return err
 	}
 	switch {
 	case inSprint && level != "story":
 		return fmt.Errorf("task %s is in the sprint: take it out first (task sprint out %s); nothing changed", id, id)
 	case started && level == "story":
-		return storyInProgress(db, id)
+		if err := storyInProgress(db, id); err != nil || story { // already a story: refined when it started
+			return err
+		}
+		// T15a: a story in progress is refined, and a task cannot carry points before it is a story (Codex review f21a8812)
+		return fmt.Errorf("task %s is in progress, and a story starts only refined: stop it (task stop %s), make it a story, refine it, then start it; nothing changed", id, id)
 	}
 	return nil
 }

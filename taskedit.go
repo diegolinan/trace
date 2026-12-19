@@ -116,6 +116,9 @@ func taskShow(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) != 2 {
 		return usageError{errors.New("task show needs a task id")}
 	}
+	if _, err := strconv.ParseInt(args[1], 10, 64); err != nil { // SQLite would read 2.0 as task 2 (Codex review b361bc6a)
+		return usageError{errors.New("task show needs a whole task id")}
+	}
 	var text, state, due, zone, level, kind, parent, every string
 	err := db.QueryRow(`select text, case when closed_at is null then 'open' || case when started_at is not null then ', in progress' else '' end
 		when closed_how = 'drop' then 'dropped' when closed_how = 'done' then 'done' else '(cannot be read)' end, coalesce(due, ''), coalesce(zone, ''), level, coalesce(kind, ''),
@@ -139,6 +142,13 @@ func taskShow(db *sql.DB, args []string, w io.Writer) error {
 	for _, f := range [][2]string{{"due ", dueText(due, zone, "")}, {"level ", level}, {"kind ", kind}, {"under task ", parent}, {"every ", every}} {
 		if f[1] != "" {
 			lines = append(lines, f[0]+f[1])
+		}
+	}
+	if id, err := strconv.ParseInt(args[1], 10, 64); err == nil { // SPEC T33
+		if links, err := linksOf(db, id, "related to "); err != nil {
+			return err
+		} else if links != "" {
+			lines = append(lines, links)
 		}
 	}
 	rows, err := db.Query(`select added_at, text from task_note where task_id = ? order by id`, args[1])
@@ -172,6 +182,18 @@ func taskAt(db *sql.DB, args []string, t newTask, w io.Writer) error {
 	} else if at == "" && every != "" {
 		return fmt.Errorf("task %s repeats every %s, so it needs a time; drop it to end the series; nothing changed", args[1], everyShown(every))
 	}
+	if at == "" { // a loose reminder without its time would be a loose task on a board with epics (T11a; Codex review 5f8ee085)
+		var loose bool
+		err := db.QueryRow(`select parent_id is null and level != 'epic' from task where id = ? and closed_at is null`, args[1]).Scan(&loose)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task %s cannot be read: %v; nothing changed", args[1], err) // Codex review 2d17a21e
+		}
+		if loose {
+			if err := needsParent(db, "put it under one first (task under <id> <parent>); nothing changed", args[1]); err != nil {
+				return err
+			}
+		}
+	}
 	res, err := db.Exec(`update task set due = nullif(?1, ''), zone = nullif(?2, ''), announced_at = null, told_at = null, fire_state = null,
 		fire_session = null, fire_reason = null, holds = 0, marker = null where id = ?3 and closed_at is null`, at, zone, args[1])
 	if err != nil {
@@ -182,6 +204,19 @@ func taskAt(db *sql.DB, args []string, t newTask, w io.Writer) error {
 	}
 	if _, err := db.Exec(`delete from task_named where task_id = ?`, args[1]); err != nil {
 		return err
+	}
+	if at == "" { // T15a: a started reminder story without its time is a story, so it must be refined (Codex review 385d0712)
+		var started bool
+		if err := db.QueryRow(`select started_at is not null from task where id = ?`, args[1]).Scan(&started); err != nil {
+			return err
+		}
+		if n, _ := strconv.ParseInt(args[1], 10, 64); started {
+			if lacks, err := unrefined(db, n); err != nil {
+				return err
+			} else if lacks != "" {
+				return fmt.Errorf("task %s is in progress and would be %s; stop it first (task stop %s); nothing changed", args[1], lacks, args[1])
+			}
+		}
 	}
 	if at == "" {
 		_, err = fmt.Fprintf(w, "task %s: no time\n", args[1])

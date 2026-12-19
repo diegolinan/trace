@@ -181,6 +181,7 @@ func TestEpicPointsSum(t *testing.T) {
 	if got := ptListed(t, root); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("list:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	tkTrace(t, root, "task", "then", "2", "it works")
 	if out, _, _ := rdRun(t, root, "task", "start", "2"); !strings.Contains(out, "task 2 (story, 3 points, in epic 1) is ready") {
 		t.Errorf("start 2 prints %q", out)
 	}

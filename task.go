@@ -28,7 +28,7 @@ func cmdTask(o opts) error {
 		run = taskCommands[o.args[0]]
 	}
 	if run == nil {
-		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list [-ready] [-text "<words>"] or help (the guide to the board)`)}
+		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, link <a> <b> [related|blocks|duplicates], note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list [-ready] [-text "<words>"] or help (the guide to the board)`)}
 	}
 	if o.args[0] == "at" && len(o.args) == 3 {
 		o.at = o.args[2] // read as task add reads -at, with -zone (SPEC T31)
@@ -71,6 +71,7 @@ var taskCommands = map[string]taskCommand{
 	"stop":   func(db *sql.DB, o opts, t newTask) error { return taskStop(db, o.args, os.Stdout) },
 	"sizes":  func(db *sql.DB, o opts, t newTask) error { return taskSizes(db, os.Stdout) },
 	"help":   func(db *sql.DB, o opts, t newTask) error { return taskHelp(os.Stdout, userName()) },
+	"link":   func(db *sql.DB, o opts, t newTask) error { return taskLink(db, o.args, os.Stdout) }, // SPEC T33
 	"note":   func(db *sql.DB, o opts, t newTask) error { return taskNote(db, noteArgs(o), os.Stdout) },
 	"show":   func(db *sql.DB, o opts, t newTask) error { return taskShow(db, o.args, os.Stdout) },
 	"at": func(db *sql.DB, o opts, t newTask) error {
@@ -165,8 +166,23 @@ func addTask(db *sql.DB, t newTask, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if level != "epic" && parent == 0 && t.due.IsZero() {
+		if err := needsParent(db, "nothing stored", 0); err != nil {
+			return err
+		}
+	}
 	if err := sized(level, t.kind, t.points); err != nil {
 		return fmt.Errorf("%v; nothing stored", err)
+	}
+	for _, c := range t.conds { // T33: the parent closes only after the new task, so the task cannot wait on it
+		if c.after == 0 || parent == 0 || done[c.after] { // a done task is met at once: nothing to wait on (ee738e13)
+			continue
+		}
+		if loop, err := dependsOn(db, c.after, parent); err != nil {
+			return err
+		} else if loop {
+			return fmt.Errorf("-after %d: that task depends on task %d, which this one goes under, so it would wait on itself; nothing stored", c.after, parent)
+		}
 	}
 	at, zone := dueZone(t.due)
 	res, err := db.Exec(`insert into task(text, due, zone, self, asked_event, created_at, added_session, level, parent_id, kind, points, rank, every)
@@ -184,7 +200,7 @@ func addTask(db *sql.DB, t newTask, w io.Writer) error {
 		echo = ", due " + addEcho(t.due, storedZone(zone), clockNow(), time.Local, t.repeated)
 	}
 	fmt.Fprintf(w, "task %d added%s\n", id, echo)
-	return nil
+	return refine(db, id, t.text, t.points, w) // SPEC T15a
 }
 
 // callerSession is the session that ran this command (SPEC A5): the id its program gives a command, otherwise S1's
@@ -318,6 +334,7 @@ func listFilter(text string, ready bool) string {
 	var b strings.Builder
 	if ready {
 		b.WriteString(" and not exists (select 1 from task_condition c where c.task_id = t.id and c.met_at is null and c.done_when is null)")
+		b.WriteString(" and not " + unrefinedSQL) // SPEC T15a
 	}
 	for _, w := range strings.Fields(text) {
 		q := "'" + strings.ReplaceAll(w, "'", "''") + "'"
@@ -487,7 +504,10 @@ func taskHelp(w io.Writer, user string) error {
 func boardGuide() string {
 	return "You are the scrum master of this board: you pick each task's level (-level epic|story|task|subtask, task by default) and group it " +
 		"(-under <id>, one level up), and regroup as the situation asks (task under <id> <parent|none>, task level <id> <level>), all on your own. " +
-		"A story gets its Given / When / Then criteria, agreed with the user in plain words. To the user, never name levels, ids or the board: " +
+		"Once the board has an epic, every new task goes under one (or under one of its stories); only a new epic or a reminder with -at stands alone. " +
+		"A story gets its Given / When / Then criteria, agreed with the user in plain words. " +
+		"Act on the refinement task add prints right away: join a duplicate, note a relation; a story is started only once it has criteria, and points when its kind takes them (a spike or an impediment does not). " +
+		"To the user, never name levels, ids or the board: " +
 		"talk about the things themselves, when something ends, when the subject changes or at the start, never in the middle of work. " +
 		"Give each story a kind from how the user talks (-kind story|bug|chore|spike|impediment, story by default; task kind <id> <kind>) " +
 		"and, unless it is a spike or an impediment, points you estimate on your own against the stories already done " +
@@ -686,4 +706,27 @@ func (m taskMark) run(db *sql.DB, args []string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "task %s: %s\n", args[1], m.said)
 	return nil
+}
+
+// needsParent refuses a task with no parent on a board that has an open epic, naming the open epics (SPEC T11a,
+// Diego #133: "apliquemos que sea obligatorio en trace"). An epic, a reminder with -at and a board with no epic pass.
+func needsParent(db *sql.DB, nothing string, except any) error {
+	rows, err := db.Query(`select id, cast(text as text) from task where level = 'epic' and closed_at is null and id != ? order by id`, except)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var epics []string
+	for rows.Next() {
+		var id int64
+		var text string
+		if rows.Scan(&id, &text) != nil {
+			return fmt.Errorf("an open epic could not be read; %s", nothing) // never the Scan error: it can quote a stored value
+		}
+		epics = append(epics, fmt.Sprintf("task %d (epic): %q", id, clip(text, 60)))
+	}
+	if err := rows.Err(); err != nil || len(epics) == 0 {
+		return err
+	}
+	return fmt.Errorf("this board has epics, so every task goes under one of them, or under one of their stories (trace task list): -under <id>, or -level epic for a new epic; a reminder with a time needs none; %s. Open epics:\n%s", nothing, strings.Join(epics, "\n"))
 }

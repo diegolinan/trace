@@ -172,7 +172,11 @@ func taskStart(db *sql.DB, args []string, w io.Writer) error {
 		if err != nil {
 			return "", fmt.Errorf("what %s waits on cannot be read; nothing changed", name) // never err: it can quote a stored value
 		}
-		return waiting, nil
+		lacks, err := unrefined(db, id) // SPEC T15a: a story starts refined
+		if err != nil {
+			return "", fmt.Errorf("%s cannot be read; nothing changed", name)
+		}
+		return strings.Trim(waiting+"; "+lacks, "; "), nil
 	}
 	waiting, err := readWait() // a blocked task is told so without the write lock
 	if err != nil {
@@ -322,10 +326,17 @@ func conditionText(n, after int64, needs, how string, waits bool) string {
 // withWaiting adds to each task line what its task waits on, at most three conditions (SPEC T7).
 func withWaiting(db *sql.DB, lines []string, ids []int64) []string {
 	for i, id := range ids {
+		lines[i] += staleOf(db, id) // SPEC T34
+		if l, err := linksOf(db, id, "related: "); err == nil && l != "" { // SPEC T33
+			lines[i] += " " + l
+		}
 		if w, err := waitingOn(db, id, 3); err != nil {
 			lines[i] += " waiting on: cannot be read" // never the error: these lines reach sessions, and it can quote a stored value
 		} else if w != "" {
 			lines[i] += " " + w
+		}
+		if r, err := unrefined(db, id); err == nil && r != "" { // SPEC T15a
+			lines[i] += " " + r
 		}
 	}
 	return lines

@@ -51,7 +51,7 @@ func TestListInOrder(t *testing.T) {
 	tkTrace(t, root, "task", "add", "-text", "the CV", "-under", "1")
 	tkTrace(t, root, "task", "add", "-text", "LinkedIn", "-under", "1")
 	tkTrace(t, root, "task", "add", "-text", "closed", "-under", "1")
-	tkTrace(t, root, "task", "add", "-text", "loose")
+	tkTrace(t, root, "task", "add", "-text", "loose", "-at", "2027-01-05 10:00") // a reminder: loose on a board with epics (T11a)
 	tkTrace(t, root, "task", "drop", "4")
 	if out := tkTrace(t, root, "task", "order", "3", "1"); !strings.Contains(out, "task 3: 1 of 2") {
 		t.Errorf("task order prints %q", out)

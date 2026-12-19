@@ -36,13 +36,14 @@ type boardCard struct {
 	Points                                         int64
 	Text                                           template.HTML
 	Epic                                           *boardLink
-	Path, Children                                 []boardLink
+	Path, Children, Linked                         []boardLink
 	Waits                                          []string
 	Criteria                                       []boardCriterion
 	Met                                            int
-	NoCriteria, Overdue                            bool
+	NoCriteria, Overdue, Stale                     bool
 	Flags, Find                                    string
 	parent                                         int64
+	linked                                         []int64
 	words                                          string
 }
 
@@ -124,6 +125,8 @@ func boardRead(db *sql.DB) (boardData, error) {
 			return boardData{}, err // a failed query is no "waits on nothing" for any card (task 155)
 		}
 		c.Criteria = boardCriteria(db, c.ID)
+		c.linked = linkedIDs(db, c.ID)                      // SPEC T33
+		c.Stale = c.Closed == "" && staleOf(db, c.ID) != "" // SPEC T34
 		if c.Sprint != "" {
 			c.Sprint = d.SprintGoal
 		}
@@ -192,7 +195,7 @@ func boardLayout(d *boardData, all []*boardCard) {
 	if counts["progress"] > 0 {
 		d.Start = "progress"
 	}
-	for _, f := range [][2]string{{"progress", "In progress"}, {"waiting", "Waiting"}, {"nocrit", "No criteria"}, {"overdue", "Overdue, not told"}} {
+	for _, f := range [][2]string{{"progress", "In progress"}, {"waiting", "Waiting"}, {"nocrit", "No criteria"}, {"overdue", "Overdue, not told"}, {"stale", "Stale, 14+ days"}} {
 		d.Counts = append(d.Counts, [3]string{f[0], f[1], strconv.Itoa(counts[f[0]])})
 	}
 }
@@ -204,6 +207,11 @@ func boardLinks(all []*boardCard) {
 		byID[c.ID] = c
 	}
 	for _, c := range all {
+		for _, l := range c.linked {
+			if o := byID[l]; o != nil && o.Closed == "" { // a task closed since no longer shows, as in task list
+				c.Linked = append(c.Linked, boardLink{o.ID, o.Text})
+			}
+		}
 		if p := byID[c.parent]; p != nil {
 			p.Children = append(p.Children, boardLink{c.ID, c.Text})
 		}
@@ -228,6 +236,9 @@ func boardMark(c *boardCard) {
 	}
 	if c.Overdue {
 		flags = append(flags, "overdue")
+	}
+	if c.Stale {
+		flags = append(flags, "stale")
 	}
 	c.Flags = strings.Join(strings.Fields(strings.Join(flags, " ")), " ")
 	find := []string{"#" + strconv.FormatInt(c.ID, 10), c.words, c.Asked, c.Kind}
@@ -432,7 +443,7 @@ blockquote { margin: 0; border-left: 3px solid var(--rule); padding: 2px 0 2px 1
 <span class="k"><span>#{{.ID}}</span><span>{{if .Kind}}{{.Kind}}{{else}}{{.Level}}{{end}}</span>{{if lt .Points 0}}<span class="pts">? pts</span>{{else if .Points}}<span class="pts">{{.Points}} pts</span>{{end}}</span>
 <span class="t">{{.Text}}</span>
 {{if and .Waits (not .Closed)}}<span class="wait">Waits: {{index .Waits 0}}{{if gt (len .Waits) 1}} · +{{more (len .Waits)}} more{{end}}</span>{{end}}
-<span class="foot">{{if eq .State "progress"}}<span class="tag progress">In progress</span>{{end}}{{if .Overdue}}<span class="tag overdue">&#9888; Overdue, not told</span>{{end}}{{if .Due}}<span>{{.Due}}</span>{{end}}{{if .Criteria}}<span>{{.Met}}/{{len .Criteria}} criteria</span>{{end}}{{if .NoCriteria}}<span class="tag">No criteria</span>{{end}}{{if eq .Closed "done"}}<span class="tag">&#10003; Done</span>{{end}}{{if eq .Closed "dropped"}}<span class="tag">Dropped</span>{{end}}</span>
+<span class="foot">{{if eq .State "progress"}}<span class="tag progress">In progress</span>{{end}}{{if .Overdue}}<span class="tag overdue">&#9888; Overdue, not told</span>{{end}}{{if .Stale}}<span class="tag">Stale, 14+ days</span>{{end}}{{if .Due}}<span>{{.Due}}</span>{{end}}{{if .Criteria}}<span>{{.Met}}/{{len .Criteria}} criteria</span>{{end}}{{if .NoCriteria}}<span class="tag">No criteria</span>{{end}}{{if eq .Closed "done"}}<span class="tag">&#10003; Done</span>{{end}}{{if eq .Closed "dropped"}}<span class="tag">Dropped</span>{{end}}</span>
 </button>
 {{else}}<p class="empty">Nothing here.</p>{{end}}</div></section>
 {{end}}</div></main>
@@ -445,7 +456,7 @@ blockquote { margin: 0; border-left: 3px solid var(--rule); padding: 2px 0 2px 1
 {{if .Waits}}<h4>What Holds It</h4><ul>{{range .Waits}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{if ne .Level "epic"}}<h4>Criteria Of Done</h4>{{if .Criteria}}<p class="mono">{{.Met}} of {{len .Criteria}} met</p><ul>{{range .Criteria}}<li class="crit{{if .Met}} met{{end}}"><b>{{if .Met}}Met{{else}}Open{{end}}</b><span>{{.Text}}</span></li>{{end}}</ul>{{else}}<p>This {{.Level}} has no criteria of done yet.</p>{{end}}{{end}}
 <h4>Asked</h4>{{if .Asked}}<blockquote>{{.Asked}}</blockquote>{{else}}<p>The message that asked for it is not known.</p>{{end}}
-{{if or .Children .Sprint}}<h4>Related</h4><ul class="links">{{if .Sprint}}<li>Sprint: {{.Sprint}}</li>{{end}}{{range .Children}}<li><button data-open="d{{.ID}}">#{{.ID}} {{.Text}}</button></li>{{end}}</ul>{{end}}
+{{if or .Children .Sprint .Linked}}<h4>Related</h4><ul class="links">{{if .Sprint}}<li>Sprint: {{.Sprint}}</li>{{end}}{{range .Children}}<li><button data-open="d{{.ID}}">#{{.ID}} {{.Text}}</button></li>{{end}}{{range .Linked}}<li>related: <button data-open="d{{.ID}}">#{{.ID}} {{.Text}}</button></li>{{end}}</ul>{{end}}
 </div></dialog>
 {{end}}
 <script>

@@ -64,9 +64,13 @@ func TestOneStoryInProgress(t *testing.T) {
 	tkTrace(t, root, "task", "add", "-text", "story B", "-level", "story")
 	tkTrace(t, root, "task", "add", "-text", "under A", "-under", "1")
 	tkTrace(t, root, "task", "add", "-text", "a reminder")
+	for _, id := range []string{"1", "2"} {
+		tkTrace(t, root, "task", "then", id, "it works")
+		tkTrace(t, root, "task", "points", id, "3")
+	}
 	tkTrace(t, root, "task", "start", "1")
 	_, errOut, code := rdRun(t, root, "task", "start", "2")
-	if code != 1 || !strings.Contains(errOut, "task 1 (story, in progress) is in progress: finish it, stop it (task stop 1) or ask the user first; nothing changed") {
+	if code != 1 || !strings.Contains(errOut, "task 1 (story, 3 points, in progress) is in progress: finish it, stop it (task stop 1) or ask the user first; nothing changed") {
 		t.Errorf("a second story: exit %d, %q", code, errOut)
 	}
 	tkTrace(t, root, "task", "start", "3")
@@ -88,6 +92,7 @@ func TestInProgressShown(t *testing.T) {
 	tkTrace(t, root, "task", "add", "-text", "the CV", "-level", "story", "-points", "3")
 	tkTrace(t, root, "task", "add", "-text", "call Ana", "-at", "2026-11-12T10:00:00Z")
 	tkTrace(t, root, "task", "add", "-text", "not started")
+	tkTrace(t, root, "task", "then", "1", "it works")
 	tkTrace(t, root, "task", "start", "1")
 	tkTrace(t, root, "task", "start", "2")
 	want := []string{"- task 1 (story, 3 points, in progress)", "- task 2 (in progress)", "- task 3"}
@@ -115,7 +120,9 @@ func TestInProgressShown(t *testing.T) {
 func TestSizesFromStart(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
 	tkTrace(t, root, "task", "add", "-text", "started", "-level", "story", "-points", "3")
+	tkTrace(t, root, "task", "then", "1", "it works")
 	tkTrace(t, root, "task", "start", "1")
+	tkTrace(t, root, "task", "met", "1", "1")
 	tkTrace(t, root, "task", "done", "1")
 	tkTrace(t, root, "task", "add", "-text", "never started", "-level", "story", "-points", "5")
 	tkTrace(t, root, "task", "done", "2")
@@ -162,11 +169,17 @@ func TestRelevelKeepsOneStoryInProgress(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
 	tkTrace(t, root, "task", "add", "-text", "story A", "-level", "story")
 	tkTrace(t, root, "task", "add", "-text", "a plain task")
+	tkTrace(t, root, "task", "then", "1", "it works")
+	tkTrace(t, root, "task", "points", "1", "3")
 	tkTrace(t, root, "task", "start", "1")
 	tkTrace(t, root, "task", "start", "2")
 	_, errOut, code := rdRun(t, root, "task", "level", "2", "story")
-	if code != 1 || !strings.Contains(errOut, "task 1 (story, in progress) is in progress: finish it, stop it (task stop 1) or ask the user first; nothing changed") {
+	if code != 1 || !strings.Contains(errOut, "task 1 (story, 3 points, in progress) is in progress: finish it, stop it (task stop 1) or ask the user first; nothing changed") {
 		t.Errorf("a second story in progress by level: exit %d, %q", code, errOut)
+	}
+	tkTrace(t, root, "task", "level", "1", "story") // a refined story in progress, given its own level again: kept (Codex reviews 0e3595b3, 37b4774a)
+	if got := pgStarted(t, root); got != "1:1;2:1" {
+		t.Errorf("started %q, want story 1 still in progress", got)
 	}
 	tkTrace(t, root, "task", "add", "-text", "not started")
 	tkTrace(t, root, "task", "level", "3", "story") // a story to do is no second one in progress
@@ -174,8 +187,11 @@ func TestRelevelKeepsOneStoryInProgress(t *testing.T) {
 		t.Errorf("tasks %q after the refusal", got)
 	}
 	tkTrace(t, root, "task", "stop", "1")
-	tkTrace(t, root, "task", "level", "2", "story")
+	// T15a (Codex review f21a8812): a task in progress is not made a story, which would start unrefined
+	if _, errOut, code := rdRun(t, root, "task", "level", "2", "story"); code != 1 || !strings.Contains(errOut, "stop it (task stop 2), make it a story, refine it") {
+		t.Errorf("a task in progress made a story: exit %d, %q", code, errOut)
+	}
 	if got := pgStarted(t, root); got != "1:0;2:1;3:0" {
-		t.Errorf("started %q, want the promoted story still in progress", got)
+		t.Errorf("started %q, want task 2 still a task in progress", got)
 	}
 }

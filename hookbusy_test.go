@@ -236,3 +236,29 @@ func TestCheckRunLoggedWhenTheLockClearsLate(t *testing.T) {
 		t.Errorf("runs logged when the lock cleared in the last seconds: %d, want 1", n)
 	}
 }
+
+// SPEC A11a: the row that records a hook's output size (K2) is written with the hooks' short wait, after the output:
+// the host waits for the process to end, so a 10 s wait here held the prompt as long as before the fix.
+func TestHookOutRowDoesNotWaitOutABusyStore(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "trace.db")
+	db, err := openDB(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	hold, err := openBrief(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	hold.SetMaxOpenConns(1)
+	if _, err := hold.Exec("begin immediate"); err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Exec("rollback")
+	start := time.Now()
+	logHookOut(p, hookInput{Event: "UserPromptSubmit", SessionID: "s1"}, "Now: Saturday.")
+	if took := time.Since(start); took > 2500*time.Millisecond {
+		t.Errorf("recording the output size took %v with the store busy", took)
+	}
+}

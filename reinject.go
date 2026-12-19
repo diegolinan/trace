@@ -355,6 +355,11 @@ func reinjection(db *sql.DB, sid string, ctx int, text string, factor float64, n
 	}
 	// Redacted before anything: the card is stored, and the stored and the new text must compare alike (SPEC P1).
 	text = redacted(text)
+	// Read first: most calls have nothing due and take no write lock, so they never wait for another process (task
+	// 165). A call that finds something due decides again inside the transaction below.
+	if _, reason, err := injectionDue(db, sid, ctx, text, factor); err != nil || reason == "" {
+		return "", "", err
+	}
 	// Parallel tool calls fire their hooks at once: the read and the record are one write transaction, so only one
 	// of them injects. openDB keeps a single connection, so these statements all run on it.
 	if _, err := db.Exec("begin immediate"); err != nil {

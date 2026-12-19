@@ -50,10 +50,13 @@ func TestTaskShow(t *testing.T) {
 	if !strings.HasPrefix(out, head) || !regexp.MustCompile(`\n- \d{4}-\d\d-\d\d \d\d:\d\d first\n- \d{4}-\d\d-\d\d \d\d:\d\d second\n$`).MatchString(out) {
 		t.Errorf("task show:\n%s\nwant it to start with:\n%s", out, head)
 	}
+	tkTrace(t, root, "task", "then", "2", "it works")
+	tkTrace(t, root, "task", "points", "2", "3")
 	tkTrace(t, root, "task", "start", "2")
 	if out := tkTrace(t, root, "task", "show", "2"); !strings.HasPrefix(out, "task 2 (open, in progress): ") {
 		t.Errorf("in progress: %q", out)
 	}
+	tkTrace(t, root, "task", "met", "2", "1")
 	tkTrace(t, root, "task", "done", "2")
 	tkTrace(t, root, "task", "drop", "1")
 	if out := tkTrace(t, root, "task", "show", "2"); !strings.HasPrefix(out, "task 2 (done): ") {

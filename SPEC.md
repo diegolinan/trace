@@ -577,6 +577,36 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   rules, and `trace task under <id> none` takes it out of its parent (refused for a subtask). Grouping is the
   agent's own call, so a move asks nothing of the user; it records when and the session that ran it. Tests: `TestTaskUnder`, `TestTaskUnderRefusals`,
   `TestTaskMoveUnder`.
+- **T11a. On a board with epics, nothing new stands loose.** While the board has an open epic, `task add` without
+  `-under` is refused unless it adds an epic or a reminder with `-at`: it prints the open epics as
+  `task <n> (epic): "<words>"`, exits 1 and stores nothing. `task under <id> none` and `task level <id> <level>` that would leave a task with no time
+  standing loose (an epic made a story), and `task at <id> ""` on a loose reminder, are refused the same way ("nothing changed"). So that no move needs a loose step, `task under <id> <parent>` with a parent
+  at another level gives the task the level below the parent in the same step (`task <n>: under task <p>, now a
+  task`), checked as `task level` checks it: points it cannot keep or open children that would no longer fit refuse
+  the move and nothing changes. A board with no open epic works as before; tasks already loose stay as they are,
+  and repeats (T32) and the sprint's review task (T18) keep their place. The board guide (B1) says so. Why: agents
+  added loose tasks and nothing grouped them (Diego, 2026-12-19, #133). Test: `TestBoardWithEpicsNeedsAParent`.
+- **T33. Links between tasks.** `trace task link <a> <b> [related|blocks|duplicates]` ties two open tasks:
+  - `related` (the default) is kept once per pair and shows on both: `related: task <n>` in `task list` and the start
+    block, `related to task <n>` in `task show`, and `related: #<n>` in the card's detail on the board page (T24);
+  - `blocks` makes b wait on a, as T5's `-after` (b gets the next condition number, once however often it is
+    linked) and keeps a row whose time T34 counts as movement for both; a link that would make a loop (a already
+    waits on b, directly or through others) is refused. A task depends on what it waits on and on the open tasks
+    under it (T12), as far as they go: a link, a move (`task under`) or a new task (`task add -under -after`) that
+    would close such a loop, as an epic blocking its own story or a task moved under what it waits on, is refused
+    and nothing changes; `task under` takes whole ids only (SQLite would read `2.0` as 2);
+  - `duplicates` is kept and shows as `duplicates task <b>` on a and `task <a> duplicates it` on b; closing a is the
+    agent's, after asking the user (A8), so TRACE says `ask the user, then trace task drop <a>`.
+
+  A closed or unknown task, a task with itself, another kind and a missing id are refused and nothing is stored. A
+  link to a task since closed no longer shows, on the board either. T15a's refinement names these commands for the tasks like a new one.
+  Why: the board had no related tasks (Diego, 2026-12-19, #132). Test: `TestTaskLink`.
+- **T34. A task that stops moving is marked, never closed.** An open task, not an epic and with no time, whose newest
+  movement (added, moved or releveled, started or stopped, noted, a condition met, linked) is 14 days old or more
+  shows ` stale: no movement for <n> days` in `task list` and the start block, and its card on the board page gets
+  the `stale` marker with its own filter, "Stale, 14+ days". Nothing closes on its own: the agent brings it up and
+  the user decides (as T12). `task then` and `task points` leave no time, so they are not movement. Why: tasks
+  stayed open for life with nothing to show it (Diego, 2026-12-19, #132). Test: `TestStaleTaskIsMarked`.
 - **T12.** Closing a parent. `task done <id>` and `task drop <id>` refuse while a task directly under it is open:
   they print each open child as `task <n> (<level>): "<words>"`, exit 1 and change nothing. The agent then asks
   the user about each pending thing by what it is, never by its level or id ("quedó pendiente X, ¿lo hacemos
@@ -620,6 +650,22 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   its points, kind and how long it took from added to done, for the agent to compare with. Points show with the
   level (`story, 3 points, in epic 1`; `epic, 8 points`). Tests: `TestTaskPoints`, `TestTaskPointsRefusals`, `TestTaskPointsClear`,
   `TestEpicPointsSum`, `TestTaskSizes`, `TestStartBlockTellsAboutPoints`.
+- **T15a. Every new task is refined; a story starts refined.** `task add`, after `task <n> added`, prints
+  `refine task <n> now:` with what applies:
+  - up to three open tasks sharing at least two words of five letters or more with it, most shared first, each as
+    `task <n> (<tag>): "<words>"`, so the agent joins a duplicate (drop it, note the other) or notes the relation;
+  - for a story, what it lacks: a criterion of done (`task then`, agreed with the user) and, for a story, bug or
+    chore, points (`task points`, compared with `trace task sizes`, T15);
+  - at 13 points, splitting it into smaller stories under the same epic.
+
+  Nothing applies, nothing is printed. A story lacking either is **not refined**: `task list` and the start block add
+  `not refined: <what it lacks>` to its line, `task list -ready` leaves it out, and `task start` refuses it as not
+  ready (exit 3, nothing recorded) until it has both. A task in progress is not made a story (`task level`, or a
+  move under an epic, T11a): a task cannot carry points, so it would be a story in progress unrefined; TRACE says
+  to stop it, make it a story, refine it and start it (amends T16's promotion keeping its start). Nor does a story in progress lose its refinement: a `task kind` that needs points it has not, or `task points <id> none`, is refused while it is in progress. A task, subtask, epic or reminder is never held, and a spike
+  or impediment needs only its criterion. Why: tasks were added and never refined (Diego, 2026-12-19, #134: "cada
+  vez que se agrega una tarea se genere un refinement"; #135: "A", a story is not started unrefined). Test:
+  `TestStoryIsRefinedBeforeItStarts`.
 - **T16.** In progress. An open task is to do or in progress. `trace task start <id>` on a ready task now also puts
   it in progress, with when and the session (amends T7's "it records nothing"; a task not ready still records nothing
   and exits 3), and `trace task stop <id>` puts it back to to do, recorded the same way. Without a sprint (T18) work in
@@ -943,7 +989,12 @@ reason (A9 matches the marker in every shape listed there).
     check ends, without waiting; one the store was too busy for, or that ran while the store could not be opened
     because it was busy, is tried again after every check has given its verdict, reopening the store if needed, for up
     to 10 s and until 3 s past the checks' 45 s (C2); a reopening started before that may wait up to about two seconds
-    more, so the hook is expected to end well within the host's 60 s (opening itself has no strict bound). The log never takes a check's time or turns a failed
+    more, so the hook is expected to end well within the host's 60 s (opening itself has no strict bound).
+  - **A card not due takes no lock.** The rule card's decision is read first; only a call that finds the card due
+    (start, reset, change or threshold) takes the write lock and decides again inside it, so parallel calls still
+    inject once. Most tool calls have nothing due and so never wait for another process. Why: every tool call took
+    the store's write lock to decide nothing (task 165, agreed with Codex on 2026-12-18). Test:
+    `TestCardNotDueTakesNoWriteLock`. The log never takes a check's time or turns a failed
     check into one not run. Why: the host cancels the prompt hook at 10 s, and SQLite's 10 s
     wait made it do so four times in one week while another process wrote, so those prompts went without the time and
     the rules. Test: `TestPromptHookDoesNotWaitOutABusyStore`.
@@ -1834,6 +1885,14 @@ below stay silent when everything works, make no model call, and add no store ro
     - a Stop that finds no transcript is bad at once;
     - a Stop with `agent_id` changes no count;
     - A8's hold is not an error (`TestStopHookExitsTwoForClaudeCode`).
+- **Y2e. Every hook run is timed.** Each run in scope (a hook out of scope leaves no line; an event TRACE does not listen to is written as unknown) appends one JSON line to `<home>/health/hooktimes.jsonl`: `ts`, `event`,
+  `ms` (the whole run, in TRACE's own process), `out_chars` (what it printed), `error`, and `steps_ms`: opening the
+  store (`open`), the prompt and tool parts (`tasks`, `checks`, `net`, `recall`, `card`, `back`) and the output-size
+  row (`out_row`). Numbers only: no text, session, folder or project. Past 4 MB the file starts over and the old one
+  is kept as `hooktimes.1.jsonl`; a file that cannot be written loses the line, never the hook. Rotation is best effort: two hooks rotating at once can lose the kept file, timing history only (Codex review d5f50f0d, agreed 2026-12-19: no lock on the hook path for that). Why: Claude Code
+  records a hook's duration only when it printed something, so the runs that print nothing, most tool calls, were
+  never measured (task 167, agreed with Codex on 2026-12-18; Diego: "dale, si"). The time to start the process is
+  outside it; the host's view stays in the transcript. Test: `TestHookTimesAreLogged`.
 - **Y3. The status line shows a red badge for its own session.** `trace statusline` (W3) prints a badge line before
   W3's line, in red (ANSI `31`), only when its own session is bad. When all is well it prints nothing, so W3's output
   stays as it is.

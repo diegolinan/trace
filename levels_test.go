@@ -24,10 +24,10 @@ func lvRefused(t *testing.T, root string, args ...string) {
 func TestTaskLevels(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
 	tkTrace(t, root, "task", "add", "-text", "get a job", "-level", "epic")
-	tkTrace(t, root, "task", "add", "-text", "the CV", "-level", "story")
-	tkTrace(t, root, "task", "add", "-text", "call Ana")
+	tkTrace(t, root, "task", "add", "-text", "the CV", "-level", "story", "-under", "1")
+	tkTrace(t, root, "task", "add", "-text", "call Ana", "-under", "2")
 	lvRefused(t, root, "task", "add", "-text", "x", "-level", "saga")
-	if got, want := lvTasks(t, root), "1:epic:0;2:story:0;3:task:0"; got != want {
+	if got, want := lvTasks(t, root), "1:epic:0;2:story:1;3:task:2"; got != want {
 		t.Errorf("tasks %q, want %q", got, want)
 	}
 }
@@ -71,7 +71,7 @@ func TestTaskUnderRefusals(t *testing.T) {
 	tkTrace(t, root, "task", "add", "-text", "epic", "-level", "epic")
 	tkTrace(t, root, "task", "add", "-text", "closed", "-level", "epic")
 	tkTrace(t, root, "task", "drop", "2")
-	tkTrace(t, root, "task", "add", "-text", "a task")
+	tkTrace(t, root, "task", "add", "-text", "a task", "-at", "2027-01-05 10:00") // a reminder: loose on a board with epics (T11a)
 	tkTrace(t, root, "task", "add", "-text", "a subtask", "-under", "3")
 	for _, args := range [][]string{
 		{"-under", "9"},                    // unknown
@@ -112,7 +112,7 @@ func TestTaskMoveUnder(t *testing.T) {
 		t.Errorf("task under none prints %q", out)
 	}
 	lvRefused(t, root, "task", "under", "5", "none") // a subtask needs a parent
-	lvRefused(t, root, "task", "under", "1", "2")    // a story under a story
+	lvRefused(t, root, "task", "under", "2", "1")    // a story with a task under it, under a story (T11a)
 	lvRefused(t, root, "task", "under", "4", "4")    // under itself
 	lvRefused(t, root, "task", "under", "9", "1")
 	lvRefused(t, root, "task", "under", "4")
@@ -150,7 +150,7 @@ func TestParentCloseRefusedWithOpenChildren(t *testing.T) {
 func TestTaskListTree(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
 	tkTrace(t, root, "task", "add", "-text", "get a job", "-level", "epic")
-	tkTrace(t, root, "task", "add", "-text", "loose one")
+	tkTrace(t, root, "task", "add", "-text", "loose one", "-at", "2027-01-05 10:00") // a reminder: loose on a board with epics (T11a)
 	tkTrace(t, root, "task", "add", "-text", "the CV", "-under", "1")
 	tkTrace(t, root, "task", "add", "-text", "write it", "-under", "3")
 	tkTrace(t, root, "task", "add", "-text", "LinkedIn", "-under", "1")

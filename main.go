@@ -94,9 +94,9 @@ func main() {
 type opts struct {
 	cmd, home, dbPath, projects, history, codexDir, host, notID, archive, scope, trigger, who, since, until, mode string
 	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
-	backupTo, from, every, session                                                                                         string
+	backupTo, from, every, session                                                                                string
 	n                                                                                                             int
-	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, ready                               bool
+	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, ready                        bool
 	waits, then                                                                                                   listFlag // waits: -after and -needs, "after:"/"needs:" + value, in the order given (SPEC T5)
 	given                                                                                                         map[string]bool
 	args                                                                                                          []string
@@ -206,7 +206,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.every, "every", "", "task add -at: repeat it: day, week, <n>d or <n>h; task done adds the next one (SPEC T32)")
 	fs.BoolVar(&o.final, "final", false, "task done: a repeating task's work is over: close it as done and add no next one (SPEC T32)")
 	fs.BoolVar(&o.ready, "ready", false, "task list: only the tasks that wait on nothing (SPEC T3b)")
-	fs.BoolVar(&o.self, "self", false,"task add: the agent adds it on its own; no message of the user asked for it")
+	fs.BoolVar(&o.self, "self", false, "task add: the agent adds it on its own; no message of the user asked for it")
 	fs.StringVar(&o.quote, "quote", "", "rule add: the user's words that set the rule, at least 3 or the whole message, as he typed them (SPEC D1)")
 	fs.BoolVar(&o.decision, "decision", false, "rule add: a decision about the work, not a rule of how to work (SPEC D1)")
 	fs.StringVar(&o.replaces, "replaces", "", "rule add, lesson add: the record this one replaces (SPEC D2, L2)")
@@ -306,6 +306,7 @@ var commands = map[string]func(opts) error{
 // is visible (SPEC Y1).
 func runHook(o opts) {
 	var in hookInput
+	start := time.Now()
 	failOpen(func() {
 		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
 		in = readHookInput(os.Stdin)
@@ -313,13 +314,14 @@ func runHook(o opts) {
 		var out strings.Builder
 		err := hook(in, os.Args[2:], o.dbPath, o.host, o.projects, run, &out)
 		os.Stdout.WriteString(out.String())
-		logHookOut(o.dbPath, in, out.String())
+		timed("out_row", func() string { logHookOut(o.dbPath, in, out.String()); return "" })
 		h := holdTurn{}
 		held := errors.As(err, &h)
 		if held {
 			err = nil // A8's hold is no error
 		}
 		beatAfter(o.home, in, o.host, o.projects, beat, wrote, err, time.Now())
+		logHookTime(o.home, in, o.host, o.projects, start, out.String(), err != nil) // SPEC Y2e
 		if held {
 			fmt.Fprintln(os.Stderr, h.reason)
 			os.Exit(2) // the one exit 2 a hook gives: a Claude Code Stop that keeps the turn going (SPEC A8)
@@ -336,7 +338,7 @@ func logHookOut(dbPath string, in hookInput, out string) {
 	if out == "" || in.SessionID == "" {
 		return
 	}
-	db, err := openDB(dbPath)
+	db, err := openHookDB(dbPath) // the host waits for this process: a busy store loses the row, not 10 s (SPEC A11a)
 	if err != nil {
 		return
 	}
