@@ -24,10 +24,13 @@ func levelRank(level string) int {
 }
 
 // fitsUnder says why a task at level cannot sit under a parent at parentLevel ("" for none), or nil when it can: a
-// parent is exactly one level up, an epic has none, a subtask must have one (SPEC T11).
+// parent is exactly one level up, an epic has none, a subtask must have one (SPEC T11); a task may also go straight
+// under an epic, beside the stories, as in Jira (reminders hung under epics had become stories).
 func fitsUnder(level, parentLevel string) error {
 	rank := levelRank(level)
 	switch {
+	case level == "task" && parentLevel == "epic":
+		return nil
 	case rank < 0:
 		return fmt.Errorf("%q is not a level: epic, story, task or subtask", level)
 	case parentLevel == "" && level == "subtask":
@@ -108,8 +111,9 @@ func openLevel(db *sql.DB, id string) (string, error) {
 }
 
 // placeTask resolves task add's -level and -under: the level (below the parent's when not given, else task) and the
-// parent's id (0 for none), or why it cannot be placed (SPEC T10, T11).
-func placeTask(db *sql.DB, level, under string) (string, int64, error) {
+// parent's id (0 for none), or why it cannot be placed (SPEC T10, T11). A reminder (a time, no kind or points) under
+// an epic is a task, never a story to refine (task 197), read from the parent level read here (Codex review 9c9a7e56).
+func placeTask(db *sql.DB, level, under string, reminder bool) (string, int64, error) {
 	parentLevel := ""
 	var parent int64
 	if under != "" {
@@ -120,7 +124,9 @@ func placeTask(db *sql.DB, level, under string) (string, int64, error) {
 			return level, parent, fmt.Errorf("%v; nothing stored", unread(under, "its stored level"))
 		}
 	}
-	if level == "" {
+	if level == "" && reminder && parentLevel == "epic" {
+		level = "task"
+	} else if level == "" {
 		level = below[parentLevel]
 	}
 	if err := fitsUnder(level, parentLevel); err != nil {

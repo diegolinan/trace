@@ -570,8 +570,10 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   in progress becoming a story while another story is in progress, and a story in the open sprint becoming anything
   else. Tests: `TestTaskLevels`, `TestTaskRelevel`, `TestRelevelLeavesClosedChildren`.
 - **T11.** Parents, one level up only. `task add -under <id>` puts the new task under an open task one level above
-  it: a story under an epic, a task under a story, a subtask under a task. With `-under` and no `-level`, the new
-  task takes the level below its parent. An epic has no parent; a story and a task may have none; a subtask must
+  it: a story under an epic, a task under a story, a subtask under a task; and, as in Jira, a task also straight
+  under an epic, beside its stories (reminders hung under epics had become stories to refine). With
+  `-under` and no `-level`, the new task takes the level below its parent, except a reminder (`-at` with no `-kind`
+  or `-points`) under an epic, which is a task; `task under` keeps a task a task under an epic. An epic has no parent; a story and a task may have none; a subtask must
   have one. An unknown or closed parent, a parent at the wrong level, and a subtask without `-under` are refused
   and nothing is stored. `trace task under <id> <parent>` moves an open task under another open parent by the same
   rules, and `trace task under <id> none` takes it out of its parent (refused for a subtask). Grouping is the
@@ -660,8 +662,8 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
 
   Nothing applies, nothing is printed. A story lacking either is **not refined**: `task list` and the start block add
   `not refined: <what it lacks>` to its line, `task list -ready` leaves it out, and `task start` refuses it as not
-  ready (exit 3, nothing recorded) until it has both. A task in progress is not made a story (`task level`, or a
-  move under an epic, T11a): a task cannot carry points, so it would be a story in progress unrefined; TRACE says
+  ready (exit 3, nothing recorded) until it has both. A task in progress is not made a story (`task level`; a move under an epic keeps it a task,
+  T11): a task cannot carry points, so it would be a story in progress unrefined; TRACE says
   to stop it, make it a story, refine it and start it (amends T16's promotion keeping its start). Nor does a story in progress lose its refinement: a `task kind` that needs points it has not, or `task points <id> none`, is refused while it is in progress. A task, subtask, epic or reminder is never held, and a spike
   or impediment needs only its criterion. Why: tasks were added and never refined (Diego, 2026-12-19, #134: "cada
   vez que se agrega una tarea se genere un refinement"; #135: "A", a story is not started unrefined). Test:
@@ -726,7 +728,7 @@ Diego: "o sea que git es una dependencia", then "todo para joggearte la memoria?
     - one line of counts that also filter: in progress, waiting, no criteria, overdue and not told. A task can be in
       more than one, so the counts are not summed.
   - **A card:** its epic, then its id, kind and points; its words, cut at four lines; its due time; its criteria met
-    out of all, or "No criteria" for a story with none; the first condition it waits on and how many more; "Overdue,
+    out of all, or "No criteria" for a story with none and no time (a reminder is never held, T15a); the first condition it waits on and how many more; "Overdue,
     not told" when its time passed and the user was not told (A8).
   - **Opening a card shows its detail**, as a panel at the right:
     - the path from its epic, its id, words, state, kind, points and time with offset (A10);

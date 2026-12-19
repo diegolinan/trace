@@ -40,7 +40,8 @@ func TestTaskRelevel(t *testing.T) {
 		t.Errorf("task level prints %q", out)
 	}
 	tkTrace(t, root, "task", "add", "-text", "child", "-under", "1")
-	lvRefused(t, root, "task", "level", "1", "epic")  // its child, a task, would sit two levels down
+	tkTrace(t, root, "task", "level", "1", "epic") // a task may sit under an epic (task 197)
+	tkTrace(t, root, "task", "level", "1", "story")
 	lvRefused(t, root, "task", "level", "2", "story") // its parent, a story, would be at its own level
 	lvRefused(t, root, "task", "level", "1", "saga")
 	lvRefused(t, root, "task", "level", "9", "story")
@@ -76,7 +77,6 @@ func TestTaskUnderRefusals(t *testing.T) {
 	for _, args := range [][]string{
 		{"-under", "9"},                    // unknown
 		{"-under", "2"},                    // closed
-		{"-level", "task", "-under", "1"},  // a task under an epic
 		{"-level", "epic", "-under", "1"},  // an epic with a parent
 		{"-level", "subtask"},              // a subtask without one
 		{"-under", "4"},                    // nothing goes under a subtask
@@ -84,14 +84,14 @@ func TestTaskUnderRefusals(t *testing.T) {
 	} {
 		lvRefused(t, root, append([]string{"task", "add", "-text", "x"}, args...)...)
 	}
-	if _, errOut, _ := rdRun(t, root, "task", "add", "-text", "x", "-level", "task", "-under", "1"); !strings.Contains(errOut, "task goes under story, not under epic; nothing stored") {
-		t.Errorf("a task under an epic: %q", errOut)
+	if out := tkTrace(t, root, "task", "add", "-text", "x", "-level", "task", "-under", "1"); !strings.Contains(out, "added") { // Jira's model: a task under an epic too (task 197)
+		t.Errorf("a task under an epic: %q", out)
 	}
 	if _, errOut, _ := rdRun(t, root, "task", "add", "-text", "x", "-under", "4"); !strings.Contains(errOut, "subtask goes under task, not under subtask") {
 		t.Errorf("under a subtask: %q", errOut)
 	}
-	if n := mutStr(t, tkStore(t, root), "select count(*) from task"); n != "4" {
-		t.Errorf("%s tasks, want 4", n)
+	if n := mutStr(t, tkStore(t, root), "select count(*) from task"); n != "5" { // the task under the epic is stored (task 197)
+		t.Errorf("%s tasks, want 5", n)
 	}
 }
 

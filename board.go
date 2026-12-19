@@ -229,7 +229,7 @@ func boardMark(c *boardCard) {
 	if c.State == "todo" && len(c.Waits) > 0 {
 		c.State = "waiting"
 	}
-	c.NoCriteria = c.Level == "story" && len(c.Criteria) == 0 && c.Closed == ""
+	c.NoCriteria = c.Level == "story" && len(c.Criteria) == 0 && c.Closed == "" && c.Due == "" // a reminder is never held (T15a)
 	flags := []string{c.State, c.Closed}
 	if c.NoCriteria {
 		flags = append(flags, "nocrit")

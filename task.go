@@ -162,7 +162,7 @@ func addTask(db *sql.DB, t newTask, w io.Writer) error {
 	if level == "" && t.under == "" && (t.kind != "" || t.points != 0) {
 		level = "story" // only a story has a kind or points (SPEC T14)
 	}
-	level, parent, err := placeTask(db, level, t.under)
+	level, parent, err := placeTask(db, level, t.under, t.kind == "" && t.points == 0 && !t.due.IsZero())
 	if err != nil {
 		return err
 	}
@@ -503,7 +503,7 @@ func taskHelp(w io.Writer, user string) error {
 // boardGuide is what the working agent does with the board: it runs the board itself (SPEC T10 to T18).
 func boardGuide() string {
 	return "You are the scrum master of this board: you pick each task's level (-level epic|story|task|subtask, task by default) and group it " +
-		"(-under <id>, one level up), and regroup as the situation asks (task under <id> <parent|none>, task level <id> <level>), all on your own. " +
+		"(-under <id>, one level up; a task or a reminder may go straight under an epic), and regroup as the situation asks (task under <id> <parent|none>, task level <id> <level>), all on your own. " +
 		"Once the board has an epic, every new task goes under one (or under one of its stories); only a new epic or a reminder with -at stands alone. " +
 		"A story gets its Given / When / Then criteria, agreed with the user in plain words. " +
 		"Act on the refinement task add prints right away: join a duplicate, note a relation; a story is started only once it has criteria, and points when its kind takes them (a spike or an impediment does not). " +
