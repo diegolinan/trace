@@ -60,7 +60,25 @@ const atLayout = "2006-01-02 15:04"
 // readDue reads -at in loc: YYYY-MM-DD HH:MM, or RFC 3339, whose offset fixes the instant and, with a zone given,
 // must be that zone's at that instant (SPEC A10). A local time a daylight-saving change skips is refused; one it
 // repeats is the earlier instant, and repeated says so (SPEC A3).
-func readDue(at string, loc *time.Location, zoneGiven bool) (due time.Time, repeated bool, err error) {
+func readDue(at string, loc *time.Location, zoneGiven bool) (time.Time, bool, error) {
+	due, repeated, err := readDueAt(at, loc, zoneGiven)
+	if err != nil {
+		return due, repeated, err
+	}
+	// what is stored must read back as this time: dueZone keeps the UTC instant to the second, so 9999-12-31 at -01:00
+	// is year 10000 and 0000-01-01 at +01:00 year -1, which no reader parses, and Go's zero time (to the second) is
+	// stored as no time, which task at would take as clearing the task's (task 204, Codex)
+	stored, _ := dueZone(due)
+	if back, perr := time.Parse(time.RFC3339, stored); stored == "" || perr == nil && back.IsZero() {
+		return due, false, fmt.Errorf("-at %q is the zero time, which TRACE stores as no time; nothing stored", at)
+	} else if perr != nil {
+		return due, false, fmt.Errorf("-at %q falls outside the years 0 to 9999 in UTC; nothing stored", at)
+	}
+	return due, repeated, nil
+}
+
+// readDueAt is readDue before the check of the year it is stored in.
+func readDueAt(at string, loc *time.Location, zoneGiven bool) (due time.Time, repeated bool, err error) {
 	if t, err := time.Parse(time.RFC3339, at); err == nil {
 		return t, false, offsetMatches(at, t, loc, zoneGiven)
 	}

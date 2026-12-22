@@ -609,6 +609,15 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   the `stale` marker with its own filter, "Stale, 14+ days". Nothing closes on its own: the agent brings it up and
   the user decides (as T12). `task then` and `task points` leave no time, so they are not movement. Why: tasks
   stayed open for life with nothing to show it (Diego, 2026-12-19, #132). Test: `TestStaleTaskIsMarked`.
+- **T35. `trace doctor` names what TRACE did not write, and repairs nothing.** It reads the store read-only and
+  prints one line per finding: a stored time of a task, a condition, a note or a link that is not text in RFC 3339
+  UTC to the second as TRACE writes it (an offset, '', a BLOB, '2026', 31 February), and a negative task id, which
+  every command reads as a flag. A row is named by its ids (`task 2, condition 1: met_at ...`), a reference shown only
+  when it is an integer, never by its value; NULL is no finding. It ends with the count, and exits 0 with none, 3 with
+  some, 1 when it cannot read. Repair is by hand: such values come from outside TRACE's writers, where no repair can
+  know what was meant, and what a met_at of '' means is the user's call. `-at` refuses a time whose UTC instant falls
+  outside the years 0 to 9999, or is Go's zero time (stored as no time), so TRACE never writes one itself. Tests: `TestDoctorNamesWhatTraceDidNotWrite`,
+  `TestAtPastYear9999InUTCIsRefused`.
 - **T12.** Closing a parent. `task done <id>` and `task drop <id>` refuse while a task directly under it is open:
   they print each open child as `task <n> (<level>): "<words>"`, exit 1 and change nothing. The agent then asks
   the user about each pending thing by what it is, never by its level or id ("quedó pendiente X, ¿lo hacemos

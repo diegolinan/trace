@@ -328,6 +328,8 @@ trace rules                       the rule card a session in this folder would g
 trace stats                       counts, last runs, checks, rule cards, hook output that never reached the session,
                                   each alarm deliverer's last failure, and the context TRACE itself wrote to the agent in
                                   the last 5 sessions: per event, in total, and since the last compaction (what is still there)
+trace doctor                      stored times not in the form TRACE writes, and negative task ids, by row, never the value;
+                                  read-only: exit 0 with none, 3 with some, 1 when it cannot read
 trace task add -text "<what>"     a task the user asked to be reminded of, tied to the message that asked
                                   [-at "YYYY-MM-DD HH:MM" or RFC 3339 [-zone UTC-3 | America/Los_Angeles]] [-self];
                                   prints its id, the time with its UTC offset, the time now and how far away it is

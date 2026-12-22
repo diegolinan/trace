@@ -49,7 +49,7 @@ import (
 )
 
 // usage is the list of commands: on stderr with exit 2 for a bare trace, on stdout for trace help (SPEC E7).
-const usage = "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore [-from <dest>/<host>] | backup [-check] | hook | resume | search <words> | show <session>#<seq> | rules | stats | task add|done|drop|told|list|help (task help: the guide to the board) | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version | help"
+const usage = "usage: trace install -host claude-code|codex | uninstall -host ... | import | restore [-from <dest>/<host>] | backup [-check] | hook | resume | search <words> | show <session>#<seq> | rules | stats | doctor | task add|done|drop|told|list|help (task help: the guide to the board) | rule add|drop|list | lesson add|drop|list | alarm [-stop] | keep <folder> | check-ignore -v <folder> | statusline | tools refresh|apply|restore | version | help"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -290,6 +290,7 @@ var commands = map[string]func(opts) error{
 	"search":       cmdSearch,
 	"show":         cmdShow,
 	"stats":        cmdStats,
+	"doctor":       cmdDoctor,
 	"rules":        cmdRules,
 	"task":         cmdTask,
 	"rule":         cmdRecords,
