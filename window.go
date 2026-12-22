@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,13 +59,45 @@ func searchWindow(o opts, now time.Time) (since, until string, err error) {
 const eventText = `coalesce(nullif(e.text, ''), coalesce(e.tool_name, '') || ' ' || coalesce(e.tool_input, ''))`
 
 // hitLine prints one event as search does: local time, speaker/kind, role, [session #seq], then the text.
+// Each stored value shown is one TRACE writes, else a fixed word (task 206).
 func hitLine(ts, role, speaker, kind, sid string, seq int, text string) {
-	when := ts
-	if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-		when = t.Local().Format("2006-01-02 15:04")
+	if seq < 0 { // TRACE numbers events from 0 up (release review)
+		fmt.Println(unreadEvent)
+		return
 	}
-	fmt.Printf("%s  %s/%s  %s  [%s #%d]\n  %s\n", when, speaker, kind, role, short(sid), seq, text)
+	fmt.Printf("%s  %s/%s  %s  [%s #%d]\n  %s\n", local(ts), known(speaker, eventSpeakers[speaker]), known(kind, eventKinds[kind]),
+		known(redacted(role), storedRole(role)), known(short(sid), storedID(sid)), seq, text) // a folder in a role can hold a token
 }
+
+// unreadEvent stands for an event row that cannot be scanned: never the driver's error, which can quote the value.
+const unreadEvent = "an event cannot be read"
+
+// eventSpeakers and eventKinds are the ones TRACE writes to an event (parse.go, codex.go, ingest.go).
+var (
+	eventSpeakers = map[string]bool{"user": true, "program": true, "assistant": true, "subagent": true, "advisor": true,
+		"harness": true, "model-summary": true, "tool": true, "relay": true}
+	eventKinds = map[string]bool{"prompt": true, "steering": true, "answer": true, "refusal": true, "suggestion": true,
+		"command": true, "reply": true, "thinking": true, "tool_call": true, "tool_result": true, "injected": true,
+		"boundary": true, "summary": true, "relay": true, "handback": true, "alarm": true}
+)
+
+// storedID says whether a session id is one TRACE stores: a transcript's, of letters, digits, - and _, and no secret
+// that redact knows (a token has that shape too; Codex).
+func storedID(id string) bool { return idShape.MatchString(id) && redacted(id) == id }
+
+var idShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
+
+// storedRole says whether a session's role is one TRACE writes: a configured one, a fixed one, or a project's
+// (config.go roleFor, folderRole; codex.go). shortcut: a role renamed in the config since shows as unreadable on old
+// sessions; upgrade if that bites.
+func storedRole(role string) bool {
+	if role == "other" || role == "subagent" || role == "worker" || projectRoleRe.MatchString(role) {
+		return true
+	}
+	return slices.ContainsFunc(cfg.Roles, func(r roleRule) bool { return r.Name == role })
+}
+
+var projectRoleRe = regexp.MustCompile(`^project:[a-z0-9-]*$`)
 
 const showHint = "open a hit with: trace show <session>#<seq>"
 
@@ -80,7 +113,11 @@ func windowList(db *sql.DB, n int, filter string, args []any) error {
 	for rows.Next() {
 		var ts, role, speaker, kind, sid, text string
 		var seq int
-		rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &text)
+		if rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &text) != nil {
+			fmt.Println(unreadEvent)
+			hits++
+			continue
+		}
 		hitLine(ts, role, speaker, kind, sid, seq, clip(strings.Join(strings.Fields(text), " "), 300))
 		hits++
 	}
@@ -113,7 +150,10 @@ func show(db *sql.DB, ref string, n int, all bool) error {
 	for rows.Next() {
 		var ts, role, speaker, kind, text string
 		var s int
-		rows.Scan(&ts, &role, &speaker, &kind, &s, &text)
+		if rows.Scan(&ts, &role, &speaker, &kind, &s, &text) != nil {
+			fmt.Println(unreadEvent)
+			continue
+		}
 		mark := ""
 		if s == seq {
 			mark, found = "▶ ", true
@@ -158,7 +198,9 @@ func sessionsStarting(db *sql.DB, prefix string) ([]string, error) {
 	var ids []string
 	for rows.Next() {
 		var id string
-		rows.Scan(&id)
+		if rows.Scan(&id) != nil || !storedID(id) {
+			return nil, fmt.Errorf("a session that starts with %s cannot be read", redacted(prefix))
+		}
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()

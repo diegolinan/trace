@@ -367,24 +367,24 @@ func column(rows [][2]int64, c int) []int64 {
 }
 
 // sessionTasks is openTasks' condition for the tasks a session (its id, or the start of it) added, started, moved or
-// noted (SPEC T3a). Anything but letters, digits and dashes is dropped, so the id never reaches SQL as code.
-func sessionTasks(sid string) string {
-	p := strings.Map(func(r rune) rune {
-		if r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
-			return r
-		}
-		return -1
-	}, sid)
-	if p == "" {
+// noted (SPEC T3a). An id of anything but letters, digits, - and _ matches none, so it never reaches SQL as code and
+// is never stripped into another session's id (review of 206).
+func sessionTasks(p string) string {
+	if !idShape.MatchString(p) {
 		return " and 0"
 	}
-	return fmt.Sprintf(" and (coalesce(t.added_session, '') like '%[1]s%%' or coalesce(t.started_session, '') like '%[1]s%%' or coalesce(t.moved_session, '') like '%[1]s%%'"+
-		" or t.id in (select task_id from task_note where session_id like '%[1]s%%'))", p)
+	// a literal prefix: in like, the _ an id can hold matches any character (release review of 206)
+	pre := func(col string) string { return fmt.Sprintf("substr(coalesce(%s, ''), 1, %d) = '%s'", col, len(p), p) }
+	return " and (" + pre("t.added_session") + " or " + pre("t.started_session") + " or " + pre("t.moved_session") +
+		" or t.id in (select task_id from task_note where " + pre("session_id") + "))"
 }
 
 // sessionTaskSection lists the open tasks the resumed session worked on, at most max, and the command for all of them
 // (SPEC T3a): in a home many sessions share, the board's most important tasks are mostly other sessions'.
 func sessionTaskSection(db *sql.DB, w io.Writer, sid, cwd string, max int) error {
+	if !storedID(sid) { // its tasks are found by a prefix of the id, which the command below prints (release review)
+		return nil
+	}
 	lines, _, err := openTaskRows(db, sessionTasks(sid), notesIn(cwd))
 	if err != nil || len(lines) == 0 {
 		return err
@@ -448,7 +448,7 @@ func taskSection(db *sql.DB, w io.Writer, user string) error {
 // Notes show to a session in cwd (SPEC T26).
 func fitTasks(db *sql.DB, w, tail io.Writer, user, cwd, sid string, f fit) error {
 	not := ""
-	if sid != "" { // the resumed session's own tasks are listed above (SPEC T3a)
+	if sid != "" && storedID(sid) { // the resumed session's own tasks are listed above (SPEC T3a), when its id is one TRACE writes
 		not = " and not (1" + sessionTasks(sid) + ")"
 	}
 	lines, err := openTree(db, not, notesIn(cwd))

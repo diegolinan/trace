@@ -17,7 +17,7 @@ func searchStore(t *testing.T, sessions map[string][][3]string) string {
 	}
 	defer db.Close()
 	for sid, events := range sessions {
-		mustExec(t, db, `insert into session(id, host, role, cwd, started_at, ended_at) values (?, 'claude-code', 'r', 'C:\w', ?, ?)`, sid, events[0][0], events[0][0])
+		mustExec(t, db, `insert into session(id, host, role, cwd, started_at, ended_at) values (?, 'claude-code', 'project:w', 'C:\w', ?, ?)`, sid, events[0][0], events[0][0])
 		for i, e := range events {
 			mustExec(t, db, `insert into event(session_id, seq, ts, speaker, kind, text) values (?, ?, ?, 'user', ?, ?)`, sid, i+1, e[0], e[1], e[2])
 		}

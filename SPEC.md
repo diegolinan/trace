@@ -60,6 +60,26 @@ folder. TRACE behaves the same with it or without it.
   lines whose project is in scope, as the store does. Without a scope it is the whole file, as before. A copy made
   before this rule is left as it is. Found by a newcomer's install on 2026-11-19: the machine's whole prompt log was
   copied into a home scoped to one folder. Test: `TestScopedPromptLogCopy`.
+- **P4.** The other tables' stored values reach an agent's output only as TRACE writes them, as task's do (T7, task
+  161): a value it did not write (a hand edit) shows as `(cannot be read)` and a row it cannot scan as one fixed line
+  (task 206). A time of an event, a session, a rule or a lesson is shown only when it is RFC 3339; a lesson or a
+  decision whose time is not is never taken as old and dropped from the start block, while the lists of the user's
+  recent words still pick events by their stored time, so one whose time does not read as recent is left out (an
+  index-friendly filter on a store of millions of events); an age that a Duration cannot hold is `?`. Search, window and
+  `trace show` lines show a speaker and a kind only from the sets TRACE writes, a role only when configured, fixed
+  (`other`, `subagent`, `worker`) or a project's, and a session id only of letters, digits, `-` and `_`. `rule list`
+  and `lesson list` name a replacement only when it is another record of the same table, and a lesson's folder only
+  when it is an absolute path. In the start block a rule or a lesson that cannot be read is `#N cannot be read` where
+  its scope places it, and one whose folder or role cannot be read is only counted; neither reaches the lines shown
+  before a tool call or on a prompt. The session line shows a branch only without spaces or control characters, and
+  its active time and compactions only as counts TRACE writes. `trace stats` lists a folder without hooks by a path and
+  time TRACE wrote, and reads no settings file under another. The words stored as content are what the user and the
+  agents wrote, shown as stored: a rule's quote and reading, a lesson's text and evidence, an `-about` and a folder
+  are redacted again when shown, as a session's names are; an event's text relies on the redaction at write (P1), so
+  an event stored before redact learned a kind still shows it (task 207 takes that, with search's highlighting). `trace stats` otherwise prints the store's columns as they are, on purpose:
+  it is the diagnostic. Tests: `TestStoredTimesOfRulesAndLessonsNeverRaw`, `TestHitLinesNeverRaw`,
+  `TestRuleAndLessonListsNeverRaw`, `TestStartBlockRulesAndLessonsNeverRaw`, `TestSessionHeaderAndPickerNeverRaw`,
+  `TestHookFoldersNeverRaw`.
 
 ## S. Start block without hooks
 

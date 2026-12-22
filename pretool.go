@@ -116,7 +116,7 @@ func rulesAbout(db *sql.DB, target, role, cwd string, seen func(kind string, id 
 		return ""
 	}
 	var lines []string
-	for _, r := range recs {
+	for _, r := range readRecords(recs) {
 		if aboutMatches(r.about, target) && seen("rule", r.id) {
 			lines = append(lines, ruleLine(db, r))
 		}

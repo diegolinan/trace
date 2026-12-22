@@ -169,7 +169,9 @@ func quotedEvent(db *sql.DB, where, session string, quote []string, whole bool, 
 	defer rows.Close()
 	for rows.Next() {
 		var text string
-		rows.Scan(&id, &text)
+		if rows.Scan(&id, &text) != nil {
+			continue // an event that cannot be read holds no quote (task 206)
+		}
 		text = redacted(text) // an older store may hold a secret its import missed; first, as the patterns need JSON's punctuation
 		q := quote
 		if evidence != "" { // both sides split alike, and 3 words in that mode
@@ -319,7 +321,7 @@ func ruleList(db *sql.DB, o opts, w io.Writer) error {
 	if o.all {
 		where = "1"
 	}
-	rows, err := db.Query(`select r.id, e.ts, r.decision, r.quote, coalesce(r.replaced_by, 0), coalesce(r.out_at, ''), coalesce(r.about, ''), coalesce(r.reading, '')
+	rows, err := db.Query(`select r.id, e.ts, ` + flagSQL("r.decision") + `, r.quote, ` + replacedBySQL("r", "rule") + `, r.out_at is not null, coalesce(r.out_at, ''), coalesce(r.about, ''), coalesce(r.reading, '')
 		from rule r join event e on e.id = r.event_id where ` + ruleUsersSQL + ` and ` + where + ` order by r.out_at is not null, r.id desc`)
 	if err != nil {
 		return err
@@ -328,9 +330,13 @@ func ruleList(db *sql.DB, o opts, w io.Writer) error {
 	for rows.Next() {
 		var id, by int64
 		var at, quote, out, about, reading string
-		var decision bool
-		rows.Scan(&id, &at, &decision, &quote, &by, &out, &about, &reading)
-		fmt.Fprintf(w, "#%d %s %s: %s%s%s\n", id, local(at), ruleKind(decision), ruleQuoted(fmt.Sprintf("%q", quote), reading), aboutNote(about), ruleOut(by, out))
+		var decision int
+		var gone bool
+		if rows.Scan(&id, &at, &decision, &quote, &by, &gone, &out, &about, &reading) != nil || decision < 0 {
+			fmt.Fprintln(w, "a record cannot be read") // never the driver's error: it can quote the value
+			continue
+		}
+		fmt.Fprintf(w, "#%d %s %s: %s%s%s\n", id, local(at), ruleKind(decision == 1), ruleQuoted(fmt.Sprintf("%q", redacted(quote)), redacted(reading)), aboutNote(about), ruleOut(by, gone, out)) // a kind redact learned since (Codex)
 	}
 	return rows.Err()
 }
@@ -346,13 +352,15 @@ func ruleKind(decision bool) string {
 	return "rule"
 }
 
-// ruleOut is how a record out of force left: replaced by another, or dropped, and when.
-func ruleOut(by int64, out string) string {
+// ruleOut is how a record out of force left: replaced by another (by, as replacedBySQL gives it), or dropped, and when.
+func ruleOut(by int64, gone bool, out string) string {
 	switch {
-	case out == "":
+	case !gone:
 		return ""
-	case by != 0:
+	case by > 0:
 		return fmt.Sprintf(" (replaced by #%d, %s)", by, local(out))
+	case by < 0:
+		return " (replaced by a record that cannot be read, " + local(out) + ")"
 	}
 	return " (dropped " + local(out) + ")"
 }
@@ -375,6 +383,9 @@ type ruleRecord struct {
 	decision                bool
 	cwd, role, about        string
 	reading                 string
+	// bad: a value of it cannot be read, so only its id is shown; unplaced: its folder or role cannot be read, so it
+	// is only counted (task 206)
+	bad, unplaced bool
 }
 
 // ruleSection writes the card's records in force for a session of role in cwd, when there are any: each without the
@@ -415,9 +426,13 @@ func writeRuleInstruction(w io.Writer, user string) {
 // ruleRecords are the records in force whose message is still the user's, from sessions in scope (SPEC D4): with roles,
 // of the same role; without, in cwd, inside it or above it; any host. Newest first.
 func ruleRecords(db *sql.DB, role, cwd string) ([]ruleRecord, error) {
-	rows, err := db.Query(`select r.id, r.added_at, e.ts, r.quote, r.decision, e.session_id, e.seq, coalesce(s.cwd, ''), coalesce(s.role, ''), coalesce(r.about, ''), coalesce(r.reading, '')
+	// the scope columns scan whatever is stored, and the others are checked in SQL, so one bad value never moves a record
+	// into another folder's block
+	rows, err := db.Query(`select r.id, coalesce(s.cwd, ''), coalesce(s.role, ''), coalesce(r.added_at, ''), coalesce(e.ts, ''), coalesce(r.quote, ''),
+		`+flagSQL("r.decision")+`, coalesce(e.session_id, ''),
+		case when typeof(e.seq) = 'integer' then e.seq else -1 end, coalesce(r.about, ''), coalesce(r.reading, '')
 		from rule r join event e on e.id = r.event_id left join session s on s.id = e.session_id
-		where r.out_at is null and ` + ruleUsersSQL + ` order by r.added_at desc, r.id desc`)
+		where r.out_at is null and ` + ruleUsersSQL + ` order by r.id desc`) // then by time, in Go: TRACE's reading of it
 	if err != nil {
 		return nil, err
 	}
@@ -425,44 +440,66 @@ func ruleRecords(db *sql.DB, role, cwd string) ([]ruleRecord, error) {
 	var out []ruleRecord
 	for rows.Next() {
 		var r ruleRecord
-		rows.Scan(&r.id, &r.added, &r.said, &r.quote, &r.decision, &r.sid, &r.seq, &r.cwd, &r.role, &r.about, &r.reading)
-		if ruleInScope(r, role, cwd) {
+		var decision int
+		err := rows.Scan(&r.id, &r.cwd, &r.role, &r.added, &r.said, &r.quote, &decision, &r.sid, &r.seq, &r.about, &r.reading)
+		r.decision, r.bad = decision == 1, err != nil || decision < 0 || r.seq < 0
+		// a folder TRACE did not write places a record nowhere, even for a caller with no folder (Codex); a role equal to
+		// the caller's places it whatever it is
+		badCwd := len(cfg.Roles) == 0 && r.cwd != "" && !storedPath(r.cwd)
+		in := err == nil && !badCwd && ruleInScope(r, role, cwd)
+		r.unplaced = !in && (err != nil || badCwd || len(cfg.Roles) > 0 && !storedRole(r.role))
+		if in || r.unplaced {
 			out = append(out, r)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b ruleRecord) int { return byNewest(a.added, b.added) })
 	return out, rows.Err()
+}
+
+// readRecords are the records that can be read whole; a bad one is only ever shown by its id (task 206).
+func readRecords(recs []ruleRecord) []ruleRecord {
+	return slices.DeleteFunc(slices.Clone(recs), func(r ruleRecord) bool { return r.bad || r.unplaced })
 }
 
 func ruleInScope(r ruleRecord, role, cwd string) bool {
 	if len(cfg.Roles) > 0 {
 		return r.role == role
 	}
-	return cwd == "" || r.cwd == "" || inFolder(r.cwd, cwd) || inFolder(cwd, r.cwd)
+	return cwd == "" || r.cwd == "" || matchable(r.cwd) && (inFolder(r.cwd, cwd) || inFolder(cwd, r.cwd))
 }
 
 // writeRules writes up to 8 rules, then up to 5 decisions of the last 14 days (fewer to fit the hook limit), and how
 // many more are in force.
 func writeRules(db *sql.DB, w io.Writer, user string, recs []ruleRecord, c caps) {
-	since := clockNow().UTC().Add(-14 * 24 * time.Hour).Format(time.RFC3339)
+	since := clockNow().Add(-14 * 24 * time.Hour)
 	var rules, decisions []ruleRecord
+	unplaced := 0
 	for _, r := range recs {
 		switch {
-		case !r.decision && len(rules) < c.rules:
+		case r.unplaced:
+			unplaced++
+		case !r.decision && len(rules) < c.rules: // a bad one, whose kind may not be known, takes a rule's place
 			rules = append(rules, r)
-		case r.decision && r.added >= since && len(decisions) < c.decisions:
+		case r.decision && notBefore(r.added, since) && len(decisions) < c.decisions:
 			decisions = append(decisions, r)
 		}
 	}
 	fmt.Fprintf(w, "### What %[1]s set as rules and decisions (recorded; in force until replaced; what %[1]s says now wins)\n", user)
 	for _, r := range append(rules, decisions...) {
-		if c.answering {
+		switch {
+		case r.bad:
+			fmt.Fprintf(w, "- #%d cannot be read\n", r.id)
+		case c.answering:
 			fmt.Fprintln(w, ruleLine(db, r))
-		} else {
+		default:
 			fmt.Fprintln(w, hitWords(ruleHit(r)))
 		}
 	}
-	if more := len(recs) - len(rules) - len(decisions); more > 0 {
+	if more := len(recs) - unplaced - len(rules) - len(decisions); more > 0 {
 		fmt.Fprintf(w, "and %d more: %s\n", more, traceCmd("rule list", ""))
+	}
+	if unplaced > 0 {
+		fmt.Fprintf(w, "%d more in force cannot be placed in a folder or role: %s\n", unplaced, traceCmd("rule list", ""))
 	}
 	fmt.Fprintln(w)
 }
@@ -501,7 +538,9 @@ func ruleTypedSince(db *sql.DB, session, since string) []ruleTyped {
 	var out []ruleTyped
 	for rows.Next() {
 		var m ruleTyped
-		rows.Scan(&m.ts, &m.text)
+		if rows.Scan(&m.ts, &m.text) != nil {
+			m = ruleTyped{text: unreadWord} // its time shows as unreadable too (task 206)
+		}
 		out = append(out, m)
 	}
 	return out

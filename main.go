@@ -916,11 +916,15 @@ func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any) (h
 	for rows.Next() {
 		var ts, role, speaker, kind, sid, snip string
 		var seq int
-		rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &snip)
+		scanned := rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &snip) == nil
 		if hits == 0 && i > 0 {
 			fmt.Printf("(no hit with every word; showing the %s)\n", map[int]string{1: "best partial matches", 2: "exact substring matches"}[i])
 		}
 		hits++
+		if !scanned {
+			fmt.Println(unreadEvent)
+			continue
+		}
 		hitLine(ts, role, speaker, kind, sid, seq, strings.Join(strings.Fields(snip), " "))
 	}
 	if hits > 0 {

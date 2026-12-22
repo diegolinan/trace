@@ -283,7 +283,7 @@ func TestSearchTries(t *testing.T) {
 		t.Fatal(err)
 	}
 	const ts = "2026-11-10T10:30:00Z"
-	db.Exec(`insert into session(id, host, role, cwd, started_at, ended_at) values ('sessionid-long', 'claude-code', 'r', 'C:\w', ?, ?)`, ts, ts)
+	db.Exec(`insert into session(id, host, role, cwd, started_at, ended_at) values ('sessionid-long', 'claude-code', 'project:w', 'C:\w', ?, ?)`, ts, ts)
 	for i, e := range []struct{ kind, text string }{{"prompt", "alpha bravo"}, {"prompt", "xxqzwxx"}, {"thinking", "NONCE_THINK"}} {
 		db.Exec(`insert into event(session_id, seq, ts, speaker, kind, text) values ('sessionid-long', ?, ?, 'user', ?, ?)`, i+1, ts, e.kind, e.text)
 	}
@@ -298,7 +298,7 @@ func TestSearchTries(t *testing.T) {
 	}
 	const partial, substring, notFound = "(no hit with every word; showing the best partial matches)", "(no hit with every word; showing the exact substring matches)", "not found in"
 	parsed, _ := time.Parse(time.RFC3339, ts)
-	if out := search("alpha"); !strings.Contains(out, parsed.Local().Format("2006-01-02 15:04")+"  user/prompt  r  [sessioni #1]") ||
+	if out := search("alpha"); !strings.Contains(out, parsed.Local().Format("2006-01-02 15:04")+"  user/prompt  project:w  [sessioni #1]") ||
 		strings.Contains(out, "no hit with every word") || strings.Contains(out, notFound) || strings.Count(out, "bravo") != 1 {
 		t.Fatalf("every word:\n%s", out)
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // settingsFor is the settings file install and uninstall write: the user settings, or with -folder that folder's
@@ -67,10 +68,28 @@ func foldersWithoutHooks(db *sql.DB, home string, w io.Writer) {
 	for rows.Next() {
 		var cwd, last string
 		var n int
-		rows.Scan(&cwd, &n, &last)
-		if inScope(cwd, string(cfg.Scope)) && !runsHome(filepath.Join(cwd, ".claude", "settings.json"), home) &&
+		if rows.Scan(&cwd, &n, &last) != nil {
+			fmt.Fprintln(w, "a folder's row cannot be read") // never the driver's error: it can quote the value (task 206)
+			continue
+		}
+		last = known(last, readable(last))
+		if !inScope(cwd, string(cfg.Scope)) {
+			continue
+		}
+		if !storedPath(cwd) { // never a settings file read at a path TRACE did not write (task 206)
+			fmt.Fprintf(w, "%s  %d  %s\n", unreadWord, n, last)
+			continue
+		}
+		if !filepath.IsAbs(cwd) || !inScope(filepath.Clean(cwd), string(cfg.Scope)) || strings.HasPrefix(strings.ReplaceAll(cwd, `\`, "/"), "//") { // Windows reads /\ and \/ as \\ too (Codex)
+			// another system's path (C:/x on Linux) would be joined as a relative one, under this process's folder; the
+			// scope is checked again on the folder as it will be read, since a . can hide an excluded one (Codex)
+			// a network or device path is never opened from a stored value: on Windows that sends the user's credentials
+			// to the share (Codex). shortcut: a project that really lives on a share is not listed; upgrade if one does.
+			continue
+		}
+		if !runsHome(filepath.Join(cwd, ".claude", "settings.json"), home) &&
 			!runsHome(filepath.Join(cwd, ".claude", "settings.local.json"), home) {
-			fmt.Fprintf(w, "%s  %d  %s\n", cwd, n, last)
+			fmt.Fprintf(w, "%s  %d  %s\n", redacted(cwd), n, last) // a path can hold a pasted token (Codex)
 		}
 	}
 }

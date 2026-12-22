@@ -24,7 +24,7 @@ func decidedBefore(in hookInput, role string, store *lazyStore) string {
 	}
 	seen := firstShow(db, in)
 	var lines []string
-	for _, r := range recallHits(recs, said) {
+	for _, r := range recallHits(readRecords(recs), said) {
 		if len(lines) < 3 && seen("rule", r.id) {
 			lines = append(lines, ruleLine(db, r))
 		}
