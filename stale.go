@@ -24,11 +24,7 @@ func staleOf(db *sql.DB, id int64) string {
 	if err != nil {
 		return ""
 	}
-	at, err := time.Parse(time.RFC3339, last)
-	if err != nil {
-		return ""
-	}
-	if quiet := clockNow().Sub(at); quiet >= staleAfter {
+	if quiet, ok := since(last); ok && quiet >= staleAfter {
 		return fmt.Sprintf(" stale: no movement for %d days", int(quiet/(24*time.Hour)))
 	}
 	return ""

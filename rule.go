@@ -40,7 +40,7 @@ func cmdRecords(o opts) error {
 		return usageError{errors.New(recordCmds[o.cmd].usage)}
 	}
 	if err := importNow(o.dbPath, o.importFn(o.cmd)); err != nil {
-		fmt.Fprintf(os.Stderr, "trace: import before %s failed, using what is stored: %v\n", o.cmd, err)
+		fmt.Fprintf(os.Stderr, "trace: import before %s failed, using what is stored: %s\n", o.cmd, shown(err))
 	}
 	db, err := openDB(o.dbPath)
 	if err != nil {

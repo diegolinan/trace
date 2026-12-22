@@ -338,6 +338,12 @@ func startAlarm(dbPath string) error {
 	return startAlone(exec.Command(exe, "alarm", "-home", activeHome, "-db", dbPath))
 }
 
+// ownMarker is whether marker is the form markerSQL writes for task id (task 162).
+func ownMarker(id int64, marker string) bool {
+	m := alarmMarker.FindString(marker)
+	return m == marker && strings.HasPrefix(m, fmt.Sprintf("trace-alarm:%d:", id))
+}
+
 // markerSQL is the SQL for a new marker of the task whose id is idExpr: trace-alarm:<id>:<nonce>. Every message the
 // alarm or its stop hook writes carries it, and the import knows them by it (SPEC A4, A9).
 func markerSQL(idExpr string) string {
@@ -387,12 +393,15 @@ func quotedTask(t dueTask, user string) string {
 // late (SPEC A3).
 const lateAfter = 2 * time.Minute
 
-// lateBy is how long after a task's time a fire at now is. Both are RFC 3339 by construction: toFire compares them as
-// text, and now is the round's clock.
+// lateBy is how long after a task's time a fire at now is, or 0 when the time is not one TRACE wrote: toFire compares
+// as text, so a hand-edited due fires, and its span would show as 2562047h (task 162).
 func lateBy(due, now string) time.Duration {
-	d, _ := time.Parse(time.RFC3339, due)
-	n, _ := time.Parse(time.RFC3339, now)
-	return n.Sub(d)
+	d, err1 := time.Parse(time.RFC3339, due)
+	n, err2 := time.Parse(time.RFC3339, now)
+	if late := n.Sub(d); err1 == nil && err2 == nil && late != math.MaxInt64 {
+		return late
+	}
+	return 0
 }
 
 // deliverer writes into one program's live sessions (SPEC A6). Everything known about a program lives in its own.

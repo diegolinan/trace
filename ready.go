@@ -311,7 +311,8 @@ func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, ho
 		var n, after int64
 		var needs, how string
 		var waits bool
-		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil || after < 0 || n < 1 || how == "unread" { // after < 0: a task it waits on is no task
+		// after < 0: a task it waits on is no task; neither a task nor words: nothing to wait on (task 162)
+		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil || after < 0 || n < 1 || how == "unread" || after == 0 && strings.TrimSpace(needs) == "" {
 			bad, parts = true, append(parts, "cannot be read") // the board shows the others beside it; every caller gets the error
 			continue
 		}

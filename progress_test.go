@@ -104,7 +104,8 @@ func TestInProgressShown(t *testing.T) {
 	if err := taskSection(db, &block, "Ana"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(block.String(), "- task 1 (story, 3 points, in progress),") {
+	// the tag ends at "," before an age or ":" before the words: this test's clock is behind the CLI's, so no age (task 162)
+	if b := block.String(); !strings.Contains(b, "- task 1 (story, 3 points, in progress),") && !strings.Contains(b, "- task 1 (story, 3 points, in progress):") {
 		t.Errorf("start block:\n%s", block.String())
 	}
 	due, err := toFire(db, "2026-11-12T10:00:00Z")

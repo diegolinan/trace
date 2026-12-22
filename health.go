@@ -263,7 +263,7 @@ func (s stamper) stamp(db *sql.DB, path string, err error) {
 		return
 	}
 	if err != nil {
-		i.ImportError, i.ImportErrorAt = clip(redacted(err.Error()), 200), s.at
+		i.ImportError, i.ImportErrorAt = clip(redacted(shown(err)), 200), s.at // never a scan error's value (task 162)
 	} else {
 		var size int64
 		db.QueryRow("select read_to_byte, coalesce(size, 0) from source_file where path = ?", path).Scan(&i.StoredTo, &size)

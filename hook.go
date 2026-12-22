@@ -130,7 +130,7 @@ func sessionStart(in hookInput, flags []string, dbPath, role, host, projects str
 	if err := importLocked(dbPath, waitFor(5*time.Second), func(db *sql.DB) error { return run(db, trigger) }); errors.Is(err, errSkipped) {
 		spawnErr = spawnImport(flags, trigger)
 	} else if err != nil {
-		fmt.Fprintln(os.Stderr, "trace: import failed, showing what is stored:", err)
+		fmt.Fprintln(os.Stderr, "trace: import failed, showing what is stored:", shown(err))
 	}
 	if err := wakeAlarm(dbPath); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: the alarm did not start:", err)

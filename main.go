@@ -465,7 +465,7 @@ func (o opts) firstImport(projects, history, scope string) error {
 // session starts, instead of a hook.
 func cmdResume(o opts) error {
 	if err := importOnce(o.dbPath, 5*time.Second, o.importFn("resume")); err != nil {
-		fmt.Fprintln(os.Stderr, "trace: import failed, showing what is stored:", err)
+		fmt.Fprintln(os.Stderr, "trace: import failed, showing what is stored:", shown(err))
 	}
 	cwd, _ := os.Getwd()
 	role := roleFor(cwd, projectRole(cwd))
@@ -554,7 +554,7 @@ func cmdRestore(o opts) error {
 // cmdSearch reads what is new first, so the live session is searchable without a per-turn hook (cass).
 func cmdSearch(o opts) error {
 	if err := importNow(o.dbPath, o.importFn("search")); err != nil {
-		fmt.Fprintln(os.Stderr, "trace: import before search failed, searching what is stored:", err)
+		fmt.Fprintln(os.Stderr, "trace: import before search failed, searching what is stored:", shown(err))
 	}
 	db, err := openReadOnly(o.dbPath)
 	if err != nil {
@@ -571,7 +571,7 @@ func cmdSearch(o opts) error {
 // cmdShow opens a search hit with what was said around it (SPEC Q3), after reading what is new.
 func cmdShow(o opts) error {
 	if err := importNow(o.dbPath, o.importFn("show")); err != nil {
-		fmt.Fprintln(os.Stderr, "trace: import before show failed, showing what is stored:", err)
+		fmt.Fprintln(os.Stderr, "trace: import before show failed, showing what is stored:", shown(err))
 	}
 	db, err := openReadOnly(o.dbPath)
 	if err != nil {
@@ -750,10 +750,10 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 		db.Exec("insert into unmapped(signature, count, last_seen) values (?, ?, ?) on conflict(signature) do update set count = count + excluded.count, last_seen = excluded.last_seen", sig, n, start)
 	}
 	if err := activeTime(db, im.touched); err != nil {
-		errs = append(errs, err.Error())
+		errs = append(errs, shown(err))
 	}
 	if err := errors.Join(markNotTypedByUser(db), markExcluded(db)); err != nil {
-		errs = append(errs, err.Error())
+		errs = append(errs, shown(err))
 	}
 	msg := strings.Join(errs, "\n")
 	db.Exec("update ingest_run set ended_at = ?, files_seen = ?, events_added = ?, error = nullif(?, '') where id = ?",
@@ -773,11 +773,11 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 func (im *importer) importClaude(projects, history, archive, scope string) ([]string, []string) {
 	files, results, err := transcriptFiles(projects, scope)
 	if err != nil {
-		return files, []string{err.Error()}
+		return files, []string{shown(err)}
 	}
 	var errs []string
 	if err := keepResults(projects, archive, results); err != nil {
-		errs = append(errs, err.Error())
+		errs = append(errs, shown(err))
 	}
 	errs = append(errs, im.importTranscripts(files, history)...)
 	return files, append(errs, im.importHistory(history)...)
@@ -792,8 +792,8 @@ func (im *importer) importTranscripts(files []string, history string) []string {
 		}
 		err := im.importFile(f, "claude-code")
 		if err != nil {
-			errs = append(errs, err.Error())
-			im.db.Exec("update source_file set last_error = ? where path = ?", err.Error(), f)
+			errs = append(errs, shown(err))
+			im.db.Exec("update source_file set last_error = ? where path = ?", shown(err), f)
 		}
 		im.beats.stamp(im.db, f, err) // SPEC Y1
 	}
@@ -810,7 +810,7 @@ func (im *importer) importHistory(history string) []string {
 		return []string{history + " is a folder, not Claude Code's prompt log"}
 	}
 	if err := im.importFile(history, "prompt-log"); err != nil {
-		return []string{err.Error()}
+		return []string{shown(err)}
 	}
 	return nil
 }
@@ -821,12 +821,12 @@ func (im *importer) importAllCodex(codex string) ([]string, []string) {
 	files := codexFiles(codex)
 	for _, f := range files {
 		if err := im.importCodex(f); err != nil {
-			errs = append(errs, err.Error())
-			im.db.Exec("update source_file set last_error = ? where path = ?", err.Error(), f)
+			errs = append(errs, shown(err))
+			im.db.Exec("update source_file set last_error = ? where path = ?", shown(err), f)
 		}
 	}
 	if err := codexNames(im.db, codex); err != nil {
-		errs = append(errs, err.Error())
+		errs = append(errs, shown(err))
 	}
 	return files, errs
 }
@@ -936,7 +936,7 @@ func stats(db *sql.DB, home string) error {
 	q := func(title, sql string) {
 		rows, err := db.Query(sql)
 		if err != nil {
-			fmt.Println(title, "error:", err)
+			fmt.Println(title, "error:", shown(err))
 			return
 		}
 		defer rows.Close()

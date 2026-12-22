@@ -114,11 +114,13 @@ func boardRead(db *sql.DB) (boardData, error) {
 	}
 	d := boardData{When: showAt(now, time.Local)}
 	var due, zone string
-	if err := db.QueryRow(`select s.goal, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s left join task r on r.id = s.review_task
-		where s.closed_at is null`).Scan(&d.SprintGoal, &due, &zone); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var review sql.NullInt64
+	if err := db.QueryRow(`select s.goal, r.id, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s `+reviewJoin+`
+		where s.closed_at is null`).Scan(&d.SprintGoal, &review, &due, &zone); err == nil {
+		d.SprintDue = sprintEnd(review, due, zone)
+	} else if !errors.Is(err, sql.ErrNoRows) { // no sprint: no end
 		return boardData{}, err
 	}
-	d.SprintDue = dueText(due, zone, "")
 	for _, c := range all {
 		// one bad row shows as "cannot be read" beside the others and the board still opens; task start stays blocked
 		if c.Waits, err = unmetConditions(db, c.ID, boardCondition); err != nil && !errors.Is(err, errUnread) {
@@ -278,7 +280,9 @@ func boardCondition(n, after int64, needs, how string, waits bool) string {
 
 // boardCriteria is every criterion of done of a task, in order, met or not.
 func boardCriteria(db *sql.DB, id int64) []boardCriterion {
-	rows, err := db.Query(`select done_when, met_at is not null from task_condition where task_id = ? and done_when is not null order by n`, id)
+	// numbered past the count (a hand edit), task done refuses it: shown so, never as met (task 162)
+	rows, err := db.Query(`select typeof(n) = 'integer' and n between 1 and (select count(*) from task_condition k where k.task_id = c.task_id), done_when, met_at is not null
+		from task_condition c where task_id = ? and done_when is not null order by n`, id)
 	if err != nil {
 		return nil
 	}
@@ -286,7 +290,10 @@ func boardCriteria(db *sql.DB, id int64) []boardCriterion {
 	var out []boardCriterion
 	for rows.Next() {
 		var c boardCriterion
-		rows.Scan(&c.Text, &c.Met)
+		var numbered bool
+		if err := rows.Scan(&numbered, &c.Text, &c.Met); err != nil || !numbered {
+			c = boardCriterion{Text: "cannot be read"}
+		}
 		out = append(out, c)
 	}
 	return out

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -134,6 +135,17 @@ func distance(d time.Duration) string {
 		return hoursMinutes(-d) + " ago"
 	}
 	return "in " + hoursMinutes(d)
+}
+
+// since is how long ago a stored time was, unrounded (a caller rounds to show it, and compares before); false when
+// TRACE did not write it (a hand edit) or a Duration cannot hold the span, which would show as 2562047h (task 162).
+func since(at string) (time.Duration, bool) {
+	t, err := time.Parse(time.RFC3339, at)
+	d := clockNow().Sub(t)
+	if err != nil || d < 0 || d == math.MaxInt64 { // a time ahead of the clock has no age either (Codex)
+		return 0, false
+	}
+	return d, true
 }
 
 // hoursMinutes is a whole number of minutes as 12h, 13h30m or 45m.

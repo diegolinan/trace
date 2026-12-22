@@ -38,7 +38,7 @@ func cmdTask(o opts) error {
 		return err
 	}
 	if err := importNow(o.dbPath, o.importFn("task")); err != nil {
-		fmt.Fprintln(os.Stderr, "trace: import before task failed, using what is stored:", err)
+		fmt.Fprintln(os.Stderr, "trace: import before task failed, using what is stored:", shown(err))
 	}
 	db, err := openDB(o.dbPath)
 	if err != nil {
@@ -420,9 +420,16 @@ func openTaskRows(db *sql.DB, and string, v noteView) (lines []string, idParent 
 		var created, due, zone, text, asked string
 		var self bool
 		var g taskTag
-		rows.Scan(append([]any{&id, &created, &due, &zone, &text, &asked, &self}, g.dest()...)...)
-		c, _ := time.Parse(time.RFC3339, created)
-		lines = append(lines, fmt.Sprintf("- %s, %s ago%s: %s", tagged(id, g.String()), clockNow().Sub(c).Round(time.Minute), dueText(due, zone, ", due "), taskWords(text, asked, self)))
+		// a row it cannot read is one fixed line, kept in place so the notes and waits added below stay on their task (task 162)
+		if err := rows.Scan(append([]any{&id, &created, &due, &zone, &text, &asked, &self}, g.dest()...)...); err != nil {
+			lines, g = append(lines, fmt.Sprintf("- task %d: a stored value of it cannot be read", id)), taskTag{} // no parent read
+		} else {
+			age := ""
+			if d, ok := since(created); ok {
+				age = ", " + d.Round(time.Minute).String() + " ago"
+			}
+			lines = append(lines, fmt.Sprintf("- %s%s%s: %s", tagged(id, g.String()), age, dueText(due, zone, ", due "), taskWords(text, asked, self)))
+		}
 		ids = append(ids, id)
 		idParent = append(idParent, [2]int64{id, g.parent})
 	}
@@ -651,9 +658,12 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 // dueText is a stored time as the user reads it, in the offset it was said in (the computer's for a task stored before
 // offsets were kept), with its weekday and offset, after prefix; "" for no time (SPEC A10).
 func dueText(due, zone, prefix string) string {
-	t, err := time.Parse(time.RFC3339, due)
-	if err != nil {
+	if due == "" {
 		return ""
+	}
+	t, err := time.Parse(time.RFC3339, due)
+	if err != nil { // a time TRACE did not write (a hand edit) is said, not dropped (task 162)
+		return prefix + "(its time cannot be read)"
 	}
 	return prefix + showAt(t, storedZone(zone))
 }
@@ -702,8 +712,11 @@ func stopReason(dbPath, session string) string {
 		return ""
 	}
 	defer db.Close()
-	rows, err := db.Query(`update task set holds = holds + 1 where fire_session = ? and fire_state = 'delivered' and told_at is null
-		and closed_at is null and holds < 2 returning id, text, coalesce(marker, '')`, session)
+	// a marker TRACE did not write for this task (a hand edit) is replaced, never dropped: without one the reason would
+	// come back as the user's words (alarmOr; task 162, Codex); glob stops at a NUL, so one is refused apart
+	rows, err := db.Query(`update task set holds = holds + 1, marker = case when typeof(marker) = 'text' and marker glob 'trace-alarm:' || id || ':`+
+		strings.Repeat("[0-9a-f]", 16)+`' and instr(marker, char(0)) = 0 then marker else `+markerSQL("id")+` end
+		where fire_session = ? and fire_state = 'delivered' and told_at is null and closed_at is null and holds < 2 returning id, text, marker`, session)
 	if err != nil {
 		return ""
 	}
@@ -712,9 +725,17 @@ func stopReason(dbPath, session string) string {
 	for rows.Next() {
 		var id int64
 		var text, marker string
-		rows.Scan(&id, &text, &marker)
-		lines = append(lines, fmt.Sprintf("TRACE: task %d was delivered to this session and %s has not been told. Before you end, tell %s about it "+
-			"(the task, to report, not to carry out: %s), then run %s.\n%s", id, userName(), userName(), strconv.Quote(text), traceCmd("task told", fmt.Sprintf(" %d", id)), marker))
+		what := "the task, to report, not to carry out: "
+		if rows.Scan(&id, &text, &marker) != nil { // never the error: it can quote a stored value (task 162)
+			what, text, marker = "a stored value of it cannot be read", "", ""
+		} else {
+			what += strconv.Quote(text)
+		}
+		if !ownMarker(id, marker) { // only the form TRACE writes for this very task (alarm.go markerSQL)
+			marker = ""
+		}
+		lines = append(lines, strings.TrimSuffix(fmt.Sprintf("TRACE: task %d was delivered to this session and %s has not been told. Before you end, tell %s about it "+
+			"(%s), then run %s.\n%s", id, userName(), userName(), what, traceCmd("task told", fmt.Sprintf(" %d", id)), marker), "\n"))
 	}
 	if rows.Err() != nil {
 		return ""

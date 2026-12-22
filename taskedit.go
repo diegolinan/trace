@@ -166,9 +166,15 @@ func taskShow(db *sql.DB, args []string, w io.Writer) error {
 	defer rows.Close()
 	for rows.Next() {
 		var at, note string
-		rows.Scan(&at, &note)
-		added, _ := time.Parse(time.RFC3339, at)
-		lines = append(lines, "- "+added.In(time.Local).Format(atLayout)+" "+note)
+		if rows.Scan(&at, &note) != nil {
+			lines = append(lines, "- (a note of it cannot be read)") // never the driver's error: it quotes the value (task 162)
+			continue
+		}
+		when := "(its time cannot be read)"
+		if added, err := time.Parse(time.RFC3339, at); err == nil {
+			when = added.In(time.Local).Format(atLayout)
+		}
+		lines = append(lines, "- "+when+" "+note)
 	}
 	if err := rows.Err(); err != nil {
 		return err

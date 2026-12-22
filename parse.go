@@ -425,7 +425,7 @@ func clip(s string, n int) string {
 }
 
 // alarmMarker is on every message the alarm or its stop hook writes (SPEC A4, A9).
-var alarmMarker = regexp.MustCompile(`trace-alarm:[0-9]+:[0-9a-f]{16}`)
+var alarmMarker = regexp.MustCompile(`trace-alarm:-?[0-9]+:[0-9a-f]{16}`) // -: a hand edit can make an id negative (Codex, 162)
 
 // alarmOr is e, or the alarm's message when e is words that reached the session from outside and carry a marker (SPEC
 // A9), in whatever shape the program stored them: typed or queued, a command, a relay, a peer's hand-back, injected
