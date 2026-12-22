@@ -72,23 +72,27 @@ func doctor(db *sql.DB, w io.Writer) (int, error) {
 			return found, fmt.Errorf("%s.%s cannot be read: %w", d.table, d.column, err)
 		}
 	}
-	rows, err := tx.Query(`select id from task where id < 0 order by id`)
-	if err != nil {
+	queries := []string{`select 'task ' || id || ': its id is negative, so commands read it as a flag' from task where id < 0 order by id`}
+	var linked bool // doctor never migrates: a store without review_of is told so, its other checks kept (Codex)
+	if err := tx.QueryRow(`select count(*) from pragma_table_xinfo('task') where name = 'review_of' collate nocase`).Scan(&linked); err != nil { // as SQLite names columns
 		return found, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return found, err
-		}
-		found++
-		if _, err := fmt.Fprintf(w, "task %d: its id is negative, so commands read it as a flag\n", id); err != nil {
-			return found, err
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if linked { // a sprint and its review name each other (task 205): a link broken from either side, in any sprint
+		queries = append(queries,
+			`select 'sprint ' || s.id || ': its review is not its own' from sprint s `+reviewJoin+` where r.id is null order by s.id`,
+			`select 'task ' || t.id || case when exists (select 1 from sprint s where s.id = t.review_of and typeof(t.review_of) = 'integer')
+					then ': it is the review of sprint ' || t.review_of || ', which names another' else ': it is the review of no sprint there is' end from task t
+				where t.review_of is not null and not exists (select 1 from sprint s where s.id = t.review_of and typeof(t.review_of) = 'integer' and s.review_task = t.id and typeof(s.review_task) = 'integer')
+				order by t.id`)
+	} else if _, err := fmt.Fprintln(w, "Sprint ownership not checked: this store has no review_of column. Run a TRACE task command, then rerun doctor."); err != nil {
 		return found, err
+	}
+	for _, q := range queries {
+		n, err := doctorLines(tx, q, w)
+		found += n
+		if err != nil {
+			return found, err
+		}
 	}
 	if found == 0 {
 		_, err = fmt.Fprintln(w, "no findings")
@@ -96,6 +100,27 @@ func doctor(db *sql.DB, w io.Writer) (int, error) {
 		_, err = fmt.Fprintf(w, "%d findings; nothing changed: repair them by hand\n", found)
 	}
 	return found, err
+}
+
+// doctorLines writes each line a finding query returns and counts them.
+func doctorLines(tx *sql.Tx, query string, w io.Writer) (int, error) {
+	rows, err := tx.Query(query)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return n, err
+		}
+		n++
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return n, err
+		}
+	}
+	return n, rows.Err()
 }
 
 // cmdDoctor runs doctor on the store read-only: exit 0 with no findings, 3 with some, 1 when it cannot read.

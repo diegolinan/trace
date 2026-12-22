@@ -115,7 +115,7 @@ func boardRead(db *sql.DB) (boardData, error) {
 	d := boardData{When: showAt(now, time.Local)}
 	var due, zone string
 	var review sql.NullInt64
-	if err := db.QueryRow(`select s.goal, r.id, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s `+reviewJoin+`
+	if err := db.QueryRow(`select s.goal, r.id, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s `+reviewJoinOf(db)+`
 		where s.closed_at is null`).Scan(&d.SprintGoal, &review, &due, &zone); err == nil {
 		d.SprintDue = sprintEnd(review, due, zone)
 	} else if !errors.Is(err, sql.ErrNoRows) { // no sprint: no end

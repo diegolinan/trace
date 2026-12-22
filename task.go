@@ -147,18 +147,18 @@ func taskAddWake(db *sql.DB, dbPath string, t newTask) error {
 // taskAdd is addTask in one write transaction, so the parent it checks is still open when the task is stored; a failed
 // write of the confirmation is no error, which would skip the alarm's start.
 func taskAdd(db *sql.DB, t newTask, w io.Writer) error {
-	return checkedTx(db, w, func(w io.Writer) error { return addTask(db, t, w) })
+	return checkedTx(db, w, func(w io.Writer) error { _, err := addTask(db, t, w); return err })
 }
 
 // addTask stores an open task tied to the message that asked for it (none with -self) and to the session that ran the
-// command, and prints its id and the time as understood.
-func addTask(db *sql.DB, t newTask, w io.Writer) error {
+// command, prints its id and the time as understood, and returns the id.
+func addTask(db *sql.DB, t newTask, w io.Writer) (int64, error) {
 	if strings.TrimSpace(t.text) == "" {
-		return errors.New(`task add needs -text "<what>"; nothing stored`)
+		return 0, errors.New(`task add needs -text "<what>"; nothing stored`)
 	}
 	done, err := checkAfter(db, t.conds)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	level := t.level
 	if level == "" && t.under == "" && (t.kind != "" || t.points != 0) {
@@ -166,24 +166,24 @@ func addTask(db *sql.DB, t newTask, w io.Writer) error {
 	}
 	level, parent, err := placeTask(db, level, t.under, t.kind == "" && t.points == 0 && !t.due.IsZero())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if level != "epic" && parent == 0 && t.due.IsZero() {
 		if err := needsParent(db, "nothing stored", 0); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if err := sized(level, t.kind, t.points); err != nil {
-		return fmt.Errorf("%v; nothing stored", err)
+		return 0, fmt.Errorf("%v; nothing stored", err)
 	}
 	for _, c := range t.conds { // T33: the parent closes only after the new task, so the task cannot wait on it
 		if c.after == 0 || parent == 0 || done[c.after] { // a done task is met at once: nothing to wait on (ee738e13)
 			continue
 		}
 		if loop, err := dependsOn(db, c.after, parent); err != nil {
-			return err
+			return 0, err
 		} else if loop {
-			return fmt.Errorf("-after %d: that task depends on task %d, which this one goes under, so it would wait on itself; nothing stored", c.after, parent)
+			return 0, fmt.Errorf("-after %d: that task depends on task %d, which this one goes under, so it would wait on itself; nothing stored", c.after, parent)
 		}
 	}
 	at, zone := dueZone(t.due)
@@ -191,18 +191,18 @@ func addTask(db *sql.DB, t newTask, w io.Writer) error {
 		values (?1, nullif(?2, ''), nullif(?6, ''), ?3, case when ?3 then null else `+newestTyped("?5")+` end, ?4, nullif(?5, ''), ?7, nullif(?8, 0), nullif(nullif(?9, ''), 'story'), nullif(?10, 0), `+rankSQL+`, nullif(?11, ''))`,
 		redacted(t.text), at, t.self, clockNow().UTC().Format(time.RFC3339), callerSession(db), zone, level, parent, t.kind, t.points, t.every)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	id, _ := res.LastInsertId()
 	if err := addConditions(db, id, t.conds, done); err != nil {
-		return err
+		return 0, err
 	}
 	echo := ""
 	if at != "" {
 		echo = ", due " + addEcho(t.due, storedZone(zone), clockNow(), time.Local, t.repeated)
 	}
 	fmt.Fprintf(w, "task %d added%s\n", id, echo)
-	return refine(db, id, t.text, t.points, w) // SPEC T15a
+	return id, refine(db, id, t.text, t.points, w) // SPEC T15a
 }
 
 // callerSession is the session that ran this command (SPEC A5): the id its program gives a command, otherwise S1's

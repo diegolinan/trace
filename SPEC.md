@@ -612,12 +612,15 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
 - **T35. `trace doctor` names what TRACE did not write, and repairs nothing.** It reads the store read-only and
   prints one line per finding: a stored time of a task, a condition, a note or a link that is not text in RFC 3339
   UTC to the second as TRACE writes it (an offset, '', a BLOB, '2026', 31 February), and a negative task id, which
-  every command reads as a flag. A row is named by its ids (`task 2, condition 1: met_at ...`), a reference shown only
+  every command reads as a flag, and a sprint and its review that do not name each other (T18), from either side. A
+  row is named by its ids (`task 2, condition 1: met_at ...`), a reference shown only
   when it is an integer, never by its value; NULL is no finding. It ends with the count, and exits 0 with none, 3 with
   some, 1 when it cannot read. Repair is by hand: such values come from outside TRACE's writers, where no repair can
   know what was meant, and what a met_at of '' means is the user's call. `-at` refuses a time whose UTC instant falls
-  outside the years 0 to 9999, or is Go's zero time (stored as no time), so TRACE never writes one itself. Tests: `TestDoctorNamesWhatTraceDidNotWrite`,
-  `TestAtPastYear9999InUTCIsRefused`.
+  outside the years 0 to 9999, or is Go's zero time (stored as no time), so TRACE never writes one itself. Doctor
+  never migrates: on a store with no review_of column it says sprint ownership was not checked and keeps its other
+  checks and exit codes. Tests: `TestDoctorNamesWhatTraceDidNotWrite`, `TestAtPastYear9999InUTCIsRefused`,
+  `TestDoctorOnAStoreWithoutReviewOf`.
 - **T12.** Closing a parent. `task done <id>` and `task drop <id>` refuse while a task directly under it is open:
   they print each open child as `task <n> (<level>): "<words>"`, exit 1 and change nothing. The agent then asks
   the user about each pending thing by what it is, never by its level or id ("quedó pendiente X, ¿lo hacemos
@@ -703,10 +706,20 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   user: done, back to the backlog, or into a next sprint, recorded with the user's words; `trace task sprint close`
   ends it, closing its review as done if it is still open (a task `-after` the review is met, as with `task done`), and
   refuses as `task done` does while a criterion of that open review is unmet or a task under it is open; a review
-  already closed (dropped) is left as it is and holds nothing. Opening counts the stories stored, an
+  already closed (dropped) is left as it is and holds nothing. The sprint and its review name each other, both written
+  in the transaction that opens it: the review is the sprint's own only when the two agree and it is a self task, so
+  a pointer edited by hand, even to a task with the review's words, leaves the review unreadable and closes nothing,
+  and a rewritten text or goal leaves it the sprint's own (task 205). A sprint stored before the link gets it only when
+  its review passes the older check (an integer review_task held by no other sprint, a self task with the review's
+  words, created no later than the sprint opened), no self task with those words lies outside the pairs that pass it
+  (which a redirect to a twin leaves), and it keeps the order of the other such reviews (each is added just before
+  its sprint, which a swap breaks). An unrelated reminder with a review's words refuses a legitimate review too, left
+  unreadable for repair by hand rather than guessed, as is a pair whose times a clock set back reversed. Coordinated
+  edits that preserve all of these remain indistinguishable from legitimate ownership, to doctor too. Opening counts the stories stored, an
   id given twice once. With no sprint the board is kanban (T16). Tests: `TestSprintOpen`, `TestSprintRefusals`,
   `TestSprintLiftsWIP`, `TestSprintShown`, `TestSprintEndFires`, `TestSprintClose`, `TestRelevelOutOfSprint`,
-  `TestSprintCloseChecksTheReview`, `TestSprintOpenCountsEachStoryOnce`.
+  `TestSprintCloseChecksTheReview`, `TestSprintOpenCountsEachStoryOnce`, `TestSprintCloseRefusesATwinReview`,
+  `TestSprintReviewSurvivesARewrittenText`, `TestReviewOfBackfillsOnlySoundSprints`, `TestReviewOfBackfillRefusesTwins`.
 
 T19 to T22 were a scrum master: a separate agent that ran the board in the background. Two replays of real sessions
 failed it, so it was removed on 2026-11-18 and the working agent runs the board alone (T10 to T18). In test 6 it

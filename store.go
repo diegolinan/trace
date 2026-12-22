@@ -484,10 +484,12 @@ func addColumns(db *sql.DB) error {
 		{"alter table task add column stopped_at text", nil},                                // back to to do, the last time (T16)
 		{"alter table task add column stopped_session text", nil},                           // the session that stopped it (T16)
 		{"alter table task add column rank integer", fillWith("update task set rank = id")}, // the order among siblings (T17); before it, oldest first
-		{"alter table task add column sprint_id integer", nil},
+		{"alter table task add column sprint_id integer", nil}, // the sprint a story is in (T18)
 		{"alter table task add column every text", nil},   // the interval a repeating task comes back at: day, week, <n>d, <n>h (T32)
 		{"alter table rule add column reading text", nil}, // the agent's reading of a short answer (D1b)
-		{"alter table rule add column about text", nil},   // the files or commands a record is about, a regexp (D11)                              // the sprint a story is in (T18)
+		{"alter table rule add column about text", nil},   // the files or commands a record is about, a regexp (D11)
+		// The sprint a review belongs to (T18, task 205), filled for sprints from before it by legacyLinks.
+		{"alter table task add column review_of integer", fillWith(`with ` + legacyLinks + ` update task set review_of = (select sprint from linked where review = task.id)`)},
 	} {
 		if err := addColumn(db, c.alter, c.fill); err != nil {
 			return err

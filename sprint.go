@@ -85,15 +85,27 @@ func sprintOpen(db *sql.DB, ids []string, t newTask, w io.Writer) error {
 		return fmt.Errorf("%v; nothing stored", err)
 	}
 	var added strings.Builder
-	if err := addTask(db, newTask{text: "review the sprint: " + t.text, due: t.due, self: true, repeated: t.repeated}, &added); err != nil {
+	review, err := addTask(db, newTask{text: "review the sprint: " + t.text, due: t.due, self: true, repeated: t.repeated}, &added)
+	if err != nil {
 		return err
 	}
-	res, err := db.Exec(`insert into sprint(goal, review_task, opened_at, opened_session) values (?, (select max(id) from task), ?, nullif(?, ''))`,
-		redacted(t.text), clockNow().UTC().Format(time.RFC3339), callerSession(db))
+	// the id the insert gave, not max(id): past an id edited to the largest, SQLite picks a lower free one (Codex)
+	res, err := db.Exec(`insert into sprint(goal, review_task, opened_at, opened_session) values (?, ?, ?, nullif(?, ''))`,
+		redacted(t.text), review, clockNow().UTC().Format(time.RFC3339), callerSession(db))
 	if err != nil {
 		return err
 	}
 	sprint, _ := res.LastInsertId()
+	if _, err := db.Exec(`update task set review_of = ? where id = ?`, sprint, review); err != nil {
+		return err
+	}
+	// the link must read back as close reads it: a review_of column edited to TEXT stores '1', which it refuses (Codex)
+	var linked bool
+	if err := db.QueryRow(`select r.id is not null from sprint s `+reviewJoin+` where s.id = ?`, sprint).Scan(&linked); err != nil {
+		return err
+	} else if !linked {
+		return errors.New("the sprint's review cannot be linked to it: the store's review_of column is not as TRACE made it; nothing stored")
+	}
 	for _, id := range ids {
 		if _, err := db.Exec(`update task set sprint_id = ? where id = ?`, sprint, id); err != nil {
 			return err
@@ -222,12 +234,40 @@ func sprintClose(db *sql.DB, w io.Writer) error {
 	return nil
 }
 
-// reviewJoin joins sprint s to its review r only when r is what sprintOpen wrote for it: review_task an integer, r a
-// self task titled 'review the sprint: ' and the goal, and held by no other sprint, so an edited review_task neither
-// closes another task nor lends its time (task 162, Codex). A consistency check, not proof: a self task with the very
-// same text would still pass (story 205).
-const reviewJoin = `left join task r on r.id = s.review_task and typeof(s.review_task) = 'integer' and r.self = 1 and r.text = 'review the sprint: ' || s.goal
-	and not exists (select 1 from sprint o where o.review_task = s.review_task and o.id != s.id)`
+// reviewJoin joins sprint s to its review r only when each names the other, as sprintOpen wrote them, and r is a self
+// task: an edited review_task neither closes another task, even one with the review's words, nor lends its time, and
+// a rewritten text or goal leaves the review its own (tasks 162, 205, Codex).
+const reviewJoin = `left join task r on r.id = s.review_task and typeof(s.review_task) = 'integer' and r.review_of = s.id and typeof(r.review_of) = 'integer' and r.self = 1
+	and not exists (select 1 from task c where c.review_of = s.id and typeof(c.review_of) = 'integer' and c.id != r.id)` // '01' in a TEXT column is no id; two claims, none (Codex)
+
+// legacyLinks names, as the table linked(sprint, review), the reviews a store from before review_of gives their
+// sprints, in steps (task 205, Codex): old is what passes 162's check; a candidate is an old pair with no self task of
+// its review's words outside old, which a redirect to a twin leaves; a candidate is linked when its review keeps the
+// other candidates' order, as sprintOpen adds each review just before its sprint, which a swap breaks.
+const legacyLinks = `old(sprint, review) as (select s.id, s.review_task from sprint s join task r on r.id = s.review_task
+		where typeof(s.review_task) = 'integer' and r.self = 1 and r.text = 'review the sprint: ' || s.goal
+		and r.created_at <= s.opened_at -- sprintOpen adds the review just before its sprint (Codex), both as TRACE writes them (UTC to the second), so text order is time order
+		and strftime('%Y-%m-%dT%H:%M:%SZ', r.created_at, '+0 seconds') = r.created_at and strftime('%Y-%m-%dT%H:%M:%SZ', s.opened_at, '+0 seconds') = s.opened_at -- the modifier normalizes hour 24 (Codex)
+		and length(r.created_at) = 20 and length(s.opened_at) = 20 -- a year below 0 round-trips too (Codex)
+		and not exists (select 1 from sprint o where o.review_task = s.review_task and o.id != s.id)),
+	candidate(sprint, review) as (select o.sprint, o.review from old o join task r on r.id = o.review
+		where not exists (select 1 from task x where x.id != r.id and x.self = 1 and x.text = r.text and x.id not in (select review from old))),
+	linked(sprint, review) as (select c.sprint, c.review from candidate c
+		where not exists (select 1 from candidate d where d.sprint != c.sprint and (d.sprint < c.sprint) != (d.review < c.review)))`
+
+// legacyReviewJoin is the migration's own link, for what reads a store an older TRACE left without review_of before
+// a writer migrates it (the start block, the board); sprint close always runs on a migrated store (Codex).
+const legacyReviewJoin = `left join task r on r.id = s.review_task and s.id = (with ` + legacyLinks + ` select sprint from linked where review = r.id)`
+
+// reviewJoinOf is reviewJoin, or legacyReviewJoin on a store with no review_of yet.
+func reviewJoinOf(db *sql.DB) string {
+	var linked bool
+	// only a column known absent weakens the check: a failed look keeps the strict one (Codex)
+	if err := db.QueryRow(`select count(*) from pragma_table_xinfo('task') where name = 'review_of' collate nocase`).Scan(&linked); err == nil && !linked {
+		return legacyReviewJoin
+	}
+	return reviewJoin
+}
 
 // sprintEnd is when the open sprint ends, its review's time, or why there is none: its review is not its own, or has
 // no time (task at took it away), never a blank (Codex).
@@ -246,7 +286,7 @@ func sprintSection(db *sql.DB, w io.Writer) {
 	var sprint int64
 	var review sql.NullInt64
 	var goal, due, zone, end string
-	if err := db.QueryRow(`select s.id, s.goal, r.id, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s `+reviewJoin+`
+	if err := db.QueryRow(`select s.id, s.goal, r.id, coalesce(r.due, ''), coalesce(r.zone, '') from sprint s `+reviewJoinOf(db)+`
 		where s.closed_at is null`).Scan(&sprint, &goal, &review, &due, &zone); errors.Is(err, sql.ErrNoRows) {
 		return
 	} else if err != nil {
