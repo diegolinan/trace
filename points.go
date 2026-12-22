@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -60,9 +61,10 @@ func readPoints(s string) (int, error) {
 	return n, nil
 }
 
-// openSize is an open task's level, kind ("" for story or none) and points (0 for none).
+// openSize is an open task's level, kind ("" for story or none) and points (0 for none, -1 for points stored not as a
+// number, which keptSize refuses and task points replaces: task 161).
 func openSize(db *sql.DB, id string) (level, kind string, points int, err error) {
-	err = db.QueryRow(`select level, coalesce(kind, ''), coalesce(points, 0) from task where id = ? and closed_at is null`, id).Scan(&level, &kind, &points)
+	err = db.QueryRow(`select level, coalesce(kind, ''), case when points is null then 0 when typeof(points) = 'integer' then points else -1 end from task where id = ? and closed_at is null`, id).Scan(&level, &kind, &points)
 	if err != nil {
 		err = fmt.Errorf("task %s is not an open task", id)
 	}
@@ -153,20 +155,28 @@ func pointsText(n int) string {
 func taskSizes(db *sql.DB, w io.Writer) error {
 	rows, err := db.Query(`select id, points, coalesce(kind, 'story'), text, coalesce(started_at, created_at), closed_at,
 		case when started_at is null then 'added' else 'started' end from task
-		where level = 'story' and closed_how = 'done' and points in (1, 2, 3, 5, 8, 13) order by closed_at desc, id desc limit 20`)
+		where level = 'story' and closed_how = 'done' and closed_at is not null and points in (1, 2, 3, 5, 8, 13) order by cast(closed_at as text) desc, id desc`) // a blob sorts above every text
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	var lines []string
-	for rows.Next() {
+	for len(lines) < 20 && rows.Next() { // 20 it can read: malformed rows do not use them up
 		var id int64
 		var points int
 		var kind, text, created, closed, from string
-		rows.Scan(&id, &points, &kind, &text, &created, &closed, &from)
-		c, _ := time.Parse(time.RFC3339, created)
-		d, _ := time.Parse(time.RFC3339, closed)
+		if rows.Scan(&id, &points, &kind, &text, &created, &closed, &from) != nil {
+			continue // a row it cannot read is no size to estimate against (task 161)
+		}
+		c, err1 := time.Parse(time.RFC3339, created)
+		d, err2 := time.Parse(time.RFC3339, closed)
+		if err1 != nil || err2 != nil || d.Before(c) || d.Sub(c) == time.Duration(math.MaxInt64) {
+			continue // a time it cannot read, or a span a Duration cannot hold, would show ~292 years (task 161)
+		}
 		lines = append(lines, fmt.Sprintf("- task %d (%s, %s): %q, %s from %s to done", id, known(kind, storedKind(kind)), pointsText(points), clip(text, 300), d.Sub(c).Round(time.Minute), from))
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	if len(lines) == 0 {
 		lines = []string{"No story closed as done with points yet."}

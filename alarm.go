@@ -51,7 +51,7 @@ const dueSQL = `select t.id, coalesce(t.added_session, ''), t.due, coalesce(t.zo
 		left join event e on e.id = t.asked_event left join task p on p.id = t.parent_id`
 
 func toFire(db *sql.DB, now string) ([]dueTask, error) {
-	rows, err := db.Query(dueSQL+` where t.closed_at is null and t.announced_at is null and t.due <= ? order by t.id`, now)
+	rows, err := db.Query(dueSQL+` where t.closed_at is null and t.announced_at is null and cast(t.due as text) <= ? order by t.id`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func toFire(db *sql.DB, now string) ([]dueTask, error) {
 				return nil
 			}
 			_, err := db.Exec(`update task set announced_at = ?1, fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
-				where id = ?2 and announced_at is null and closed_at is null and due = ?3 and cast(coalesce(zone, '') as text) = ?4`, now, t.id, t.due, t.zone)
+				where id = ?2 and announced_at is null and closed_at is null and cast(due as text) = ?3 and cast(coalesce(zone, '') as text) = ?4`, now, t.id, t.due, t.zone)
 			return err
 		})
 	}
@@ -104,7 +104,7 @@ func fire(db *sql.DB, now string, t dueTask, to *liveTarget, why string) error {
 	}
 	var marker string
 	err := db.QueryRow(`update task set announced_at = ?1, fire_state = 'delivering', fire_session = ?2, marker = `+markerSQL("id")+`
-		where id = ?3 and closed_at is null and announced_at is null and due = ?4 and cast(coalesce(zone, '') as text) = ?5 returning marker`,
+		where id = ?3 and closed_at is null and announced_at is null and cast(due as text) = ?4 and cast(coalesce(zone, '') as text) = ?5 returning marker`,
 		now, target, t.id, t.due, t.zone).Scan(&marker)
 	if err == sql.ErrNoRows {
 		return nil

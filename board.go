@@ -93,9 +93,9 @@ func boardRead(db *sql.DB) (boardData, error) {
 		where c.parent_id = t.id and coalesce(c.closed_how, '') != 'drop'), 0) when coalesce(t.points, 0) not in (0, 1, 2, 3, 5, 8, 13) then -1 else coalesce(t.points, 0) end,
 		case when typeof(t.parent_id) = 'integer' then t.parent_id else 0 end, t.text,
 		coalesce(e.text, ''), t.self, coalesce(t.due, ''), coalesce(t.zone, ''), t.started_at is not null, coalesce(t.closed_how, ''),
-		t.told_at is null, coalesce(t.sprint_id = (select id from sprint where closed_at is null), 0)
-		from task t left join event e on e.id = t.asked_event where t.closed_at is null or t.closed_at >= ?
-		order by t.closed_at is not null, t.closed_at desc, t.rank, t.id`, since)
+		t.closed_at is not null, t.told_at is null, coalesce(t.sprint_id = (select id from sprint where closed_at is null), 0)
+		from task t left join event e on e.id = t.asked_event where t.closed_at is null or cast(t.closed_at as text) >= ?
+		order by t.closed_at is not null, cast(t.closed_at as text) desc, t.rank, t.id`, since) // a blob sorts above every text
 	if err != nil {
 		return boardData{}, err
 	}
@@ -139,8 +139,8 @@ func boardRead(db *sql.DB) (boardData, error) {
 func boardScan(rows *sql.Rows, now time.Time) (*boardCard, error) {
 	c := &boardCard{}
 	var due, zone, how string
-	var self, started, untold, inSprint bool
-	if err := rows.Scan(&c.ID, &c.Level, &c.Kind, &c.Points, &c.parent, &c.words, &c.Asked, &self, &due, &zone, &started, &how, &untold, &inSprint); err != nil {
+	var self, started, closed, untold, inSprint bool
+	if err := rows.Scan(&c.ID, &c.Level, &c.Kind, &c.Points, &c.parent, &c.words, &c.Asked, &self, &due, &zone, &started, &how, &closed, &untold, &inSprint); err != nil {
 		return nil, fmt.Errorf("task %d: a stored value cannot be read", c.ID) // never err: it can quote the value
 	}
 	c.Kind, c.Level = known(c.Kind, storedKind(c.Kind)), known(c.Level, storedLevel(c.Level)) // labels and search data: never a stored value
@@ -151,7 +151,12 @@ func boardScan(rows *sql.Rows, now time.Time) (*boardCard, error) {
 	if inSprint {
 		c.Sprint = "yes"
 	}
-	c.Closed = map[string]string{"done": "done", "drop": "dropped"}[how]
+	if closed { // closed_at decides, as in task list; a label TRACE never writes is just closed (task 161)
+		c.Closed = map[string]string{"done": "done", "drop": "dropped"}[how]
+		if c.Closed == "" {
+			c.Closed = "closed"
+		}
+	}
 	at, err := time.Parse(time.RFC3339, due)
 	c.Overdue = err == nil && c.Closed == "" && untold && at.Before(now)
 	c.State = boardStateOf(c.Closed != "", started)
@@ -215,7 +220,9 @@ func boardLinks(all []*boardCard) {
 		if p := byID[c.parent]; p != nil {
 			p.Children = append(p.Children, boardLink{c.ID, c.Text})
 		}
-		for p := byID[c.parent]; p != nil; p = byID[p.parent] {
+		seen := map[int64]bool{c.ID: true} // a parent cycle, a hand edit, ends the path (task 161)
+		for p := byID[c.parent]; p != nil && !seen[p.ID]; p = byID[p.parent] {
+			seen[p.ID] = true
 			c.Path = append([]boardLink{{p.ID, p.Text}}, c.Path...)
 			if p.Level == "epic" {
 				c.Epic = &boardLink{p.ID, p.Text}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -65,8 +66,9 @@ func everyStep(s string) (time.Duration, error) {
 // nextOf adds, when task id just closed as done repeats, its next time as a new open task with the old one's words,
 // place and ask, its time advanced past now (SPEC T32).
 func nextOf(db *sql.DB, id string, w io.Writer) error {
-	var due, zone, every string
-	err := db.QueryRow(`select due, coalesce(zone, ''), every from task where id = ? and every is not null and due is not null`, id).Scan(&due, &zone, &every)
+	var due sql.NullString
+	var zone, every string
+	err := db.QueryRow(`select due, coalesce(zone, ''), every from task where id = ? and every is not null`, id).Scan(&due, &zone, &every)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -77,13 +79,19 @@ func nextOf(db *sql.DB, id string, w io.Writer) error {
 	if err != nil {
 		return unread(id, "its stored repeat") // never err: it quotes the stored value
 	}
-	next, err := time.Parse(time.RFC3339, due)
+	if !due.Valid { // a series whose time is gone (a hand edit) is not ended in silence: the transaction rolls back (task 161)
+		return unread(id, "its stored due time")
+	}
+	next, err := time.Parse(time.RFC3339, due.String)
 	if err != nil {
 		return unread(id, "its stored due time") // a next one centuries back is worse than none: the transaction rolls back
 	}
 	next = next.Add(step)
-	if now := clockNow(); !next.After(now) {
-		next = next.Add((now.Sub(next)/step + 1) * step)
+	for now := clockNow(); !next.After(now); { // in steps a Duration holds: from centuries back the product overflows (task 161)
+		next = next.Add(min(now.Sub(next)/step+1, math.MaxInt64/step) * step)
+	}
+	if next.UTC().Year() > 9999 { // RFC 3339 has four-digit years: no reader would parse it
+		return fmt.Errorf("task %s: its next time would pass the year 9999", id)
 	}
 	at := next.UTC().Format(time.RFC3339)
 	res, err := db.Exec(`insert into task(text, due, zone, self, asked_event, created_at, added_session, level, parent_id, kind, every, rank)
@@ -204,6 +212,10 @@ func taskAt(db *sql.DB, args []string, t newTask, w io.Writer) error {
 	}
 	if _, err := db.Exec(`delete from task_named where task_id = ?`, args[1]); err != nil {
 		return err
+	}
+	var left int // a delete a trigger ignored would keep the old naming, and the new time would not be said (Codex)
+	if err := db.QueryRow(`select count(*) from task_named where task_id = ?`, args[1]).Scan(&left); err != nil || left > 0 {
+		return fmt.Errorf("task %s: its old reminders could not be cleared; nothing changed", args[1])
 	}
 	if at == "" { // T15a: a started reminder story without its time is a story, so it must be refined (Codex review 385d0712)
 		var started bool

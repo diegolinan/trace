@@ -76,8 +76,14 @@ func checkAfter(db *sql.DB, conds []condition) (done map[int64]bool, err error) 
 			continue
 		}
 		var how sql.NullString
-		if err := db.QueryRow(`select closed_how from task where id = ?`, c.after).Scan(&how); err != nil {
+		// closed_at decides: a label on an open task (a hand edit) is no close, and a closed task whose close state TRACE
+		// never writes cannot be waited on (task 161)
+		if err := db.QueryRow(`select case when closed_at is null then null when closed_how in ('done', 'drop') then closed_how else 'unread' end
+			from task where id = ?`, c.after).Scan(&how); err != nil {
 			return nil, fmt.Errorf("-after %d: no such task; nothing stored", c.after)
+		}
+		if how.String == "unread" {
+			return nil, fmt.Errorf("-after %d: its stored close state cannot be read; nothing stored", c.after)
 		}
 		if how.String == "drop" {
 			return nil, fmt.Errorf("-after %d: that task was dropped; nothing stored", c.after)
@@ -134,20 +140,27 @@ func taskMet(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) < 3 {
 		return usageError{errors.New("task met needs a task id and a condition number")}
 	}
-	var afterHow sql.NullString
+	// the task waited on as it is, never the stored id or label: only a task still open holds its condition; one gone or
+	// closed in any way (a hand edit can leave it unmet) is met like a dropped one (task 161)
 	var after sql.NullInt64
-	err := db.QueryRow(`select c.after_id, a.closed_how from task_condition c join task t on t.id = c.task_id
+	var closed bool
+	err := db.QueryRow(`select a.id, a.closed_at is not null from task_condition c join task t on t.id = c.task_id
 		left join task a on a.id = c.after_id where c.task_id = ? and c.n = ? and c.met_at is null and t.closed_at is null`,
-		args[1], args[2]).Scan(&after, &afterHow)
+		args[1], args[2]).Scan(&after, &closed)
 	if err != nil {
 		return fmt.Errorf("task %s has no open condition %s; nothing changed", args[1], args[2])
 	}
-	if after.Valid && afterHow.String != "drop" {
+	if after.Valid && !closed {
 		return fmt.Errorf("condition %s of task %s waits on task %d, still open: it is met when that task is done; nothing changed", args[2], args[1], after.Int64)
 	}
-	if _, err := db.Exec(`update task_condition set met_at = ?1, met_session = nullif(?2, ''), met_event = `+newestTyped("?2")+`
-		where task_id = ?3 and n = ?4`, clockNow().UTC().Format(time.RFC3339), callerSession(db), args[1], args[2]); err != nil {
+	// run in checkedTx, so the read above holds; met_at is null and one row keep another session's meeting (Codex, 161)
+	res, err := db.Exec(`update task_condition set met_at = ?1, met_session = nullif(?2, ''), met_event = `+newestTyped("?2")+`
+		where task_id = ?3 and n = ?4 and met_at is null`, clockNow().UTC().Format(time.RFC3339), callerSession(db), args[1], args[2])
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("task %s: condition %s could not be met; nothing changed", args[1], args[2])
 	}
 	fmt.Fprintf(w, "task %s: condition %s met\n", args[1], args[2])
 	return nil
@@ -230,8 +243,13 @@ func taskThen(db *sql.DB, args []string, w io.Writer) error {
 	if len(args) < 3 || strings.TrimSpace(args[2]) == "" {
 		return usageError{errors.New(`task then needs a task id and a criterion in words; nothing stored`)}
 	}
-	res, err := db.Exec(`insert into task_condition(task_id, n, done_when) select id, (select coalesce(max(n), 0) + 1 from task_condition where task_id = task.id), ?
-		from task where id = ? and closed_at is null`, redacted(args[2]), args[1])
+	// the smallest number free from 1 to the new count, the range the readers accept: a malformed number (a hand edit)
+	// neither overflows nor gives the next (task 161)
+	res, err := db.Exec(`with recursive k(v) as (select 1 union all select v + 1 from k
+		where v <= (select count(*) from task_condition where task_id = ?2))
+		insert into task_condition(task_id, n, done_when) select id, (select min(v) from k
+		where v not in (select n from task_condition where task_id = ?2 and typeof(n) = 'integer')), ?1
+		from task where id = ?2 and closed_at is null`, redacted(args[2]), args[1])
 	if err != nil {
 		return err
 	}
@@ -280,7 +298,7 @@ func waitingOn(db *sql.DB, task int64, limit int) (string, error) {
 
 // unmetConditions is each unmet condition of a task, in order, as show writes it (SPEC T7, T24).
 func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, how string, waits bool) string) ([]string, error) {
-	rows, err := db.Query(`select case when c.n between 1 and (select count(*) from task_condition k where k.task_id = c.task_id) then c.n else -1 end, case when c.after_id is not null and a.id is null then -1 else coalesce(c.after_id, 0) end, coalesce(c.needs, ''), coalesce(a.closed_how, ''),
+	rows, err := db.Query(`select case when c.n between 1 and (select count(*) from task_condition k where k.task_id = c.task_id) then c.n else -1 end, case when c.after_id is not null and a.id is null then -1 else coalesce(c.after_id, 0) end, coalesce(c.needs, ''), case when a.closed_at is null then '' when a.closed_how in ('done', 'drop') then a.closed_how else 'unread' end,
 		exists (select 1 from task_condition x where x.task_id = c.after_id and x.met_at is null and x.done_when is null)
 		from task_condition c left join task a on a.id = c.after_id where c.task_id = ? and c.met_at is null and c.done_when is null order by c.n`, task)
 	if err != nil {
@@ -293,7 +311,7 @@ func unmetConditions(db *sql.DB, task int64, show func(n, after int64, needs, ho
 		var n, after int64
 		var needs, how string
 		var waits bool
-		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil || after < 0 || n < 1 { // after < 0: a task it waits on is no task
+		if err := rows.Scan(&n, &after, &needs, &how, &waits); err != nil || after < 0 || n < 1 || how == "unread" { // after < 0: a task it waits on is no task
 			bad, parts = true, append(parts, "cannot be read") // the board shows the others beside it; every caller gets the error
 			continue
 		}
@@ -317,6 +335,8 @@ func conditionText(n, after int64, needs, how string, waits bool) string {
 	switch {
 	case how == "drop":
 		state = "dropped"
+	case how == "done": // done, though its condition is unmet (a hand edit): task met clears it
+		state = "done"
 	case waits:
 		state = "open, itself waiting"
 	}

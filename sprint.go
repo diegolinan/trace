@@ -131,10 +131,11 @@ func sprintNeeds(db *sql.DB, ids []string, t newTask) error {
 // sprintTally is a sprint's stories and points done and in all (dropped ones left out), and its open stories as
 // "task <id>" (SPEC T18). One statement, so the tally and the list are the same moment's (task 154).
 func sprintTally(db *sql.DB, sprint int64) (done, all, donePoints, allPoints int, left []string, err error) {
-	// a row with closed_how 'drop' but closed_at null is still open: it is listed, and only the tally leaves it out
-	rows, err := db.Query(`select id, level, text, closed_at is null, count(*) filter (where closed_how = 'done') over (),
+	// a row with closed_how 'drop' but closed_at null is still open: it is listed, and only the tally leaves it out; one
+	// labelled done but open is not counted done (task 161)
+	rows, err := db.Query(`select id, level, text, closed_at is null, count(*) filter (where closed_at is not null and closed_how = 'done') over (),
 		count(*) filter (where coalesce(closed_how, '') != 'drop') over (),
-		case when max(coalesce(points, 0) not in (0, 1, 2, 3, 5, 8, 13)) filter (where coalesce(closed_how, '') != 'drop') over () then -1 else coalesce(sum(points) filter (where closed_how = 'done' and points in (1, 2, 3, 5, 8, 13)) over (), 0) end,
+		case when max(coalesce(points, 0) not in (0, 1, 2, 3, 5, 8, 13)) filter (where coalesce(closed_how, '') != 'drop') over () then -1 else coalesce(sum(points) filter (where closed_at is not null and closed_how = 'done' and points in (1, 2, 3, 5, 8, 13)) over (), 0) end,
 		case when max(coalesce(points, 0) not in (0, 1, 2, 3, 5, 8, 13)) filter (where coalesce(closed_how, '') != 'drop') over () then -1 else coalesce(sum(points) filter (where coalesce(closed_how, '') != 'drop' and points in (1, 2, 3, 5, 8, 13)) over (), 0) end
 		from task where sprint_id = ? and (closed_at is null or coalesce(closed_how, '') != 'drop') order by rank, id`, sprint)
 	if err != nil {

@@ -59,7 +59,9 @@ var taskCommands = map[string]taskCommand{
 		return taskBoard(db, filepath.Join(filepath.Dir(o.dbPath), "board.html"), os.Stdout)
 	},
 	"told":   func(db *sql.DB, o opts, t newTask) error { return taskTold(db, o.args, os.Stdout) },
-	"met":    func(db *sql.DB, o opts, t newTask) error { return taskMet(db, o.args, os.Stdout) },
+	"met": func(db *sql.DB, o opts, t newTask) error { // one write: no close or other meeting between read and update
+		return checkedTx(db, os.Stdout, func(w io.Writer) error { return taskMet(db, o.args, w) })
+	},
 	"start":  func(db *sql.DB, o opts, t newTask) error { return taskStart(db, o.args, os.Stdout) },
 	"then":   func(db *sql.DB, o opts, t newTask) error { return taskThen(db, o.args, os.Stdout) },
 	"under":  func(db *sql.DB, o opts, t newTask) error { return taskUnder(db, o.args, os.Stdout) },
@@ -547,9 +549,15 @@ func dueTasks(in hookInput, host string, store *lazyStore) string {
 // fired included. Naming is not a fire.
 func nameUntold(d *sql.DB, session string) ([]string, error) {
 	// One statement claims, so two sessions never both fire a task. The line below delivers it into the prompting
-	// session (SPEC A2), so the alarm never fires it again.
-	claim, err := d.Query(`update task set announced_at = ?1, fire_state = 'delivered', fire_session = ?2, marker = `+markerSQL("id")+`
-		where closed_at is null and announced_at is null and due <= ?1 returning id, marker`, clockNow().UTC().Format(time.RFC3339), session)
+	// session (SPEC A2), so the alarm never fires it again. Claim, read and failure marks are one transaction: a refused
+	// mark undoes the claim, for the next prompt to make again (task 161).
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	claim, err := tx.Query(`update task set announced_at = ?1, fire_state = 'delivered', fire_session = ?2, marker = `+markerSQL("id")+`
+		where closed_at is null and announced_at is null and cast(due as text) <= ?1 returning id, marker`, clockNow().UTC().Format(time.RFC3339), session)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +575,7 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 	if err := claim.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(`select t.id, t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, `+tagSQL+` from task t left join event e on e.id = t.asked_event
+	rows, err := tx.Query(`select t.id, t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, t.announced_at, t.marker, `+tagSQL+` from task t left join event e on e.id = t.asked_event
 		left join task p on p.id = t.parent_id
 		where t.closed_at is null`+untold+` and not exists (select 1 from task_named n where n.task_id = t.id and n.session_id = ?)
 		order by t.id`, session)
@@ -576,12 +584,14 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 	}
 	var lines, unread []string // unread apart: lines and ids stay one to one for withWaiting and withNotes
 	var ids, bad []int64
+	told := map[int64][2]sql.NullString{} // each named task's delivery as read: naming lands only while it holds
 	for rows.Next() {
 		var id int64
 		var due, zone, text, asked string
 		var self bool
 		var g taskTag
-		if rows.Scan(append([]any{&id, &due, &zone, &text, &asked, &self}, g.dest()...)...) != nil { // never the error: it can quote a stored value
+		var at, marker sql.NullString
+		if rows.Scan(append([]any{&id, &due, &zone, &text, &asked, &self, &at, &marker}, g.dest()...)...) != nil { // never the error: it can quote a stored value
 			unread = append(unread, fmt.Sprintf("Reminder for %s: task %d is due, but a stored value of it cannot be read", userName(), id))
 			bad = append(bad, id) // not named: once repaired, its whole reminder still comes
 			continue
@@ -589,21 +599,53 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "), taskWords(text, asked, self)))
 		}
 		ids = append(ids, id)
+		told[id] = [2]sql.NullString{at, marker}
 	}
 	rows.Close() // read whole before writing: the store has one connection
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for _, id := range bad { // the doctor shows it; only a claim this call made, by its marker, never another delivery
 		if marker, ok := claimed[id]; ok {
-			d.Exec(`update task set fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
+			res, err := tx.Exec(`update task set fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
 				where id = ? and fire_state = 'delivered' and marker = ?`, id, marker)
+			if err != nil {
+				return nil, err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 { // claimed in this transaction, so exactly its row
+				return nil, fmt.Errorf("task %d could not be marked unreadable", id)
+			}
 		}
 	}
-	lines = append(withNotes(d, withWaiting(d, lines, ids), ids, wholeNotes), unread...)
-	for _, id := range ids {
-		if _, err := d.Exec(`insert or ignore into task_named(task_id, session_id) values (?, ?)`, id, session); err != nil {
-			return lines, err
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	full := withNotes(d, withWaiting(d, lines, ids), ids, wholeNotes) // still one line per id, in order
+	beforeNaming(d)
+	var said []string
+	for i, id := range ids {
+		// a task at in another process since the read cleared this delivery: its old reminder is not said, so no task told
+		// can take it for the new one, which is said when it comes (T31; Codex review 12bba1e71)
+		res, err := d.Exec(`insert or ignore into task_named(task_id, session_id) select ?1, ?2
+			where exists (select 1 from task where id = ?1 and closed_at is null and told_at is null
+			and cast(announced_at as text) is ?3 and cast(marker as text) is ?4)`, // as text: a blob is never "is" its string
+			id, session, told[id][0], told[id][1])
+		if err != nil { // said unnamed, as before task 161: the next prompt says them again, never loses them
+			return append(append(said, full[i:]...), unread...), err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			said = append(said, full[i])
 		}
 	}
-	return lines, rows.Err()
+	for i, id := range bad { // an unreadable one still due, not moved, closed or told meanwhile
+		var due bool
+		if err := d.QueryRow(`select count(*) from task where id = ? and closed_at is null and told_at is null and announced_at is not null`, id).Scan(&due); err != nil {
+			return append(said, unread[i:]...), err // said rather than lost, with the error
+		} else if due {
+			said = append(said, unread[i])
+		}
+	}
+	return said, nil
 }
 
 // dueText is a stored time as the user reads it, in the offset it was said in (the computer's for a task stored before
@@ -730,3 +772,7 @@ func needsParent(db *sql.DB, nothing string, except any) error {
 	}
 	return fmt.Errorf("this board has epics, so every task goes under one of them, or under one of their stories (trace task list): -under <id>, or -level epic for a new epic; a reminder with a time needs none; %s. Open epics:\n%s", nothing, strings.Join(epics, "\n"))
 }
+
+// beforeNaming runs between nameUntold's read and its naming: a test moves a task there, as a task at in another
+// process would.
+var beforeNaming = func(*sql.DB) {}

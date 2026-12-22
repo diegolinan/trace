@@ -48,3 +48,23 @@ func TestHalfDroppedStoryBlocksClose(t *testing.T) {
 		t.Errorf("the sprint closed over an open story: %s", out)
 	}
 }
+
+// A story labelled done but open (a hand edit) is listed open and not counted done in the sprint tally; the drop
+// rule of task 154 is kept (Codex, trace-161).
+func TestOpenStoryLabelledDoneIsNotCountedDone(t *testing.T) {
+	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá")))
+	tkTrace(t, root, "task", "add", "-text", "really done", "-level", "story", "-points", "5")
+	tkTrace(t, root, "task", "add", "-text", "labelled done", "-level", "story", "-points", "3")
+	tkTrace(t, root, "task", "sprint", "-at", "2026-12-04T18:00:00Z", "-text", "goal", "1", "2")
+	db := tkStore(t, root)
+	mustExec(t, db, `update task set closed_how = 'done', closed_at = '2026-12-02T10:00:00Z' where id = 1`)
+	mustExec(t, db, `update task set closed_how = 'done' where id = 2`)
+	var sprint int64
+	if err := db.QueryRow(`select id from sprint`).Scan(&sprint); err != nil {
+		t.Fatal(err)
+	}
+	done, all, donePoints, allPoints, left, err := sprintTally(db, sprint)
+	if err != nil || done != 1 || all != 2 || donePoints != 5 || allPoints != 8 || len(left) != 1 {
+		t.Errorf("tally %d/%d stories, %d/%d points, left %q, %v; want 1/2, 5/8, task 2 left", done, all, donePoints, allPoints, left, err)
+	}
+}
