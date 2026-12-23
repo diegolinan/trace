@@ -152,10 +152,18 @@ func secretScan(t *testing.T, db *sql.DB, tok string) (stored int) {
 		}
 		cols.Close()
 		for _, c := range text {
+			if tb+"."+c == "source_file.path" || tb+"."+c == "session.cwd" {
+				continue // the paths TRACE reads files and matches folders by, as the raw copies they stay whole (SPEC P1)
+			}
 			var n int
 			db.QueryRow(`select count(*) from "`+tb+`" where "`+c+`" like ?`, "%"+tok+"%").Scan(&n)
 			if n > 0 {
 				t.Errorf("%s.%s holds the secret in %d row(s)", tb, c, n)
+			}
+			// Its derived form too, as a folder's name or role spells it (task 207): like ignores ASCII case.
+			db.QueryRow(`select count(*) from "`+tb+`" where "`+c+`" like ?`, "%"+notAlnum.ReplaceAllString(tok, "-")+"%").Scan(&n)
+			if n > 0 {
+				t.Errorf("%s.%s holds the secret's folder-name form in %d row(s)", tb, c, n)
 			}
 			db.QueryRow(`select count(*) from "` + tb + `" where "` + c + `" like '%REDACTED%'`).Scan(&n)
 			stored += n

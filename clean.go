@@ -42,6 +42,57 @@ var secretPatterns = []struct {
 // never takes text around the header (a shell argument's quote, the next option, a JSON string's end).
 const cookiePair = `(?:\[REDACTED:[a-z-]+\]|[^\s=;"'` + "`" + `\\,]+=(?:"[^"\r\n\\]*"|\\"[^"\r\n\\]*\\"|[^\s;"'` + "`" + `\\,|&<>()]*))`
 
+// foldedPatterns are the token kinds as a folder's name spells them (folderName: every character not a letter or a
+// digit becomes "-", any case), for a role or a transcript folder made from a path that held one (task 207). Only the
+// kinds with a fixed prefix: a password, cookie, bearer, key or database URL folded is a shape ordinary folder names
+// have ("password-manager-application"), so those are caught only where the path is still whole (SPEC P4).
+var foldedPatterns = []struct {
+	name string
+	re   *regexp.Regexp
+}{
+	{"openrouter-key", regexp.MustCompile(`(?i)sk-or-v1-[a-z0-9]{20,}`)},
+	{"sk-key", regexp.MustCompile(`(?i)\bsk-[a-z0-9-]{20,}`)},
+	{"github-token", regexp.MustCompile(`(?i)\bgh[pousr]-[a-z0-9]{30,}`)},
+	{"github-pat", regexp.MustCompile(`(?i)\bgithub-pat-[a-z0-9-]{22,}`)},
+	{"slack-webhook", regexp.MustCompile(`(?i)https---hooks-slack-com-services-[a-z0-9-]+`)},
+	{"sendgrid-key", regexp.MustCompile(`(?i)\bsg-[a-z0-9-]{22}-[a-z0-9-]{43}`)},
+	{"google-oauth-secret", regexp.MustCompile(`(?i)\bgocspx-[a-z0-9-]{20,}`)},
+	{"mailgun-key", regexp.MustCompile(`(?i)\bkey-[0-9a-f]{32}\b`)},
+	{"aws-key", regexp.MustCompile(`(?i)\bakia[0-9a-z]{16}\b`)},
+	{"jwt", regexp.MustCompile(`(?i)\beyj[a-z0-9-]{10,}-[a-z0-9-]{10,}-[a-z0-9-]{10,}`)},
+}
+
+// foldRedacted is a folder-name-shaped s with the token kinds it spells replaced by redacted-<kind>. Every kind is
+// matched on the whole s first and overlapping matches are joined, so one kind's match inside another's (an sk- in a
+// SendGrid key) never leaves the rest of the other out (Codex's review of 207).
+func foldRedacted(s string) string {
+	type span struct {
+		from, to int
+		kind     string
+	}
+	var spans []span
+	for _, p := range foldedPatterns {
+		for _, ix := range p.re.FindAllStringIndex(s, -1) {
+			spans = append(spans, span{ix[0], ix[1], p.name})
+		}
+	}
+	if len(spans) == 0 {
+		return s
+	}
+	slices.SortStableFunc(spans, func(a, b span) int { return a.from - b.from })
+	var b strings.Builder
+	at := 0
+	for i := 0; i < len(spans); {
+		cur := spans[i]
+		for i++; i < len(spans) && spans[i].from < cur.to; i++ {
+			cur.to = max(cur.to, spans[i].to)
+		}
+		b.WriteString(s[at:cur.from] + "redacted-" + cur.kind)
+		at = cur.to
+	}
+	return b.String() + s[at:]
+}
+
 // redacted is s with its secrets replaced, for text stored outside events (SPEC P1).
 func redacted(s string) string { r, _ := redact(s); return r }
 

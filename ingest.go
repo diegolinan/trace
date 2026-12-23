@@ -625,15 +625,23 @@ func (im *importer) insertEvent(tx *sql.Tx, uuid, sid string, seq int, ts, branc
 	}
 	id, _ := res.LastInsertId()
 	im.touched[sid] = struct{}{}
-	for _, a := range anchors(text, e.kind, e.toolName) {
-		if a.typ == "pin" && e.speaker != "user" {
+	if err := putAnchors(tx, id, text, e.kind, e.toolName, e.speaker); err != nil {
+		return err
+	}
+	im.added++
+	return nil
+}
+
+// putAnchors stores the anchors of event id, taken from its stored (redacted) text.
+func putAnchors(tx *sql.Tx, id int64, text, kind, toolName, speaker string) error {
+	for _, a := range anchors(text, kind, toolName) {
+		if a.typ == "pin" && speaker != "user" {
 			continue // only the user's own words are pinned (SPEC I14)
 		}
 		if _, err := tx.Exec("insert into anchor(event_id, type, value) values (?, ?, ?)", id, a.typ, a.value); err != nil {
 			return err
 		}
 	}
-	im.added++
 	return nil
 }
 
@@ -757,7 +765,7 @@ func (im *importer) readHistory(tx *sql.Tx, f io.Reader, from, fileID int64) (in
 			return m
 		})
 		ts := time.UnixMilli(h.Timestamp).UTC().Format("2006-01-02T15:04:05.000Z")
-		role := folderRole(folderName(h.Project))
+		role := promptLogRole(h.Project)
 		if _, err := tx.Exec(`insert or ignore into session(id, host, role, cwd, started_at, ended_at, excluded) values (?, 'prompt-log', ?, ?, ?, ?, nullif(?, ''))`,
 			h.SessionID, role, h.Project, ts, ts, excludedFor(h.Project)); err != nil {
 			return err

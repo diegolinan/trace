@@ -214,7 +214,18 @@ func inScope(folder, scope string) bool {
 
 // projectRole is the role of a folder when no roles are configured: its own folder name, so the resume block
 // shows the last session of the same project.
-func projectRole(dir string) string { return "project:" + folderName(dir) }
+// A path that holds a secret gives a role without it: redacted while whole, then its folded spelling (task 207).
+func projectRole(dir string) string { return "project:" + foldRedacted(folderName(redacted(dir))) }
+
+// promptLogRole is the role of a prompt-log project path: a configured role by the path as given, since redaction
+// could take a folder's suffix with a password before it (Codex's release review of 207); a project's own role from the
+// path redacted while whole (task 207).
+func promptLogRole(project string) string {
+	if len(cfg.Roles) > 0 { // a configured role may itself be named project:...
+		return folderRole(folderName(project))
+	}
+	return folderRole(folderName(redacted(project)))
+}
 
 // folderRole is the fallback role, from the transcript folder name alone.
 func folderRole(folder string) string {
@@ -227,17 +238,21 @@ func folderRole(folder string) string {
 	if len(cfg.Roles) > 0 {
 		return "other"
 	}
-	return "project:" + f
+	return "project:" + foldRedacted(f) // already folded by Claude Code: only the token kinds can be told (task 207)
 }
 
 // roleFor reads the role from the files in the session.s folder and the folders above it. A cwd that no longer exists keeps the fallback.
 func roleFor(cwd, fallback string) string {
+	// No roles: the session's own folder (SPEC G2), from its whole path even when it is another system's, so a secret
+	// in it is told before folding (task 207). Roles: the nearest folder, from cwd up, holding a role's marker
+	// (SPEC G3). A .git is one more file and is never consulted.
+	if len(cfg.Roles) == 0 && storedPath(cwd) {
+		return projectRole(cwd)
+	}
 	// A path from another system (D:\x read on Linux) is not absolute here; walking up it would reach ".".
 	if !filepath.IsAbs(cwd) {
 		return fallback
 	}
-	// No roles: the session's own folder (SPEC G2). Roles: the nearest folder, from cwd up, holding a role's marker
-	// (SPEC G3). A .git is one more file and is never consulted.
 	if len(cfg.Roles) == 0 {
 		return projectRole(cwd)
 	}

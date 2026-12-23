@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // storedTS is how every event time is stored (UTC, milliseconds), so a bound in the same form compares as text.
@@ -69,6 +71,244 @@ func hitLine(ts, role, speaker, kind, sid string, seq int, text string) {
 		known(redacted(role), storedRole(role)), known(short(sid), storedID(sid)), seq, text) // a folder in a role can hold a token
 }
 
+var wordRun = regexp.MustCompile(`[\p{L}\p{N}\p{M}]+`) // a combining mark is part of its word, as in unicode61
+
+// snippet is a hit's text as search shows it (task 207): redacted whole first, so no cut and no mark can split a secret
+// an old event holds; then up to 40 words around the first match, the matched words between » and «, … where cut, and
+// at most 500 bytes. A word search marks the words equal to one of q's, ignoring case and diacritics as the index does
+// (plain); the substring search marks q, ignoring case as the trigram index does, and centers on its first whole
+// occurrence, found in the text as stored (spaces not yet collapsed for display).
+func snippet(text, q string, substring bool) string {
+	red := redacted(text)
+	fields := strings.Fields(red)
+	sub := strings.Join(strings.Fields(q), " ")
+	hit, at, marked := -1, -1, fields
+	if substring {
+		if i := runeIndex(lowerRunes(red), lowerRunes(strings.TrimSpace(q)), 0); i >= 0 {
+			before := string([]rune(red)[:i])
+			hit = len(strings.Fields(before)) // the field the match starts in: the next, or the last one if it is cut
+			if before != "" && !unicode.IsSpace([]rune(before)[len([]rune(before))-1]) {
+				hit--
+			}
+			at = len(before) // its bytes into that field
+			if l := strings.LastIndexFunc(before, unicode.IsSpace); l >= 0 {
+				_, size := utf8.DecodeRuneInString(before[l:])
+				at = len(before) - l - size
+			}
+		}
+	}
+	hitEnd, endAt := -1, -1
+	if !substring {
+		hit, at, hitEnd, endAt, marked = markPhrases(fields, q)
+	}
+	// 15 words of context before the match, fewer when the match itself needs the room (a substring of many words)
+	span := 1 // the words the match covers: a substring's are all of q's, a phrase's from its first to its last
+	if substring {
+		span = len(strings.Fields(q))
+	} else if hitEnd >= hit {
+		span = hitEnd - hit + 1
+	}
+	start := max(0, min(hit, max(hit-15, hit+span-40)))
+	end := min(len(fields), max(start+40, hit+span)) // a substring of more than 40 words is held whole
+	shown := strings.Join(marked[start:end], " ")
+	offset := func(f int) int { // where field f starts in shown
+		if f == start {
+			return 0
+		}
+		return len(strings.Join(marked[start:f], " ")) + 1
+	}
+	ms, me := -1, -1 // the match's bytes in shown, from our first mark to the end of its last one
+	if hit >= 0 {
+		ms = offset(hit) + at
+		me = ms
+		if hitEnd >= 0 && hitEnd < end {
+			me = offset(hitEnd) + endAt
+		}
+	}
+	if substring && ms >= 0 { // marked from the index's match on: an earlier near-match collapsed for display is not one
+		var ml int
+		shown, ms, ml = markSubstring(shown, sub, ms)
+		me = ms + ml
+	}
+	return fitSnippet(shown, ms, me, start > 0, end < len(fields))
+}
+
+// fitSnippet is s in at most 500 bytes, with … where text is left out (left and right: words already left out on that
+// side). The match, bytes [ms, me), is kept whole when it fits, with up to 200 bytes of context before it when it
+// does not all fit; a match longer than the room is cut at its end.
+func fitSnippet(s string, ms, me int, left, right bool) string {
+	const limit, dots = 500, len("…")
+	if ms < 0 {
+		ms, me = 0, 0
+	}
+	cut := func(a int) (int, int, bool) { // from a, as far right as the room goes; whether the match fits
+		room := limit
+		if left || a > 0 {
+			room -= dots
+		}
+		b := len(s)
+		if right || a+room < len(s) {
+			room -= dots
+			b = min(len(s), a+room)
+		}
+		for b < len(s) && b > a && !utf8.RuneStart(s[b]) {
+			b--
+		}
+		return a, b, b >= me
+	}
+	var a, b int
+	fits := false
+	for _, try := range []int{0, max(0, ms-200), ms} {
+		for try < len(s) && !utf8.RuneStart(s[try]) {
+			try++
+		}
+		if a, b, fits = cut(try); fits {
+			break
+		}
+	}
+	out := s[a:b]
+	if left || a > 0 {
+		out = "…" + out
+	}
+	if right || b < len(s) {
+		out += "…"
+	}
+	return out
+}
+
+// markPhrases finds q's words in fields as the word index does: each word of q is a phrase of its letter and digit
+// runs, matched as consecutive runs (foo_bar is foo then bar), ignoring case and accents. It returns the field of the
+// first match (-1: none) and where its mark starts in that field; the field the first match ends in and where its
+// last mark ends there; and fields with each match between » and «, one mark over a phrase (»foo_bar«).
+func markPhrases(fields []string, q string) (hit, at, hitEnd, endAt int, out []string) {
+	type run struct{ field, from, to int }
+	var runs []run
+	var words []string
+	for f, s := range fields {
+		for _, ix := range wordRun.FindAllStringIndex(s, -1) {
+			runs, words = append(runs, run{f, ix[0], ix[1]}), append(words, plain(s[ix[0]:ix[1]]))
+		}
+	}
+	var phrases [][]string
+	for _, w := range strings.Fields(q) {
+		var p []string
+		for _, r := range wordRun.FindAllString(w, -1) {
+			p = append(p, plain(r))
+		}
+		if len(p) > 0 {
+			phrases = append(phrases, p)
+		}
+	}
+	hit, at, hitEnd, endAt = -1, -1, -1, -1
+	first, last, mark := -1, -1, map[int]bool{} // the runs the first match starts and ends at
+	for i := range runs {
+		for _, p := range phrases {
+			// Unicode case folding, as the index's: ς with σ, µ with μ, which lowering alone keeps apart
+			if i+len(p) <= len(runs) && slices.EqualFunc(words[i:i+len(p)], p, strings.EqualFold) {
+				for k := i; k < i+len(p); k++ {
+					mark[k] = true
+				}
+				if first < 0 {
+					first, last, hit = i, i+len(p)-1, runs[i].field
+				}
+			}
+		}
+	}
+	// Each field in one forward pass; marked runs next to each other in a field share one mark (»NONCE_THINK«, as the
+	// index's snippet marked a phrase), so a « or » the user wrote is never taken for one of ours.
+	out = slices.Clone(fields)
+	for i := 0; i < len(runs); {
+		f := runs[i].field
+		s, pos := fields[f], 0
+		var b strings.Builder
+		for ; i < len(runs) && runs[i].field == f; i++ {
+			if !mark[i] {
+				continue
+			}
+			j := i
+			for j+1 < len(runs) && runs[j+1].field == f && mark[j+1] {
+				j++
+			}
+			b.WriteString(s[pos:runs[i].from])
+			if first >= i && first <= j {
+				at = b.Len()
+			}
+			b.WriteString("»" + s[runs[i].from:runs[j].to] + "«")
+			if last >= i && last <= j {
+				hitEnd, endAt = f, b.Len()
+			}
+			pos, i = runs[j].to, j
+		}
+		if pos > 0 {
+			out[f] = b.String() + s[pos:]
+		}
+	}
+	return hit, at, hitEnd, endAt, out
+}
+
+// plain is a word as the word index compares it (remove_diacritics 2): lowered, without combining marks, and each
+// letter of Latin-1 and Latin Extended-A with a canonical decomposition as its base letter (č is c; ł and ø, which
+// have none, stay). shortcut: other blocks keep their diacritics, so such a hit's snippet may not be marked or
+// centered; upgrade with Unicode's decomposition tables if one shows.
+func plain(w string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		if r >= 0xC0 && r <= 0x17F && latinBase[r-0xC0] != '?' {
+			return rune(latinBase[r-0xC0])
+		}
+		return r
+	}, strings.ToLower(w))
+}
+
+// latinBase is the base letter of U+00C0 to U+017F, lowered, or ? where the letter has no canonical decomposition.
+const latinBase = "aaaaaa?ceeeeiiii?nooooo??uuuuy??aaaaaa?ceeeeiiii?nooooo??uuuuy?y" +
+	"aaaaaaccccccccdd??eeeeeeeeeegggggggghh??iiiiiiiii???jjkk?llllll????nnnnnn???oooo" +
+	"oo??rrrrrrsssssssstttt??uuuuuuuuuuuuwwyyyzzzzzz?"
+
+// markSubstring puts » and « around the occurrence of sub in s that starts at byte from, the one the index matched,
+// ignoring case a rune at a time; others are not marked, as spaces collapsed for display can make one look alike.
+// It also returns where the mark starts and how many bytes it takes, marks included (-1, 0: none).
+func markSubstring(s, sub string, from int) (string, int, int) {
+	r, low, n := []rune(s), lowerRunes(s), lowerRunes(sub)
+	i := runeIndex(low, n, utf8.RuneCountInString(s[:min(from, len(s))]))
+	if i < 0 || len(n) == 0 {
+		return s, -1, 0
+	}
+	head, mark := string(r[:i]), "»"+string(r[i:i+len(n)])+"«"
+	return head + mark + string(r[i+len(n):]), len(head), len(mark)
+}
+
+// lowerRunes is s lowered a rune at a time, so its positions are s's runes' even where a whole-string lowering would
+// change a letter's length (İ).
+func lowerRunes(s string) []rune {
+	r := []rune(s)
+	for i := range r {
+		r[i] = foldRune(r[i])
+	}
+	return r
+}
+
+// foldRune is r's Unicode case-fold class, told by its smallest member, so ς, σ and Σ (or µ, μ and Μ) are one rune.
+func foldRune(r rune) rune {
+	least := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		least = min(least, f)
+	}
+	return least
+}
+
+// runeIndex is where n first starts in h at or after from, or -1.
+func runeIndex(h, n []rune, from int) int {
+	for i := from; i+len(n) <= len(h); i++ {
+		if slices.Equal(h[i:i+len(n)], n) {
+			return i
+		}
+	}
+	return -1
+}
+
 // unreadEvent stands for an event row that cannot be scanned: never the driver's error, which can quote the value.
 const unreadEvent = "an event cannot be read"
 
@@ -83,7 +323,9 @@ var (
 
 // storedID says whether a session id is one TRACE stores: a transcript's, of letters, digits, - and _, and no secret
 // that redact knows (a token has that shape too; Codex).
-func storedID(id string) bool { return idShape.MatchString(id) && redacted(id) == id }
+func storedID(id string) bool {
+	return idShape.MatchString(id) && redacted(id) == id && foldRedacted(id) == id // whole or folded (207)
+}
 
 var idShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 
@@ -91,6 +333,9 @@ var idShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 // (config.go roleFor, folderRole; codex.go). shortcut: a role renamed in the config since shows as unreadable on old
 // sessions; upgrade if that bites.
 func storedRole(role string) bool {
+	if foldRedacted(role) != role { // a role stored before task 207 spelling a token as a folder name does
+		return false
+	}
 	if role == "other" || role == "subagent" || role == "worker" || projectRoleRe.MatchString(role) {
 		return true
 	}
@@ -103,6 +348,7 @@ const showHint = "open a hit with: trace show <session>#<seq>"
 
 // windowList is a search with no words (SPEC Q2): what was said in the window, oldest first.
 func windowList(db *sql.DB, n int, filter string, args []any) error {
+	mended := rolesMended(db) // before the rows (searchTry)
 	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, `+eventText+`
 		from event e join session s on s.id = e.session_id where 1=1`+filter+` order by e.ts, e.seq limit ?`, append(args, n)...)
 	if err != nil {
@@ -118,7 +364,7 @@ func windowList(db *sql.DB, n int, filter string, args []any) error {
 			hits++
 			continue
 		}
-		hitLine(ts, role, speaker, kind, sid, seq, clip(strings.Join(strings.Fields(text), " "), 300))
+		hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, clip(strings.Join(strings.Fields(redacted(text)), " "), 300)) // before the clip, which could cut a secret's prefix off (task 207)
 		hits++
 	}
 	if hits == 0 {
@@ -131,6 +377,7 @@ func windowList(db *sql.DB, n int, filter string, args []any) error {
 
 // show prints a hit and the n events before and after it in its session (SPEC Q3).
 func show(db *sql.DB, ref string, n int, all bool) error {
+	mended := rolesMended(db) // before the rows (searchTry)
 	sid, seq, err := hitRef(db, ref)
 	if err != nil {
 		return err
@@ -159,7 +406,7 @@ func show(db *sql.DB, ref string, n int, all bool) error {
 			mark, found = "▶ ", true
 		}
 		fmt.Print(mark)
-		hitLine(ts, role, speaker, kind, sid, s, strings.ReplaceAll(clip(text, 2000), "\n", "\n  "))
+		hitLine(ts, shownRole(role, mended), speaker, kind, sid, s, strings.ReplaceAll(clip(redacted(text), 2000), "\n", "\n  "))
 	}
 	if err := rows.Err(); err != nil {
 		return err

@@ -358,6 +358,9 @@ func migrate(db *sql.DB) error {
 	if err := mendNewSecretKinds(db); err != nil {
 		return err
 	}
+	if err := mendTables(db); err != nil {
+		return err
+	}
 	return mendOldAfterConditions(db)
 }
 
@@ -572,8 +575,14 @@ func redactInstructionFiles(tx *sql.Tx) error {
 		var id int64
 		var s string
 		var files []loadedFile
-		if rows.Scan(&id, &s) != nil || json.Unmarshal([]byte(s), &files) != nil {
-			continue // an unreadable record is read as none already (lastRecord's caller)
+		if rows.Scan(&id, &s) != nil {
+			continue
+		}
+		if json.Unmarshal([]byte(s), &files) != nil { // read as none already (lastRecord's caller), so it is stored as
+			if s != "[]" { // none: its escaped text could hide a secret from redact, and failing the open would stop
+				fixed[id] = "[]" // every command (207)
+			}
+			continue
 		}
 		for i := range files {
 			files[i].Content = redacted(files[i].Content)
@@ -583,6 +592,9 @@ func redactInstructionFiles(tx *sql.Tx) error {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // a read cut short is no mend: roll back, retry at the next open (207)
+		return err
+	}
 	for id, s := range fixed {
 		if _, err := tx.Exec("update claude_instructions set files = ? where rowid = ?", s, id); err != nil {
 			return err
@@ -601,12 +613,17 @@ func redactColumn(tx *sql.Tx, table, column string) error {
 	for rows.Next() {
 		var id int64
 		var s string
-		rows.Scan(&id, &s)
+		if rows.Scan(&id, &s) != nil {
+			continue // a value that is not text holds no text to redact
+		}
 		if r := redacted(s); r != s {
 			fixed[id] = r
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // a read cut short is no mend: roll back, retry at the next open (207)
+		return err
+	}
 	for id, s := range fixed {
 		if _, err := tx.Exec("update "+table+" set "+column+" = ? where rowid = ?", s, id); err != nil {
 			return err

@@ -533,7 +533,12 @@ func keptOutWhy(cwd string) string {
 
 // cmdImport waits for a running import: the hook that fired last must still read the newest bytes.
 func cmdImport(o opts) error {
-	return askedImport(o.dbPath, time.Minute, o.trigger, o.importFn(o.trigger))
+	run := o.importFn(o.trigger)
+	return askedImport(o.dbPath, time.Minute, o.trigger, func(db *sql.DB) error {
+		err := run(db)
+		until := time.Now().Add(mendFor(o.trigger))
+		return errors.Join(err, mendEvents(db, 2000, func() bool { return time.Now().After(until) })) // task 207
+	})
 }
 
 // cmdRestore reads the raw copies back into the store: for a lost or broken trace.db, or a transcript the host
@@ -854,6 +859,13 @@ func search(db *sql.DB, q string, n int, who, since, until string, all bool) err
 		}
 		return windowList(db, n, filter, extra) // SPEC Q2
 	}
+	// An event not yet redacted with the current patterns is left out, so a search for a secret it holds finds nothing
+	// (task 207). shortcut: bm25 still counts its words in the index's totals; upgrade if that is ever shown to leak.
+	mended, mendArgs, left := searchMended(db)
+	if left > 0 {
+		fmt.Printf("(%d older events are being checked again for secrets by trace import and are left out until then)\n", left)
+	}
+	filter, extra = filter+mended, append(extra, mendArgs...)
 	for i, t := range searchTries(q) {
 		hits, err := searchTry(db, t, i, filter, append(append([]any{t.match}, extra...), n))
 		if err != nil || hits > 0 {
@@ -891,14 +903,14 @@ func searchFilter(who, since, until string, all bool) (string, []any) {
 	return filter, args
 }
 
-type searchTryKind struct{ table, match string }
+type searchTryKind struct{ table, match, q string }
 
 // searchTries are the searches tried in turn until one finds something: every word, any word, then the words as
 // one exact substring (three characters or more).
 func searchTries(q string) []searchTryKind {
-	tries := []searchTryKind{{"event_fts", ftsQuery(q, "AND")}, {"event_fts", ftsQuery(q, "OR")}}
+	tries := []searchTryKind{{"event_fts", ftsQuery(q, "AND"), q}, {"event_fts", ftsQuery(q, "OR"), q}}
 	if len([]rune(strings.TrimSpace(q))) >= 3 {
-		tries = append(tries, searchTryKind{"event_tri", `"` + strings.ReplaceAll(strings.TrimSpace(q), `"`, `""`) + `"`})
+		tries = append(tries, searchTryKind{"event_tri", `"` + strings.ReplaceAll(strings.TrimSpace(q), `"`, `""`) + `"`, q})
 	}
 	return tries
 }
@@ -906,7 +918,8 @@ func searchTries(q string) []searchTryKind {
 // searchTry runs one search and prints its hits, saying first when it is not the every-word one; it returns how
 // many it printed.
 func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any) (hits int, err error) {
-	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, snippet(`+t.table+`, 0, '»', '«', '…', 40)
+	mended := rolesMended(db) // before the rows: a mend that commits in between is then never taken as done for them
+	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, coalesce(e.text, '')
 		from `+t.table+` f join event e on e.id = f.rowid join session s on s.id = e.session_id
 		where `+t.table+` match ?`+filter+` order by bm25(`+t.table+`) / (1 + max(0, julianday('now') - julianday(e.ts)) / 90.0) limit ?`, args...) // bm25 is negative: older moves toward 0 (SPEC Q4)
 	if err != nil {
@@ -925,7 +938,7 @@ func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any) (h
 			fmt.Println(unreadEvent)
 			continue
 		}
-		hitLine(ts, role, speaker, kind, sid, seq, strings.Join(strings.Fields(snip), " "))
+		hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, snippet(snip, t.q, t.table == "event_tri"))
 	}
 	if hits > 0 {
 		fmt.Println(showHint)
@@ -938,6 +951,7 @@ func short(s string) string {
 }
 
 func stats(db *sql.DB, home string) error {
+	mended := rolesMended(db)
 	q := func(title, sql string) {
 		rows, err := db.Query(sql)
 		if err != nil {
@@ -956,11 +970,18 @@ func stats(db *sql.DB, home string) error {
 			}
 			rows.Scan(ptrs...)
 			var parts []string
-			for _, v := range vals {
+			for i, v := range vals {
 				if v == nil {
 					v = "-" // an empty max() or a null column, not Go's <nil> (SPEC E4)
 				}
-				parts = append(parts, fmt.Sprint(v))
+				s := fmt.Sprint(v)
+				switch cols[i] {
+				case "role":
+					s = shownRole(s, mended)
+				case "session": // whole first: 8 characters of a token no longer read as one (Codex)
+					s = known(short(s), storedID(s))
+				}
+				parts = append(parts, foldRedacted(redacted(s))) // a role or folder can spell a token (task 207)
 			}
 			fmt.Println(strings.Join(parts, "  "))
 		}
@@ -978,8 +999,8 @@ func stats(db *sql.DB, home string) error {
 	q("rule card, last 14 days: reason, times, sessions, characters injected", "select reason, count(*) times, count(distinct session_id) sessions, sum(chars) characters from injection where ts >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days') group by 1 order by 1")
 	// What TRACE itself put in the agent's context (SPEC K2): since the last compaction is what is still there.
 	const lastFive = `(select session_id from hook_out group by 1 order by max(ts) desc limit 5)`
-	q("context TRACE wrote, last 5 sessions, by event (about 4 characters a token)", "select substr(session_id, 1, 8) session, event, count(*) calls, sum(chars) characters from hook_out where session_id in "+lastFive+" group by session_id, event order by max(ts) desc, 4 desc")
-	q("context TRACE wrote, last 5 sessions", `select substr(h.session_id, 1, 8) session, count(*) calls, sum(h.chars) characters,
+	q("context TRACE wrote, last 5 sessions, by event (about 4 characters a token)", "select session_id session, event, count(*) calls, sum(chars) characters from hook_out where session_id in "+lastFive+" group by session_id, event order by max(ts) desc, 4 desc")
+	q("context TRACE wrote, last 5 sessions", `select h.session_id session, count(*) calls, sum(h.chars) characters,
 		sum(case when h.ts >= coalesce((select max(c.ts) from hook_out c where c.session_id = h.session_id and c.event = 'SessionStart:compact'), '') then h.chars else 0 end) since_last_compaction
 		from hook_out h where h.session_id in `+lastFive+` group by h.session_id order by max(h.ts) desc`)
 	// A failure a deliverer gave starts with its name (SPEC A2), so an update that breaks one shows up here (A7).

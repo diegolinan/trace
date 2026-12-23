@@ -52,8 +52,32 @@ folder. TRACE behaves the same with it or without it.
   `TestNoSecretInTheStore`, which looks in every text column of every table, and `TestOldRowsRedacted`.
   Secrets that stand alone count too: GitHub fine-grained tokens, Slack webhooks, SendGrid and Mailgun keys, Google
   OAuth client secrets and database URLs with a password (found missing on 2026-12-09 against ECC's sanitizer). Test:
-  `TestRedactsStandaloneSecrets`. A store from before loses them once when opened, outside events (`TestOldStoreLosesNewSecretKinds`);
-  events stored before keep them: scanning every event at open took about 2 minutes on a 1.1 GB store and found none.
+  `TestRedactsStandaloneSecrets`. A store from before loses them once when opened, outside events (`TestOldStoreLosesNewSecretKinds`).
+  Since task 207 (2026-12-23) each set of patterns has a fingerprint, kept in `mend_state`: when it changes, the
+  small tables are redacted again when the store opens, and a stored role that spells a token as a folder name does is
+  rewritten; the events, a store's bulk, are redacted again by `trace import` (the hooks run it detached), 2,000 per
+  transaction with the cursor, for 20 seconds a run (a manual import, to the end), their anchors and both indexes with
+  them and `redacted` naming the old kinds and the new. Until an event is, search leaves it out and says how many it
+  left out, so a search for a secret it holds confirms nothing (the ranking's totals still count its words). Events
+  written after the mend began are taken as written with these patterns, which holds while every writer runs this
+  version. A store opened only read-only before any import of this version leaves every event out of search, and
+  search, window, show and stats show no project role (`(cannot be read)`) while the tables are not mended with these
+  patterns: a role made from a folder named `password=...` folds to a shape only the whole path tells, so it is made
+  again from the session's `cwd` when the mend runs. A snippet's words are compared as the index does, without
+  diacritics (Latin-1 and Latin Extended-A letters as their base letter, combining marks dropped), and a substring
+  search centers on the whole substring where the stored text holds it. The picker and the session line read each name as its own row and redact it alone.
+  Known limits, each its own task: `redact` replaces its kinds in order, so a kind inside another's match (an `sk-` in
+  a SendGrid key) can leave part of the other out, at write and when shown, and in a folded name two matches of one
+  kind can overlap (a folder ending in `sg-` and 22 characters before a folded SendGrid key) (task 211); session titles and names are
+  stored as given and redacted only when shown (task 210); with no roles, two folders under one whose name holds an
+  assignment share a redacted project role, so `trace resume` can take the sibling's live session for the asking one,
+  the session it leaves out by host and role (liveSession; task 212); a letter outside Latin-1 and Latin Extended-A keeps its
+  diacritic in the snippet, so such a hit is listed but its snippet may not be centered on it. Tests:
+  `TestOldEventsMendedInTheStore`, `TestStoredRolesFoldedOnOpen`, `TestUnmendedProjectRolesHiddenReadOnly`,
+  `TestSnippetKeepsTheMatchPastALongWord`, `TestSnippetCentersOnTheIndexMatch`. The paths TRACE reads files and matches folders by
+  (`session.cwd`, `source_file.path`, an instruction file's path in `claude_instructions`) stay whole, as the raw
+  copies do, and are redacted where shown (P4): the rule card and `trace rules` show an instruction file's path and
+  text redacted. Test: `TestInstructionSourcesShownRedacted`.
 - **P2.** An event's `redacted` field names every kind of secret removed from it, from its text and from its tool
   input alike, each kind once, in the order `redact` checks them. Test: `TestRedactedNamesEveryKind`.
 - **P3.** With a `scope`, the raw copy of Claude Code's prompt log (`raw/.claude/history.jsonl.gz`) holds only the
@@ -75,9 +99,16 @@ folder. TRACE behaves the same with it or without it.
   its active time and compactions only as counts TRACE writes. `trace stats` lists a folder without hooks by a path and
   time TRACE wrote, and reads no settings file under another. The words stored as content are what the user and the
   agents wrote, shown as stored: a rule's quote and reading, a lesson's text and evidence, an `-about` and a folder
-  are redacted again when shown, as a session's names are; an event's text relies on the redaction at write (P1), so
-  an event stored before redact learned a kind still shows it (task 207 takes that, with search's highlighting). `trace stats` otherwise prints the store's columns as they are, on purpose:
-  it is the diagnostic. Tests: `TestStoredTimesOfRulesAndLessonsNeverRaw`, `TestHitLinesNeverRaw`,
+  are redacted again when shown, as a session's names are, and so is an event's text wherever it is shown (task 207):
+  search builds its snippet from the redacted text (40 words around the first match, matched words between » and «,
+  … where cut), so no cut or mark splits a secret. A role made from a path redacts the path while whole, then the
+  token kinds with a fixed prefix as a folder name spells them (`foldedPatterns`: `ghp_` becomes `ghp-`); a role
+  stored before that spells one is not shown. A password, cookie, bearer, key or database URL is caught only while
+  the path is whole: folded, its shape is one ordinary folder names have (`password-manager-application`), and a
+  transcript folder Claude Code already folded can hide one (agreed with Codex, 2026-12-23). `trace stats` prints the
+  store's columns as they are, on purpose (it is the diagnostic), except that each value is redacted both ways. Tests:
+  `TestOldEventTextNeverShownRaw`, `TestOldEventTextNeverInStartBlock`, `TestDerivedRolesHoldNoSecret`,
+  `TestStoredDerivedTokenNeverShown`, `TestFoldedPatternsTellEveryTokenKind`, `TestStoredTimesOfRulesAndLessonsNeverRaw`, `TestHitLinesNeverRaw`,
   `TestRuleAndLessonListsNeverRaw`, `TestStartBlockRulesAndLessonsNeverRaw`, `TestSessionHeaderAndPickerNeverRaw`,
   `TestHookFoldersNeverRaw`.
 

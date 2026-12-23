@@ -316,12 +316,16 @@ func TestHookFoldersNeverRaw(t *testing.T) {
 	os.MkdirAll(tokened, 0o755)
 	mustExec(t, db, `insert into session(id, host, role, cwd, started_at) values ('s5', 'claude-code', 'main', ?, ?)`,
 		tokened, time.Now().UTC().Format(time.RFC3339))
+	folded := filepath.Join(root, "proj-ghp-"+strings.Repeat("c3D4", 9)) // a token as a folder name spells it (207)
+	os.MkdirAll(folded, 0o755)
+	mustExec(t, db, `insert into session(id, host, role, cwd, started_at) values ('s12', 'claude-code', 'main', ?, ?)`,
+		folded, time.Now().UTC().Format(time.RFC3339))
 	db.Close()
 	out, _ := traceOut(t, root, 0, "stats")
 	_, section, _ := strings.Cut(out, "without this home's hooks")
 	section, _, _ = strings.Cut(section, "\n-- ")
 	// two unreadable folders in scope by their text: the bell and the ..
-	if strings.Count(section, "\n(cannot be read)  1  ") != 2 || strings.Contains(section, "proj-x") || strings.Contains(section, "proj-foreign") || strings.Contains(section, filepath.Join(root, "private")) || !strings.Contains(section, offset+"  1  (cannot be read)") || !strings.Contains(section, slashed+"  1  ") || strings.Contains(section, "secret") || strings.Contains(section, "proj-share") || strings.Contains(section, "ghp_") || !strings.Contains(section, timed+"  1  (cannot be read)") || !strings.Contains(section, "(cannot be read)  1  ") {
+	if strings.Count(section, "\n(cannot be read)  1  ") != 2 || strings.Contains(section, "proj-x") || strings.Contains(section, "proj-foreign") || strings.Contains(section, filepath.Join(root, "private")) || !strings.Contains(section, offset+"  1  (cannot be read)") || !strings.Contains(section, slashed+"  1  ") || strings.Contains(section, "secret") || strings.Contains(section, "proj-share") || strings.Contains(section, "ghp_") || strings.Contains(section, "c3D4") || !strings.Contains(section, timed+"  1  (cannot be read)") || !strings.Contains(section, "(cannot be read)  1  ") {
 		t.Errorf("folders without hooks:\n%s", section)
 	}
 }
