@@ -981,7 +981,7 @@ func stats(db *sql.DB, home string) error {
 				case "session": // whole first: 8 characters of a token no longer read as one (Codex)
 					s = known(short(s), storedID(s))
 				}
-				parts = append(parts, foldRedacted(redacted(s))) // a role or folder can spell a token (task 207)
+				parts = append(parts, redactedFolded(s)) // a role or folder can spell a token (task 207)
 			}
 			fmt.Println(strings.Join(parts, "  "))
 		}

@@ -89,7 +89,7 @@ func foldersWithoutHooks(db *sql.DB, home string, w io.Writer) {
 		}
 		if !runsHome(filepath.Join(cwd, ".claude", "settings.json"), home) &&
 			!runsHome(filepath.Join(cwd, ".claude", "settings.local.json"), home) {
-			fmt.Fprintf(w, "%s  %d  %s\n", foldRedacted(redacted(cwd)), n, last) // a path can hold a pasted token, whole or folded (Codex)
+			fmt.Fprintf(w, "%s  %d  %s\n", redactedFolded(cwd), n, last) // a path can hold a pasted token, whole or folded (Codex)
 		}
 	}
 }

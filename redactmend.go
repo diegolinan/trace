@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -15,7 +16,7 @@ import (
 // run detached; until an event is mended, search leaves it out (searchMended).
 
 // mendVersion changes when what a mend does changes, so a store mended the old way is mended again.
-const mendVersion = "2" // 2: an unreadable cached instructions record is emptied
+const mendVersion = "4" // 2: an unreadable cached instructions record is emptied; 3: overlapping matches; 4: project roles made again from their paths (task 211)
 
 // patternFingerprint names the current redaction: every pattern, whole and folded, in order.
 var patternFingerprint = func() string {
@@ -91,41 +92,63 @@ func mendTables(db *sql.DB) error {
 // theirs (Codex): from the row's path while whole when the role was made from it, which tells every kind (a password
 // too), else by the token kinds it spells folded.
 func foldRoles(tx *sql.Tx) error {
-	for _, table := range []string{"session", "lesson"} {
-		if err := foldRolesOf(tx, table); err != nil {
-			return err
-		}
+	if err := foldRolesOf(tx, "session", "host", ""); err != nil {
+		return err
 	}
-	return nil
+	// A lesson's role is a copy of its session's (lessonCaller): it takes the mended one; a lesson whose session is gone
+	// is mended as a session would be (Codex, 211).
+	const hasSession = `exists (select 1 from session s where s.id = lesson.session_id and s.role like 'project:%')`
+	if _, err := tx.Exec(`update lesson set role = (select s.role from session s where s.id = lesson.session_id)
+		where role like 'project:%' and ` + hasSession); err != nil {
+		return err
+	}
+	return foldRolesOf(tx, "lesson", "''", ` and not `+hasSession)
 }
 
-func foldRolesOf(tx *sql.Tx, table string) error {
-	rows, err := tx.Query(`select distinct role, coalesce(cwd, '') from ` + table + ` where role like 'project:%'`)
+func foldRolesOf(tx *sql.Tx, table, host, where string) error {
+	rows, err := tx.Query(`select distinct role, coalesce(cwd, ''), ` + host + ` from ` + table + ` where role like 'project:%'` + where)
 	if err != nil {
 		return err
 	}
-	type fix struct{ role, cwd, to string }
+	type fix struct{ role, cwd, host, to string }
 	var fixes []fix
 	for rows.Next() {
 		var f fix
-		if rows.Scan(&f.role, &f.cwd) != nil {
+		if rows.Scan(&f.role, &f.cwd, &f.host) != nil {
 			continue
 		}
-		if f.to = foldRedacted(f.role); f.cwd != "" && f.role == "project:"+folderName(f.cwd) {
-			f.to = projectRole(f.cwd)
-		}
-		if f.to != f.role {
+		if f.to = remadeRole(f.role, f.cwd, f.host); f.to != f.role {
 			fixes = append(fixes, f)
 		}
 	}
 	rows.Close()
 	for _, f := range fixes {
-		if _, err := tx.Exec(`update `+table+` set role = ? where role = ? and coalesce(cwd, '') = ?`, f.to, f.role, f.cwd); err != nil {
+		if _, err := tx.Exec(`update `+table+` set role = ? where role = ? and coalesce(cwd, '') = ? and `+host+` = ?`+where,
+			f.to, f.role, f.cwd, f.host); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
 }
+
+// remadeRole is a stored project role made again without a secret. A configured role's name is kept (a generated role
+// spelled the same is told from it by nothing: kept too), and so is the role this TRACE makes from the path. A role an
+// earlier release made from its path, spelled exactly as it made it (before task 207, the path folded; v0.3.116, with
+// its markers), is made again from it (Codex, 211: a v0.3.116 role can hold part of a key today's patterns cannot tell
+// folded, and a whole fold would merge two projects). Any other, such as a configured name since removed, is only
+// folded, so it keeps its project.
+func remadeRole(role, cwd, host string) string {
+	switch {
+	case slices.ContainsFunc(cfg.Roles, func(r roleRule) bool { return r.Name == role }):
+		return role
+	case cwd != "" && role == projectRole(cwd):
+		return role
+	case cwd != "" && (role == "project:"+folderName(cwd) || role == v0116Role(cwd)):
+		return projectRole(cwd)
+	}
+	return foldRedacted(role)
+}
+
 
 // mendEvents redacts the events stored before the current patterns, batch events per transaction, until all are or
 // stop says so after a batch. Each batch and the cursor commit together, so a killed run resumes where it stopped.

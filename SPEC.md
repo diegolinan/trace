@@ -66,9 +66,42 @@ folder. TRACE behaves the same with it or without it.
   again from the session's `cwd` when the mend runs. A snippet's words are compared as the index does, without
   diacritics (Latin-1 and Latin Extended-A letters as their base letter, combining marks dropped), and a substring
   search centers on the whole substring where the stored text holds it. The picker and the session line read each name as its own row and redact it alone.
-  Known limits, each its own task: `redact` replaces its kinds in order, so a kind inside another's match (an `sk-` in
-  a SendGrid key) can leave part of the other out, at write and when shown, and in a folded name two matches of one
-  kind can overlap (a folder ending in `sg-` and 22 characters before a folded SendGrid key) (task 211); session titles and names are
+  Since task 211 (2026-12-23) every kind is matched on the text as given, overlapping matches too (a kind inside
+  another's, an `sk-` in a SendGrid key; one kind's match starting inside another of its own, a JWT whose third part
+  starts one; an assignment inside an assignment's value), and each run of overlapping matches is replaced once, by
+  the kind that starts first; a path's whole and folded kinds are matched in the same pass, so neither breaks the
+  other's. Redacting again changes nothing (a marker that finishes a cookie header is taken whole in the same call).
+  Every match from every start is covered: Go's regexp finds where one can start, and from there an NFA over the
+  pattern's program runs all starts at once while any is alive or inside what matched, its word boundaries on the real
+  neighbouring characters; one thread a state keeps it linear. It takes every parse, so a cookie pair's marker read as a
+  name takes the value after it (`Cookie: [REDACTED:sk-key]=x` loses `x`); a private key keeps regexp's lazy match, looked
+  for again from its last five characters (two keys can share `-----`). Tests also check the cover against every start
+  tried on its own over 3,000 generated texts (`TestSpansCoverEveryMatch`). In a path, a folded key is looked for folder by folder (a Slack
+  webhook's over the path, its three parts), so the folders after it stay, and where a whole and a folded match overlap
+  the longer run goes. Old text redacted kind by kind keeps any
+  part an earlier marker cut from a later kind's match (no genuine fragment found by a targeted audit of the author's
+  store, text and tool input, on 2026-12-23; other stores may hold some); rebuilding such events from their original
+  lines is task 213.
+  Tests: `TestOverlappingSecretsRedactedWhole`, `TestOverlappingFoldedTokensRedactedWhole`, `TestOverlapSearchStaysFast`.
+  Known limits, each its own task: a cookie header in quotes with no space after its colon (`'Cookie:a=1; sid=x'`)
+  is read as an unquoted shell word, which `;` ends, a cookie name with an apostrophe or backtick is not one, and a
+  value ending in one ends before it (it could be a shell argument's closing quote), so the pairs after any of these
+  can stay (task 214); an `sk-` key glued to a word or a one-letter flag (`curl -dsk-...`) and a folded SendGrid key
+  glued to a word (`dsg-...` in a folder name already folded) are undetected credentials, as ordinary text has those
+  shapes (`-ask-the-user-...`, `msg-queue-...`); a whole SendGrid, GitHub or Google OAuth key glued to a word is found
+  (task 215: flag-aware detection in command text); a project role whose folders, joined, spell a folded key
+  (`C:\work\sk-short\abcdefghijklmnopqrst`, or a key's marker followed by a long folder name) shows as unreadable, as
+  the role has lost its folder separators and is checked whole, never folded again whole (that would merge two
+  projects); a role with no path is folded whole by the mend, and two of those may then share one. The mend makes
+  a project role again from its path when it is spelled exactly as a release made it from that path: before task 207
+  the path folded, v0.3.116 (the one release that wrote markers into roles) with its own patterns in its own order,
+  kept for that only; a lesson takes its session's. So a v0.3.116 role holding part of a key loses it, and sibling
+  folders it merged under a folded Slack webhook get one role each. Any other role, such as a configured role's name,
+  is kept or only folded, and a generated role spelled exactly as a configured name is kept with it (the author's
+  store held no project roles on 2026-12-23); a quoted cookie header followed directly by a shell operator (`'Cookie: sid=x'|tee`) takes the closing
+  quote and the operator, as `'` and `|` are cookie octets too and the quote it closes is not known (task 214);
+  session titles
+  and names are
   stored as given and redacted only when shown (task 210); with no roles, two folders under one whose name holds an
   assignment share a redacted project role, so `trace resume` can take the sibling's live session for the asking one,
   the session it leaves out by host and role (liveSession; task 212); a letter outside Latin-1 and Latin Extended-A keeps its
@@ -79,7 +112,9 @@ folder. TRACE behaves the same with it or without it.
   copies do, and are redacted where shown (P4): the rule card and `trace rules` show an instruction file's path and
   text redacted. Test: `TestInstructionSourcesShownRedacted`.
 - **P2.** An event's `redacted` field names every kind of secret removed from it, from its text and from its tool
-  input alike, each kind once, in the order `redact` checks them. Test: `TestRedactedNamesEveryKind`.
+  input alike, each kind once, in the order `redact` checks them: every kind that matched, also inside another's match
+  (an OpenRouter key is an `sk-` key too; task 211). Tests: `TestRedactedNamesEveryKind`,
+  `TestOverlappingSecretsRedactedWhole`.
 - **P3.** With a `scope`, the raw copy of Claude Code's prompt log (`raw/.claude/history.jsonl.gz`) holds only the
   lines whose project is in scope, as the store does. Without a scope it is the whole file, as before. A copy made
   before this rule is left as it is. Found by a newcomer's install on 2026-11-19: the machine's whole prompt log was

@@ -184,6 +184,9 @@ func TestToolPreviewClippedAfterRedaction(t *testing.T) {
 		"curl -H Cookie:sid=example-session-value|tee report.txt":                                                       "|tee report.txt",
 		"curl -H Cookie:sid=example-session-value; MODE=debug show_mode":                                                "; MODE=debug show_mode",
 		"curl -H Cookie:sid=example-session-value;MODE=debug show_mode":                                                 ";MODE=debug show_mode",
+		"curl -H 'Cookie: sid=example-session-value'; echo done":                                                        "'; echo done", // Codex, review of 211
+		"curl -H Cookie: sid=example-session-value; echo done":                                                          "; echo done",
+		"curl -H Cookie: sid=example-session-value; true; MODE=debug show_mode":                                         "; true; MODE=debug show_mode",
 		`curl -H "Cookie: theme=dark; sid=example-session-value" https://example.test`:                                  `" https://example.test`,
 		`{"command":"curl -H 'Cookie: sid=\"example-session-value\"; auth=example-session-auth' https://example.test"}`: `' https://example.test"}`,
 	} {

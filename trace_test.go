@@ -156,7 +156,7 @@ func TestImport(t *testing.T) {
 		{"select count(*) from event where kind='summary' and speaker='model-summary'", 1},
 		{"select count(*) from event where kind='boundary' and compaction_no=1", 1},
 		{"select count(*) from event where kind='summary' and compaction_no=1", 1},
-		{"select count(*) from event where redacted='openrouter-key' and text not like '%abcdefghij%'", 1},
+		{"select count(*) from event where redacted='openrouter-key,sk-key' and text not like '%abcdefghij%'", 1}, // every kind that matched (task 211)
 		{"select count(*) from anchor where type='path' and value='system/queue.md'", 1},
 		{"select count(*) from anchor where type='queue_id' and value='Q47'", 1},
 		{"select count(*) from session where id='agent-x1' and role='subagent' and parent_id='s1'", 1},

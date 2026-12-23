@@ -71,7 +71,7 @@ func claudeSources(db *sql.DB, transcript string) []source {
 			text = string(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
 		}
 		// read by its whole path, shown redacted: the card, trace rules and the compaction hook print both (207)
-		out = append(out, source{foldRedacted(redacted(filepath.ToSlash(l.Path))), redacted(strings.ReplaceAll(text, "\r\n", "\n"))})
+		out = append(out, source{redactedFolded(filepath.ToSlash(l.Path)), redacted(strings.ReplaceAll(text, "\r\n", "\n"))})
 	}
 	return out
 }

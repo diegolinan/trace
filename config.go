@@ -214,8 +214,8 @@ func inScope(folder, scope string) bool {
 
 // projectRole is the role of a folder when no roles are configured: its own folder name, so the resume block
 // shows the last session of the same project.
-// A path that holds a secret gives a role without it: redacted while whole, then its folded spelling (task 207).
-func projectRole(dir string) string { return "project:" + foldRedacted(folderName(redacted(dir))) }
+// A path that holds a secret gives a role without it, whole or folded (tasks 207, 211).
+func projectRole(dir string) string { return "project:" + foldedName(dir) }
 
 // promptLogRole is the role of a prompt-log project path: a configured role by the path as given, since redaction
 // could take a folder's suffix with a password before it (Codex's release review of 207); a project's own role from the
@@ -224,7 +224,7 @@ func promptLogRole(project string) string {
 	if len(cfg.Roles) > 0 { // a configured role may itself be named project:...
 		return folderRole(folderName(project))
 	}
-	return folderRole(folderName(redacted(project)))
+	return projectRole(project)
 }
 
 // folderRole is the fallback role, from the transcript folder name alone.
