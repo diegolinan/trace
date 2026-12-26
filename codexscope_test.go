@@ -131,17 +131,17 @@ func TestResumeLeavesOutTheAsker(t *testing.T) {
 	// A asks (its last event is the resume call); B, in the same folder, wrote after it.
 	add("A", at(30*time.Second), "tool_call", `exec {"cmd":"\"C:\\x\\trace.exe\" resume -home \"C:\\h\""}`)
 	add("B", at(10*time.Second), "reply", "editing system/tools/trace/resume.go")
-	if got := liveSession(db, "codex", "r"); got != "A" {
+	if got := liveSession(db, "codex", "r", ""); got != "A" {
 		t.Errorf("two live sessions: left out %q, want the asker A", got)
 	}
 	// B's last call edits resume.go in the trace folder: that is not a resume call.
 	add("B", at(5*time.Second), "tool_call", `apply_patch {"path":"system/tools/trace/resume.go"}`)
-	if got := liveSession(db, "codex", "r"); got != "A" {
+	if got := liveSession(db, "codex", "r", ""); got != "A" {
 		t.Errorf("an edit of resume.go was taken for the call: left out %q", got)
 	}
 	// No resume call recorded: the newest recent session, as before.
 	db.Exec("delete from event where session_id = 'A'")
-	if got := liveSession(db, "codex", "r"); got != "B" {
+	if got := liveSession(db, "codex", "r", ""); got != "B" {
 		t.Errorf("no call recorded: left out %q, want the newest B", got)
 	}
 }

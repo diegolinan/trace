@@ -405,10 +405,11 @@ func answers(toolUseResult json.RawMessage) (text string, ok bool) {
 	}
 	sort.Strings(keys)
 	var t strings.Builder
+	indent := strings.NewReplacer("\n", "\n  ") // a line over lines never starts as a field does (task 219)
 	for _, k := range keys {
-		fmt.Fprintf(&t, "Q: %s\nA: %s\n", k, q.Answers[k])
+		fmt.Fprintf(&t, "Q: %s\nA: %s\n", indent.Replace(k), indent.Replace(q.Answers[k]))
 		if n := q.Annotations[k].Notes; n != "" {
-			fmt.Fprintf(&t, "Note: %s\n", n)
+			fmt.Fprintf(&t, "Note: %s\n", indent.Replace(n))
 		}
 	}
 	return t.String(), true

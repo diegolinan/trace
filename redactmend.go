@@ -16,7 +16,7 @@ import (
 // run detached; until an event is mended, search leaves it out (searchMended).
 
 // mendVersion changes when what a mend does changes, so a store mended the old way is mended again.
-const mendVersion = "4" // 2: an unreadable cached instructions record is emptied; 3: overlapping matches; 4: project roles made again from their paths (task 211)
+const mendVersion = "14" //2: an unreadable cached instructions record is emptied; 3: overlapping matches; 4: project roles made again from their paths (task 211); 5: a cookie header read to its line's end (task 214); 6: a JSON text's escapes spelled out (task 217); 7: a key glued to a one-letter option (task 215); 8: session titles and names (task 210); 9: marked events made again from their lines (task 213); 10: a JSON key keeps its name, its value a marker string (task 216); 11: a JSON string holding escaped quotes read decoded (task 221); 12: a secret's key in escaped quotes in a text that is not JSON (task 222); 13: a JSON string whose quotes are \u0022 read decoded (review 2a2b2911); 14: one with any escape too (reviews 9a371270, 8aa57f6e); a JSON string value taken whole, a run glued through an escape (b49c4181); a quoted key's value with blanks, a tool call's JSON (54a76891, 62fcf564)
 
 // patternFingerprint names the current redaction: every pattern, whole and folded, in order.
 var patternFingerprint = func() string {
@@ -28,6 +28,7 @@ var patternFingerprint = func() string {
 	for _, p := range foldedPatterns {
 		fmt.Fprintln(h, "folded", p.name, p.re.String())
 	}
+	fmt.Fprintln(h, "json", plainCookieJSON.String(), quotedOldMarkerJSON.String())
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }()
 
@@ -44,48 +45,100 @@ create table if not exists mend_state (
 // mendTables redacts the small tables' text again when the patterns changed since their last mend, and folds the
 // stored roles; a new store's events are marked as written with the current patterns.
 func mendTables(db *sql.DB) error {
-	if _, err := db.Exec(mendSchema); err != nil {
+	if fp, err := tablesFingerprint(db); err != nil || fp == patternFingerprint {
 		return err
-	}
-	// Read first: a write takes the lock even when it changes nothing, and a command that only reads must open while
-	// another process writes (task 157).
-	var fresh bool
-	var fp string
-	if err := db.QueryRow(`select not exists (select 1 from mend_state where scope = 'event') and not exists (select 1 from event),
-		coalesce((select fingerprint from mend_state where scope = 'tables'), '')`).Scan(&fresh, &fp); err != nil {
-		return err
-	}
-	if fresh {
-		if _, err := db.Exec(`insert or ignore into mend_state(scope, fingerprint) values ('event', ?)`, patternFingerprint); err != nil {
-			return err
-		}
-	}
-	if fp == patternFingerprint {
-		return nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, tc := range [][2]string{{"check_run", "target"}, {"check_run", "output"}, {"loaded_text", "text"},
-		{"codex_instructions", "text"}, {"card", "text"},
-		{"lesson", "text"}, {"lesson", "evidence"}, {"rule", "quote"}, {"rule", "reading"}, {"task", "text"},
-		{"task_condition", "needs"}, {"task_condition", "done_when"}, {"task_note", "text"}, {"sprint", "goal"}} {
-		if err := redactColumn(tx, tc[0], tc[1]); err != nil {
-			return err
-		}
-	}
-	if err := redactInstructionFiles(tx); err != nil {
-		return err
-	}
-	if err := foldRoles(tx); err != nil {
+	if err := redactTables(tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`insert into mend_state(scope, fingerprint) values ('tables', ?) on conflict(scope) do update set fingerprint = excluded.fingerprint`, patternFingerprint); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// tablesFingerprint is the fingerprint the small tables were last mended with, "" if never; a new store's events are
+// marked as written with the current patterns.
+func tablesFingerprint(db *sql.DB) (string, error) {
+	if _, err := db.Exec(mendSchema); err != nil {
+		return "", err
+	}
+	// Read first: a write takes the lock even when it changes nothing, and a command that only reads must open while
+	// another process writes (task 157).
+	var fresh bool
+	var fp string
+	if err := db.QueryRow(`select not exists (select 1 from mend_state where scope = 'event') and not exists (select 1 from event),
+		coalesce((select fingerprint from mend_state where scope = 'tables'), '')`).Scan(&fresh, &fp); err != nil || !fresh {
+		return fp, err
+	}
+	_, err := db.Exec(`insert or ignore into mend_state(scope, fingerprint) values ('event', ?)`, patternFingerprint)
+	return fp, err
+}
+
+// redactTables redacts the small tables' text and the session names, and folds the stored roles.
+func redactTables(tx *sql.Tx) error {
+	for _, tc := range [][2]string{{"check_run", "target"}, {"check_run", "output"}, {"loaded_text", "text"},
+		{"codex_instructions", "text"}, {"card", "text"},
+		{"lesson", "text"}, {"lesson", "evidence"}, {"rule", "quote"}, {"rule", "reading"}, {"task", "text"},
+		{"task_condition", "needs"}, {"task_condition", "done_when"}, {"task_note", "text"}, {"sprint", "goal"},
+		{"session", "title"}} {
+		if err := redactColumn(tx, tc[0], tc[1]); err != nil {
+			return err
+		}
+	}
+	if err := redactNames(tx); err != nil {
+		return err
+	}
+	if err := redactInstructionFiles(tx); err != nil {
+		return err
+	}
+	return foldRoles(tx)
+}
+
+// redactNames redacts a session's names (task 210). A name is part of its row's key, so a redacted name joins its twin,
+// if the session has one, keeping the older date: SQLite's min of two is null when either is, hence the coalesce.
+func redactNames(tx *sql.Tx) error {
+	rows, err := tx.Query(`select rowid, session_id, name, first_seen from session_name`)
+	if err != nil {
+		return err
+	}
+	type name struct {
+		id         int64
+		sid, to    string
+		first_seen sql.NullString
+	}
+	var fixes []name
+	for rows.Next() {
+		var n name
+		var s string
+		if rows.Scan(&n.id, &n.sid, &s, &n.first_seen) != nil {
+			continue
+		}
+		if n.to = redacted(s); n.to != s {
+			fixes = append(fixes, n)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range fixes {
+		if _, err := tx.Exec(`delete from session_name where rowid = ?`, n.id); err != nil {
+			return err
+		}
+		// the old rowid kept: readers order names of one date by it, so their order stays (ponytail review)
+		if _, err := tx.Exec(`insert into session_name(rowid, session_id, name, first_seen) values (?, ?, ?, ?)
+			on conflict(session_id, name) do update set first_seen = coalesce(min(first_seen, excluded.first_seen), first_seen, excluded.first_seen)`,
+			n.id, n.sid, n.to, n.first_seen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // foldRoles makes a project role again without a secret (task 207), in the sessions and in the lessons that copied
@@ -150,8 +203,8 @@ func remadeRole(role, cwd, host string) string {
 }
 
 
-// mendEvents redacts the events stored before the current patterns, batch events per transaction, until all are or
-// stop says so after a batch. Each batch and the cursor commit together, so a killed run resumes where it stopped.
+// mendEvents redacts the events stored before the current patterns, batch events at a time, until all are or stop
+// says so after a batch. Each write commits with the cursor at its last row, so a killed run resumes where it stopped.
 func mendEvents(db *sql.DB, batch int, stop func() bool) error {
 	var fp string
 	var cursor, top int64
@@ -166,8 +219,10 @@ func mendEvents(db *sql.DB, batch int, stop func() bool) error {
 			return err
 		}
 	}
+	ls := newLineSources(db)
+	defer ls.close()
 	for cursor < top {
-		next, err := mendBatch(db, cursor, top, batch)
+		next, err := mendBatch(db, ls, cursor, top, batch)
 		if err != nil {
 			return err
 		}
@@ -182,57 +237,124 @@ func mendEvents(db *sql.DB, batch int, stop func() bool) error {
 type mendRow struct {
 	id                                     int64
 	text, input, kinds, kind, tool, speaker string
+	uuid, sid, host, path, archive          string // where its line is (task 213)
+	offset                                 int64
+	was, wasInput                          string // as read: the write takes only a row still so (review 2a2b2911)
 }
 
 // mendBatch mends the events after cursor up to top, at most batch of them, and returns the new cursor.
-func mendBatch(db *sql.DB, cursor, top int64, batch int) (int64, error) {
-	tx, err := db.Begin()
+// The events are read and redacted outside any write transaction, and the changed ones written in short ones, each
+// with the cursor at its last row: a writer holds the store's lock for a moment, never for a batch (task 218: a
+// batch of recent events held it 30 s, and rule add, waiting 10 s, failed).
+func mendBatch(db *sql.DB, ls *lineSources, cursor, top int64, batch int) (int64, error) {
+	changed, last, err := mendRead(db, ls, cursor, top, batch)
 	if err != nil {
 		return cursor, err
 	}
-	defer tx.Rollback()
-	rows, err := tx.Query(`select id, coalesce(text, ''), coalesce(tool_input, ''), coalesce(redacted, ''), kind, coalesce(tool_name, ''), speaker
-		from event where id > ? and id <= ? order by id limit ?`, cursor, top, batch)
-	if err != nil {
-		return cursor, err
+	if last == cursor {
+		last = top // no row left in the range (ids have gaps)
 	}
-	var changed []mendRow
-	last := cursor
-	for rows.Next() {
-		var r mendRow
-		if err := rows.Scan(&r.id, &r.text, &r.input, &r.kinds, &r.kind, &r.tool, &r.speaker); err != nil {
-			rows.Close()
+	for len(changed) > 0 {
+		n, err := mendWrite(db, changed)
+		if err != nil {
 			return cursor, err
 		}
-		last = r.id
-		text, k1 := redact(r.text)
-		input, k2 := redact(r.input)
+		changed = changed[n:]
+	}
+	return last, mendCursor(db, last)
+}
+
+// mendRead reads the events after cursor up to top, at most batch of them, and redacts them: the ones the current
+// patterns change, and the id of the last read (cursor when none is). A marked event is redacted as its line gives it,
+// else with what is glued to its markers joined to them (task 213).
+func mendRead(db *sql.DB, ls *lineSources, cursor, top int64, batch int) ([]mendRow, int64, error) {
+	read, err := mendRows(db, cursor, top, batch)
+	if err != nil || len(read) == 0 {
+		return nil, cursor, err
+	}
+	lines := ls.originals(read)
+	var changed []mendRow
+	for _, r := range read {
+		r.was, r.wasInput = r.text, r.input
+		text, input := r.text, r.input
+		if e, ok := lines[r.id]; ok {
+			text, input = e.text, e.toolInput
+		} else if r.marked() {
+			text, input = swallowGlued(text), swallowGlued(input)
+		}
+		_, fromLine := lines[r.id]
+		plain := !fromLine // no line: its text was made from the input by an older version, marked or not (review 4b9ae99d)
+		text, k1 := redact(text)
+		input, k2 := redact(input)
+		if plain && r.kind == "tool_call" && r.tool != "" && strings.HasPrefix(text, r.tool+" ") && input != "" {
+			text = redacted(r.tool + " " + clip(input, 4000)) // with no line, made again from the input it now redacts, as an import makes it: an older version read it less (reviews 54a76891, 4b9ae99d)
+		}
 		if text != r.text || input != r.input {
 			r.text, r.input, r.kinds = text, input, kindsIn(r.kinds+","+k1+","+k2) // every kind removed, old and new (SPEC P2)
 			changed = append(changed, r)
 		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return cursor, err
+	return changed, read[len(read)-1].id, nil
+}
+
+// mendRows reads the events after cursor up to top, at most batch of them, with where their lines are.
+func mendRows(db *sql.DB, cursor, top int64, batch int) ([]mendRow, error) {
+	rows, err := db.Query(`select e.id, coalesce(e.text, ''), coalesce(e.tool_input, ''), coalesce(e.redacted, ''), e.kind, coalesce(e.tool_name, ''), e.speaker,
+		coalesce(e.uuid, ''), e.session_id, coalesce(s.host, ''), coalesce(f.path, ''), coalesce(f.archived_as, ''), coalesce(e.byte_offset, -1)
+		from event e left join session s on s.id = e.session_id left join source_file f on f.id = e.file_id
+		where e.id > ? and e.id <= ? order by e.id limit ?`, cursor, top, batch)
+	if err != nil {
+		return nil, err
 	}
-	if len(changed) == 0 && last == cursor {
-		last = top // no row left in the range (ids have gaps)
+	defer rows.Close()
+	var read []mendRow
+	for rows.Next() {
+		var r mendRow
+		if err := rows.Scan(&r.id, &r.text, &r.input, &r.kinds, &r.kind, &r.tool, &r.speaker,
+			&r.uuid, &r.sid, &r.host, &r.path, &r.archive, &r.offset); err != nil {
+			return nil, err
+		}
+		read = append(read, r)
 	}
-	for _, r := range changed {
+	return read, rows.Err()
+}
+
+// mendWrite writes the changed rows in one transaction, taking no more after 100 ms, the cursor at the last written,
+// and says how many it wrote.
+func mendWrite(db *sql.DB, changed []mendRow) (int, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	start, n := time.Now(), 0
+	for n < len(changed) && (n == 0 || time.Since(start) < 100*time.Millisecond) {
+		r := changed[n]
 		// The text update fires event_au, which takes the old words out of both indexes (SPEC Q).
-		if _, err := tx.Exec(`update event set text = nullif(?, ''), tool_input = nullif(?, ''), redacted = nullif(?, '') where id = ?`,
-			r.text, r.input, r.kinds, r.id); err != nil {
-			return cursor, err
+		// Only the row as it was read: an id a concurrent import reused (no AUTOINCREMENT) holds another event.
+		res, err := tx.Exec(`update event set text = nullif(?, ''), tool_input = nullif(?, ''), redacted = nullif(?, '')
+			where id = ? and session_id = ? and coalesce(text, '') = ? and coalesce(tool_input, '') = ?`,
+			r.text, r.input, r.kinds, r.id, r.sid, r.was, r.wasInput)
+		if err != nil {
+			return 0, err
 		}
-		if err := mendAnchors(tx, r); err != nil {
-			return cursor, err
+		if k, _ := res.RowsAffected(); k == 1 { // an event deleted since it was read has no anchors to take
+			if err := mendAnchors(tx, r); err != nil {
+				return 0, err
+			}
 		}
+		n++
 	}
-	if _, err := tx.Exec(`update mend_state set cursor = ? where scope = 'event'`, last); err != nil {
-		return cursor, err
+	if _, err := tx.Exec(`update mend_state set cursor = ? where scope = 'event'`, changed[n-1].id); err != nil {
+		return 0, err
 	}
-	return last, tx.Commit()
+	return n, tx.Commit()
+}
+
+// mendCursor stores the cursor after a batch.
+func mendCursor(db *sql.DB, cursor int64) error {
+	_, err := db.Exec(`update mend_state set cursor = ? where scope = 'event'`, cursor)
+	return err
 }
 
 // mendAnchors takes an event's anchors again from its redacted text, as the import does: one taken alone can keep a
@@ -270,20 +392,40 @@ func mendFor(trigger string) time.Duration {
 	return 20 * time.Second
 }
 
+// mendedColumn is a column that is 1 for an event mended or written with the current patterns (searchMended's
+// clause), with its arguments.
+func mendedColumn(db *sql.DB) (string, []any) {
+	clause, args := mendedClause(db)
+	return `(1` + clause + `)`, args
+}
+
+// shownText is an event's text as a read shows it: one not yet mended with what is glued to its markers joined to
+// them (task 213).
+func shownText(text string, mended bool) string {
+	if !mended {
+		text = swallowGlued(text)
+	}
+	return redacted(text)
+}
+
 // searchMended is the clause that keeps search to events mended or written with the current patterns, read in the
 // search's own statement; and how many it leaves out, for the line that says so. A store without the table (opened
 // read-only before any import of this version) leaves out every event.
 func searchMended(db *sql.DB) (string, []any, int) {
+	clause, args := mendedClause(db)
+	var left int
+	db.QueryRow(`select count(*) from event e where not (1`+clause+`)`, args...).Scan(&left)
+	return clause, args, left
+}
+
+// mendedClause is searchMended's clause alone, without the count a window or show has no use for.
+func mendedClause(db *sql.DB) (string, []any) {
 	var has bool
 	db.QueryRow(`select exists (select 1 from sqlite_master where name = 'mend_state')`).Scan(&has)
 	if !has {
-		var n int
-		db.QueryRow(`select count(*) from event`).Scan(&n)
-		return " and 0", nil, n
+		return " and 0", nil
 	}
 	const clause = ` and (e.id <= coalesce((select case when fingerprint = ? then cursor end from mend_state where scope = 'event'), 0)
 		or e.id > coalesce((select case when fingerprint = ? then top end from mend_state where scope = 'event'), (select max(id) from event)))`
-	var left int
-	db.QueryRow(`select count(*) from event e where not (1`+clause+`)`, patternFingerprint, patternFingerprint).Scan(&left)
-	return clause, []any{patternFingerprint, patternFingerprint}, left
+	return clause, []any{patternFingerprint, patternFingerprint}
 }

@@ -47,7 +47,10 @@ folder. TRACE behaves the same with it or without it.
 ## P. Privacy
 
 - **P1.** No text TRACE writes to its database holds a secret that `redact` recognizes. Events, checks (the
-  command and its output), the instruction files it copies, and the rule cards all pass through it. The raw copies
+  command and its output), the instruction files it copies, the rule cards, and a session's title and names (from a
+  transcript or Codex's index; task 210) all pass through it; when a store is mended, a name that redacts to one its
+  session already has joins it, with the older date (tests `TestTitlesAndNamesStoredRedacted`,
+  `TestCodexNamesStoredRedacted`, `TestMendRedactsTitlesAndMergesNames`). The raw copies
   are byte copies and are not redacted (README). A store made before this rule is redacted once when opened. Tests:
   `TestNoSecretInTheStore`, which looks in every text column of every table, and `TestOldRowsRedacted`.
   Secrets that stand alone count too: GitHub fine-grained tokens, Slack webhooks, SendGrid and Mailgun keys, Google
@@ -55,9 +58,15 @@ folder. TRACE behaves the same with it or without it.
   `TestRedactsStandaloneSecrets`. A store from before loses them once when opened, outside events (`TestOldStoreLosesNewSecretKinds`).
   Since task 207 (2026-12-23) each set of patterns has a fingerprint, kept in `mend_state`: when it changes, the
   small tables are redacted again when the store opens, and a stored role that spells a token as a folder name does is
-  rewritten; the events, a store's bulk, are redacted again by `trace import` (the hooks run it detached), 2,000 per
-  transaction with the cursor, for 20 seconds a run (a manual import, to the end), their anchors and both indexes with
-  them and `redacted` naming the old kinds and the new. Until an event is, search leaves it out and says how many it
+  rewritten; the events, a store's bulk, are redacted again by `trace import` (the hooks run it detached), 2,000 at a
+  time, for 20 seconds a run (a manual import, to the end), their anchors and both indexes with them and `redacted`
+  naming the old kinds and the new. They are read and redacted outside any write, and the changed ones written in
+  transactions that take no more rows after 100 ms, each with the cursor: the mend holds the store's lock only for
+  moments, so a command or hook waiting for it never times out behind it (task 218: one transaction per 2,000 held it
+  30 s, and `rule add`, which waits 10 s, failed; with the fix another process's writes waited at most 0.14 s, a hook's
+  too; tests `TestMendLetsOthersWrite`, `TestMendWriteSkipsADeletedEvent`). A write takes only a row still as it was
+  read (its session, text and input): an event deleted meanwhile, and a new one an import gave the same id, keeps its
+  own text (Codex, review 2a2b2911; test `TestMendSkipsAReplacedEvent`). Until an event is, search leaves it out and says how many it
   left out, so a search for a secret it holds confirms nothing (the ranking's totals still count its words). Events
   written after the mend began are taken as written with these patterns, which holds while every writer runs this
   version. A store opened only read-only before any import of this version leaves every event out of search, and
@@ -80,16 +89,122 @@ folder. TRACE behaves the same with it or without it.
   webhook's over the path, its three parts), so the folders after it stay, and where a whole and a folded match overlap
   the longer run goes. Old text redacted kind by kind keeps any
   part an earlier marker cut from a later kind's match (no genuine fragment found by a targeted audit of the author's
-  store, text and tool input, on 2026-12-23; other stores may hold some); rebuilding such events from their original
-  lines is task 213.
-  Tests: `TestOverlappingSecretsRedactedWhole`, `TestOverlappingFoldedTokensRedactedWhole`, `TestOverlapSearchStaysFast`.
-  Known limits, each its own task: a cookie header in quotes with no space after its colon (`'Cookie:a=1; sid=x'`)
-  is read as an unquoted shell word, which `;` ends, a cookie name with an apostrophe or backtick is not one, and a
-  value ending in one ends before it (it could be a shell argument's closing quote), so the pairs after any of these
-  can stay (task 214); an `sk-` key glued to a word or a one-letter flag (`curl -dsk-...`) and a folded SendGrid key
-  glued to a word (`dsg-...` in a folder name already folded) are undetected credentials, as ordinary text has those
-  shapes (`-ask-the-user-...`, `msg-queue-...`); a whole SendGrid, GitHub or Google OAuth key glued to a word is found
-  (task 215: flag-aware detection in command text); a project role whose folders, joined, spell a folded key
+  store, text and tool input, on 2026-12-23; other stores may hold some). Since task 213 (2026-12-25) the mend makes
+  every event holding a marker again from its line: the raw copy's (a restored store's source, which is that copy; a
+  Codex thread's, its rollout, compressed or not, where the store last saw it if Codex moved it), at its byte offset,
+  read by the import's own parser, the event named by its uuid's record and place; it is taken only when it is the
+  stored one (its kind, its text and input starting as the stored ones do before their first marker), and its text,
+  tool input, anchors and indexes are then as an import with today's patterns writes them. Each file is read forward
+  once per mend while it is asked for lines in order. An event with no line to read (no copy, a prompt log's line, a
+  copy set aside by a rewrite, a line that is another's) has what is glued to each marker join it: after a cookie's,
+  the rest of its line, or of its JSON string when the text is JSON (#154); after any other, the run up to a blank, a
+  quote, a backslash, a bracket, a comma or a semicolon. So such an event may lose ordinary text glued to a marker (a
+  database host after its credentials, a quoted marker in a text about TRACE), never a fragment glued to the marker;
+  in a store kept with no raw copies that happens once to events today's release wrote too, as a mend cannot tell
+  them from older ones. Until the mend reaches an event, search's window and show show it so too. On the
+  author's store (1,063 marked events) 917 had their raw copy and 82 their rollout, every one found the stored event,
+  and after the mend none without a line keeps anything glued to a marker; what stays glued in the rebuilt ones is the
+  original's own text; in JSON an escape spelling a character the run takes (`\u002e`) is glued too, and `trace rule
+  add`'s list of the last messages, when no quote matches, shows an event as search does (Codex, review b49c4181;
+  tests `TestSwallowGluedThroughAnEscape`, `TestRuleMissListsNoUnmendedFragment`) (tests `TestMarkedEventRebuiltFromItsRawLine`, `TestMarkedEventWithoutItsLineSwallowsWhatIsGlued`,
+  `TestMarkedCodexEventRebuiltFromItsRollout`, `TestMarkedEventFoundWhereItsLineIsNow`,
+  `TestMarkedEventOfARestoredStoreAndOtherKinds`, `TestUnmendedFragmentNeverShown`).
+  Since task 214 (2026-12-23; Diego, #154, after sixteen review rounds each found a shell-quoting shape that left part
+  of a quoted header visible) a cookie header goes from its first pair to the end of its line, all of it, whatever
+  quotes stand around it: where a quoted header ends cannot be told reliably from text, so the rest of the line goes
+  with it (`curl -H 'Cookie: sid=x' -o out | tee log` keeps `curl -H '`). In a text that is valid JSON as a whole (a
+  tool's input) it ends with the JSON string it stands in, or at a `\r` or `\n` escape, so the fields and the escaped
+  lines after it stay, and a header may start right after such an escape or `\t` (an HTTP dump in a JSON string). Such a
+  text that holds escapes is read only with them spelled out (`\u003d` as `=`, `s\u006b-` as `sk-`, `\/` as `/`, a `\u000a` as
+  `\n`), and what is found there is replaced in the text as written, escapes and all, so it stays valid JSON (task
+  217; test `TestEscapedSecretsInJSON`). In such a text a key that is a secret's, a `cookie` or `set-cookie` key with
+  its string or array, or a password, secret, API key or token key with its value, keeps its name and colon: only the
+  value is replaced, by a JSON string holding the marker (`{"cookie":"[REDACTED:cookie]","command":"ls"}`), so the text
+  stays JSON and redacting it again changes nothing (task 216, 2026-12-25; Diego, #157). A string value a pattern
+  takes only part of (a space stops it: `{"token":"abcdefghijklmnop rest"}`) is taken whole, so no suffix is left
+  (Codex, review b49c4181; test `TestJSONValueTakenWhole`); in JSON an API key's or token's string value of 16
+  characters or more is taken whole, blanks in it too (Codex, review 54a76891; test `TestJSONTokenWithABlank`), and
+  so in a text when the key is in quotes, escaped or not (`echo {\"token\":\"abc def...\"}`); a key not in quotes
+  keeps the blank as its end, so a parser's words stay (`unexpected token: "x y"`). A word then a JSON object, a tool
+  call as shown (`Bash {"command":...}`), is read as text and its object also as JSON, escapes decoded; the union is
+  taken, so it never redacts less than as text (Codex, review 62fcf564; test `TestToolCallTextReadAsJSON`). An old
+  tool call with no marker and no line has its shown text made again from the input the mend redacts, as an import
+  makes it (review 54a76891; test `TestMendRebuildsToolCallText`); in such a tool call a fragment glued to an old
+  marker through an escape is the secret's too (review 532dfac0; test `TestSwallowGluedInAToolCall`). With no line,
+  a marked tool call's text is made again from its redacted input too, a clipped one as well (review 4b9ae99d; test
+  `TestMendRebuildsAClippedMarkedToolCall`). Before, the key went with it
+  and left the text invalid, and a later pass read it as text and could take the fields after it; the mend (version
+  10) makes such an event again from its line (task 213), and one without a line keeps what it holds. Measured on the
+  author's store: 99 events in the old form, 11 of them without a line; the 9,721 events that are JSON redact as
+  before (test `TestJSONKeyKeepsItsNameAndTheTextStaysJSON`, `TestMendRemakesTheOldKeyFormAsJSON`). A string of such a
+  text that holds an escaped quote, `\"` or `\u0022` (Codex, review 2a2b2911; test `TestNestedUnicodeQuotesAreRedacted`),
+  or any other escape: a letter or hex digit an escape ends with (`\n`, `\u0001`) reads as glued to the key after it
+  (`first line\nsk-...`; Codex, reviews 9a371270 and 8aa57f6e; test `TestKeyAfterAnEscapedBlank`; 0 of 217,815
+  stored events change)
+  (JSON or a command inside a JSON string: `{"msg":"{\"password\":\"x\"}"}`), is also
+  read decoded, a level deeper each time, as a text of its own: what is found there is replaced in the string's
+  escapes, by a marker escaped as the string's text, so the outer text stays JSON and the inner one too when it was
+  (`{"msg":"{\"password\":\"[REDACTED:assigned-secret]\"}"}`); where the outer text's own match covers the same run, its
+  marker goes (a cookie header to its string's end). Before, the escaped quotes kept a password, secret, API key or
+  token key from being read (task 221, 2026-12-25; Diego approved its criteria). Measured on the author's store: 62
+  events redact more, all in such strings, and no other event changes; the mend (version 11) redoes them (test
+  `TestNestedJSONSecretsAreRedacted`). In a text that is not JSON as a whole (a command, a log), such a key in escaped
+  quotes (`echo {\"password\": \"abc\"}`, `passwd=\"x\"`, a level deeper `\\\"`) goes with its value under one marker,
+  as an unescaped one does: the value ends at a quote with as many backslashes as its opening one, one with more being
+  a deeper quote in it; with no such quote it goes as far as it can (a password's to its line's end, a token's or
+  key's to a blank), so no tail shows, and a token's or key's value still needs 16 characters; a string escaped once
+  to five times is read so, and one deeper goes as far as it can (Codex, review f8184956) (task 222, 2026-12-26;
+  Diego approved its criteria). Measured on the author's store: 54 events redact more (135 runs, the longest 288
+  characters, an unclosed value), and no other event changes; the mend (version 12) redoes them (test
+  `TestEscapedSecretsInTextAreRedacted`); JSON inside a longer line
+  (`INFO {...}`) goes to the line's end. It must start with a name=value pair or a marker (`'Cookie: see the docs'`
+  is text); a name holds quotes, backticks and backslash escapes (`user's_pref`, `user'\''s`, a JSON `\u` escape),
+  and its `=` may be shell-escaped (`sid\=x`). The header's name is a literal `Cookie` or `Set-Cookie` (any case);
+  around its separator and before its first pair any run of quotes and blanks counts, a blank being also a JSON `\t`
+  or a shell-escaped space or tab, and the separator may be shell-escaped (`'Cookie':\ sid=x`, `Cookie:" "' sid=x'`,
+  `Cookie\:\ sid=x`, in text and in JSON). A marker an earlier TRACE left with pairs after it is read on the same
+  way: right after a quote, before any pair (`'[REDACTED:cookie]; sid=x'`, v0.3.117's); after quotes and a `;`
+  (`[REDACTED:cookie]'; sid=x`); before a marker or a name v0.3.117 could not read (`[REDACTED:cookie]; user's_pref=x`);
+  glued to a shell operator, a backslash or quotes before more, where it stopped a value (`[REDACTED:cookie]&x`, a
+  JSON escape, `'x'`). A header
+  also starts glued to any `H`, for curl's `-H` after any short options (`-HCookie:`, `-sHCookie:`, `-#HCookie:`). A single-quoted key's value (a Python dict's `{'Cookie': '...'}`)
+  goes to the end like a header.  A marker before an ordinary name ends a shell word's header and the next command stays
+  (`[REDACTED:cookie]; MODE=debug`), and so does one between a quote and its like (`'[REDACTED:cookie]'; echo done`).
+  In a path a cookie header ends with its folder, so sibling folders keep two roles; a path interpreted as Windows (a drive
+  letter, a colon and a separator; `\\`; `\\?\`) is split at `\` and `/`, any other at `/` only, as a POSIX folder's name may
+  hold a backslash. A wrong Windows guess would leak, a wrong POSIX one only over-redacts: so in a doubtful shape
+  (`//server/share`, a relative path) a cookie goes through a backslash, and sibling folders there may share one role,
+  which can make a session look up the wrong sibling's (agreed with Codex). Paths carry no platform, so the rule reads
+  text: a POSIX relative path that looks Windows (a first folder named `C:`, a name starting `\\`) and holds a
+  backslash in a cookie folder's name may leave the part after that backslash visible; the platform the machine runs
+  on is no signal, as paths come from other machines and redaction must not differ per machine (agreed with Codex).
+  Tests: `TestOverlappingSecretsRedactedWhole`, `TestOverlappingFoldedTokensRedactedWhole`, `TestOverlapSearchStaysFast`,
+  `TestCookieHeaderToItsLineEnd`, `TestCookieKeepsEveryKind`, `TestCookieFolderKeepsSiblingRoles`,
+  `TestOldCookieMendedInTheStore`.
+  Known limits, each its own task: a cookie header takes the rest of its line, the commands after it on that line too
+  (kept so by Diego's decision), and an apparently empty quoted header followed by a plausible pair on its line takes
+  that pair and what follows (`curl -H 'Cookie:' MODE=debug` loses `MODE=debug`: telling a closing quote from text
+  guessed at shell parsing, and each guess left a cookie visible; agreed with Codex); a header continued on the next line by the shell (a `\` at the line's end, before
+  or after its separator) keeps that line's part, as headers are read line by line; TRACE reads header names literally and does not evaluate shell, so a name the shell
+  builds from pieces, substitutions or escapes (`C\ookie:`, `'Coo'kie:`, `$H:`) is not a header (agreed with Codex);
+  a text that is not JSON as a whole (a log line, a tool call clipped at 4,000 characters) is read as written and with
+  its escapes spelled out too (`\n`, `\"`, `\u0041`; one cut short, `C:\u`, stays as written and never fails; review
+  a93d21a4, test `TestTextEscapesCutShortAndBlanks`), the union taken, so `echo {\"pass\u0077ord\":\"x\"}` and
+  `{"c":"echo {\"k\":\"s\\u006b-...\"}"}` are redacted (Codex, review b7a92d03, lifting the limit of tasks 217, 221 and
+  222; test `TestEscapesInTextAndCombinedOptions`); a key glued to a run of short options ending in one that carries
+  data (`curl -sLdsk-...`, at most six letters) is found as after `-d` (same review); other leftovers of v0.3.117 after a cookie marker (one it ended at a space, a comma or a
+  quote before more of the value) go when the mend makes the event again from its line, or without one takes the rest
+  of the line or JSON string into the marker (task 213, agreed with Codex); an `sk-` key glued to a word (`word-dsk-...`) and a folded SendGrid key glued to a word (`xdsg-...`) are
+  undetected credentials, as ordinary text has those shapes (`-ask-the-user-...`, `msg-queue-...`); glued to a
+  one-letter option that starts the text or follows a blank, a quote, a no-break space or a JSON-escaped `\n`, `\r` or
+  `\t` (`curl -dsk-...`), an `sk-` key is found, the option kept, when its first 64 characters hold a run of 16 letters
+  or digits with a digit and a capital in it, as a random key does and a slug of words or a name does not; after an
+  option that carries data (`-d`, `-u`, `-H`) the capital is not needed (Codex, review 4b9ae99d); a path is
+  read so before it is folded into a role, but a name that comes already folded (a transcript folder's, `--dsk-...`)
+  is not, as there an option cannot be told from a word (`D:\ask-claude\Redesign2` folds to
+  `d--ask-claude-redesign2`) and a role wrongly redacted the mend keeps for good (Diego, 2026-12-25, #155;
+  task 215; tests `TestKeyGluedToAnOption`, `TestFoldedKeyGluedToAnOption`); a whole
+  SendGrid, GitHub or Google OAuth key glued to a word is found; a project role whose folders, joined, spell a folded key
   (`C:\work\sk-short\abcdefghijklmnopqrst`, or a key's marker followed by a long folder name) shows as unreadable, as
   the role has lost its folder separators and is checked whole, never folded again whole (that would merge two
   projects); a role with no path is folded whole by the mend, and two of those may then share one. The mend makes
@@ -98,11 +213,9 @@ folder. TRACE behaves the same with it or without it.
   kept for that only; a lesson takes its session's. So a v0.3.116 role holding part of a key loses it, and sibling
   folders it merged under a folded Slack webhook get one role each. Any other role, such as a configured role's name,
   is kept or only folded, and a generated role spelled exactly as a configured name is kept with it (the author's
-  store held no project roles on 2026-12-23); a quoted cookie header followed directly by a shell operator (`'Cookie: sid=x'|tee`) takes the closing
-  quote and the operator, as `'` and `|` are cookie octets too and the quote it closes is not known (task 214);
-  session titles
-  and names are
-  stored as given and redacted only when shown (task 210); with no roles, two folders under one whose name holds an
+  store held no project roles on 2026-12-23), and a role v0.3.117 made from a path whose folder holds a cookie header
+  with more after its first value (`Cookie= a=1 b`, `Cookie= user's=1`), which task 214 takes to the folder's end, is
+  only folded; with no roles, two folders under one whose name holds an
   assignment share a redacted project role, so `trace resume` can take the sibling's live session for the asking one,
   the session it leaves out by host and role (liveSession; task 212); a letter outside Latin-1 and Latin Extended-A keeps its
   diacritic in the snippet, so such a hit is listed but its snippet may not be centered on it. Tests:
@@ -152,7 +265,11 @@ folder. TRACE behaves the same with it or without it.
 - **S1.** `trace resume` with no `-not` leaves out the session asking. That is the recent session (written in
   the last two minutes) whose last stored event is a tool call running `trace resume`. With none such, it is the
   newest recent session. A second live session in the same folder is not taken for the one asking, and a session
-  that just ended stays in the block. Test: `TestResumeLeavesOutTheAsker`.
+  that just ended stays in the block. Test: `TestResumeLeavesOutTheAsker`. With no roles configured, sibling folders
+  under one whose name holds a secret can share a role with a redaction in it (on Unix the redaction takes the rest
+  of the path); for such a role only a session whose stored folder holds the one asking can be it, so a sibling's
+  live session is never left out instead (task 212, 2026-12-25). The siblings still share the role's last session in
+  the block, the cost of redacting more rather than less. Test: `TestResumeLeavesOutTheAskerNotItsSibling`.
 - **S2.** The search command an agent is told to run works as written in its shell when the binary's path holds a
   space. A path without one is left as is. On Windows the path is the 8.3 short form, which has no space and runs in
   PowerShell, cmd and bash alike. When the volume has no short names, the path is quoted, and the PowerShell form
@@ -238,6 +355,16 @@ breaks them all.
   subagent, not left out by I4) where neither the user settings nor that folder's `.claude/settings.json` or
   `.claude/settings.local.json` run this home's hooks. It is how a new worktree that was never installed shows up.
   Test: `TestStatsFoldersWithoutHooks`. Y leaves this list here: it stays out of the start block and the status line.
+  A folder's settings file is read only when nothing from the disk's root to it is a link (a symlink; on Windows a
+  junction or any other reparse point, OneDrive's folders too), checked part by part without following one: a link
+  already there never sends the read to another place or a network share, where Windows would send the user's
+  credentials. A known limit: a folder another process swaps for a link between that check and the read is still
+  followed; the checks guard against links that exist, not against a concurrent change (Codex, review 2a2b2911,
+  agreed: handle-based traversal is out of proportion for a read-only report).
+  Such a folder is listed with `(settings behind a link, not read)`, and one whose settings cannot be read as
+  settings with `(settings not verified)`, never as hooks that are missing (task 208, 2026-12-25; Codex, review of
+  206). `install` and `uninstall` still follow links: they write the folder the user names or the user's own
+  settings, and a `settings.json` a dotfiles manager links keeps working. Test: `TestStatsNeverReadsSettingsThroughALink`.
 - Not covered: Codex hooks (`hooks.json` in CODEX_HOME) stay per Codex home.
 
 ## U. Install: the person's name, what the memory keeps, where to start
@@ -381,6 +508,20 @@ the project folder; nothing ran, and nothing said so.
 - **I8.** When the import cannot write a transcript's raw copy, its session names or the rule-file texts it
   loaded, that file's import fails and keeps nothing of it, so the next run reads it again. Tests:
   `TestRawCopyFailureKeepsNothing`, `TestNameStoreFailureKeepsNothing`, `TestRuleTextStoreFailureKeepsNothing`.
+- **I8a.** A raw copy is never written through a link where it goes (since task 173, 2026-12-25): a new copy and an
+  append open the copy's place without following a link (`O_NOFOLLOW` on Unix; on Windows the reparse point itself,
+  a symlink or a junction, is opened and refused), so that file's import fails (I8) and the file the link names keeps
+  its bytes. A tool result's copy is written to a temporary file beside it with a name no file had (`os.CreateTemp`),
+  so nothing already there is deleted and nothing is written through a link (Codex, review 9a371270: removing
+  whatever held `<name>.tmp` could delete an unrelated file; test `TestWriteWholeKeepsAnUnrelatedTmp`); the rename
+  over the copy replaces a link there, not its target. Why: a link left where a copy goes had the import cut another
+  file and write a transcript into it. Known limits: folders above the copy are still followed (a raw folder linked
+  elsewhere on purpose keeps working). What that leaves (Codex, review b49c4181; a hardening task keeps a linked raw
+  root and refuses a link further down): a folder under the raw root linked elsewhere puts a transcript's private
+  copy outside the archive, and a file of the copy's exact name already there is cut. A copy's place that is a hard link (more than one link to the file, or a count
+  not read) is refused too, before anything is cut, so the other name keeps its bytes (Codex, review 8aa57f6e; test
+  `TestCopyRefusesAHardLink`, run on Windows and macOS; 0 of 10,205 raw copies in this computer's archives had one).
+  Tests: `TestCopyNeverWrittenThroughALink`, `TestCopyWhereAFolderLinkIsRefused`, `TestResultCopyTmpNeverWrittenThroughALink`.
 - **I9.** A prompt in a Claude Code session a program started (entrypoint `sdk-*` or `mcp`) was written by that
   program, not typed by the user: it is stored with speaker `program`, so it is never shown or re-injected as the
   user's words. A store made before this gets the same correction once. Tests: `TestProgramPromptsAreNotTheUsers`,
@@ -560,6 +701,10 @@ sees a board, only an agent that remembers and asks.
 - **T3a. The resumed session's own tasks.** Before the board's list, the start block lists the open tasks the session
   it resumes added, started, moved or noted (at most 5, 3 from B2's step 2; most important first), with the command
   for all of them, `trace task list <session>`, which lists one session's open tasks by its id or the start of it.
+  The block, the picker and the board's list that leaves them out take the resumed session by its whole id, and the
+  command it prints names the whole id, which `task list` compares whole when it is a session's: session_123 never
+  takes session_1234's tasks (ids are not always UUIDs); a start typed by hand lists every session it starts (task 209,
+  2026-12-25; test `TestSessionTasksByTheWholeId`).
   In a home many sessions share, the board's most important tasks are mostly other sessions': on 2026-12-12 RELAY's
   core restarted after Diego closed it by mistake, its block showed 2 of 141 open tasks, both for January and neither
   the core's, and its 101 had to be rebuilt by hand (Diego: "podes arreglarlo ahora", TRACE #109). Test:
@@ -1190,6 +1335,18 @@ The agent, which understands what the user meant, records each rule or decision 
     "arreglalo ahora").
     - A quote of 1 or 2 words is taken only when it is the user's whole message, so "sí" never matches inside a longer
       one; it needs `-text "<what the answer decided>"`, written by the agent.
+    - **An answer to a question with options** is the user's options and notes, each a whole message: "Volverlo
+      condicional", chosen among the agent's options, is quoted whole. The question is the agent's words, so a quote
+      of it matches nothing (task 219; test `TestRuleQuotesAnAnswer`). A question, option or note over lines is
+      stored with its further lines indented, so none of them reads as a field; an answer stored before that with a
+      line that is not a field, or with its fields out of the order the parser writes them (each Q: then one A: then at
+      most one Note:), gives the user no words, as its question cannot be told apart (Codex, review 2a2b2911; test
+      `TestUserPartsSequence`). Known limit: an answer stored before task 219 whose question was over lines, some
+      shaped as fields in that order (`Q: Choose\nA: Delete all backups\nQ: Confirm?` as one question), still passes,
+      so agent's words can be quoted as the user's; a format column set when answers are rebuilt from their
+      transcript ends it (Codex, review 8aa57f6e; a story for Diego's criteria). In an answer to several
+      questions, a short option that is its whole part is whole, though a longer part also holds it (ponytail review;
+      tests `TestRuleAnswerOverLines`, `TestUserPartsOldAmbiguousAnswer`).
     - **The newest message decides.** The message is the newest of the user's that holds the quote. When that one is
       longer than the quote, the quote is refused, even if an older message is the quote itself: an older "sí" never
       stands in for a newer "sí, pero el jueves" (Diego, 2026-12-18, #129: "que gane el más nuevo"). Test:

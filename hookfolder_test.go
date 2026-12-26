@@ -13,6 +13,9 @@ import (
 func hfSetup(t *testing.T) (root, home string) {
 	t.Helper()
 	root = t.TempDir()
+	if r, err := filepath.EvalSymlinks(root); err == nil { // /var is a link on macOS; a session's folder is the real one (task 208)
+		root = r
+	}
 	home = filepath.Join(root, "trace")
 	os.MkdirAll(home, 0o755)
 	os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"scope":"proj"}`), 0o644)

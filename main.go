@@ -491,7 +491,7 @@ func cmdResume(o opts) error {
 	}
 	skip := o.notID
 	if skip == "" && !sharedFolder(cwd) { // shared: a guess could hide the session just closed, the one wanted
-		skip = liveSession(db, o.host, role)
+		skip = liveSession(db, o.host, role, cwd)
 	}
 	var buf strings.Builder
 	if err := resumeBlock(db, skip, "startup", role, o.host, cwd, &buf); err != nil {

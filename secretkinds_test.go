@@ -84,22 +84,23 @@ func TestRedactsCookiesAndWholeKeyValues(t *testing.T) {
 			t.Errorf("%s: redact gave %q, kinds %q", c.kind, got, kinds)
 		}
 	}
-	if got := redacted(`curl -H "Cookie: ` + sess + `" --output report.json -H "Accept: application/json"`); !strings.HasSuffix(got, `" --output report.json -H "Accept: application/json"`) || strings.Contains(got, "example-session-value") {
-		t.Errorf("a cookie header argument took the rest of the command: %q", got)
+	// A cookie header takes the rest of its line (task 214, Diego's decision #154); the line after it stays.
+	if got := redacted(`curl -H "Cookie: ` + sess + `" --output report.json -H "Accept: application/json"` + "\nnext"); got != `curl -H "[REDACTED:cookie]`+"\nnext" {
+		t.Errorf("a cookie header argument: %q", got)
 	}
-	if got := redacted(`curl -H 'Cookie: ` + sess + `' --output report.json https://example.test/api`); !strings.HasSuffix(got, `' --output report.json https://example.test/api`) || strings.Contains(got, "example-session-value") {
-		t.Errorf("a single-quoted cookie header argument took the rest of the command: %q", got)
+	if got := redacted(`curl -H 'Cookie: ` + sess + `' --output report.json https://example.test/api`); got != `curl -H '[REDACTED:cookie]` {
+		t.Errorf("a single-quoted cookie header argument: %q", got)
 	}
 	for _, tail := range []string{"|tee report.txt", "`; echo done"} {
 		if got := redacted("printf '%s\\n' API_KEY=abcdefghijklmnop" + tail); !strings.HasSuffix(got, tail) {
 			t.Errorf("a key's value took shell syntax after it: %q", got)
 		}
 	}
-	if got := redacted(`{"command":"curl -H \"Cookie: ` + sess + `\" --output report.json"}`); !strings.HasSuffix(got, `\" --output report.json"}`) || strings.Contains(got, "example-session-value") {
-		t.Errorf("a cookie in a JSON-escaped command took the rest of it: %q", got)
+	if got := redacted(`{"command":"curl -H \"Cookie: ` + sess + `\" --output report.json","timeout":30}`); got != `{"command":"curl -H \"[REDACTED:cookie]","timeout":30}` {
+		t.Errorf("a cookie in a JSON-escaped command: %q", got) // to its JSON string's end; the next field stays
 	}
-	if got := redacted("Use `Cookie: " + sess + "` then restart the worker."); !strings.HasSuffix(got, "` then restart the worker.") || strings.Contains(got, "example-session-value") {
-		t.Errorf("an inline-code cookie took the rest of the line: %q", got)
+	if got := redacted("Use `Cookie: " + sess + "` then restart the worker."); got != "Use `[REDACTED:cookie]" {
+		t.Errorf("an inline-code cookie: %q", got)
 	}
 	if got := redacted("Cookie:\nContent-Type: application/json"); !strings.Contains(got, "Content-Type: application/json") {
 		t.Errorf("an empty cookie header took the next line: %q", got)
@@ -174,21 +175,19 @@ func TestToolPreviewClippedAfterRedaction(t *testing.T) {
 			t.Errorf("a clipped preview kept the cookie: %q", got[len(got)-120:])
 		}
 	}
-	// A marker's glued tail stops at a \n escape; an unquoted header argument stops before the next option.
+	// A cookie header takes the rest of its line, the shell after it too (task 214, Diego's decision #154), or of its
+	// JSON string; a key's value stops before the next option.
 	for s, keep := range map[string]string{
-		"curl -H Cookie:sid=example-session-value --output report.json https://example.test":                            " --output report.json https://example.test",
-		"curl -H Cookie:sid=example-session-value https://example.test/api":                                             " https://example.test/api",
+		"curl -H Cookie:sid=example-session-value --output report.json https://example.test":                            "[REDACTED:cookie]",
 		"Cookie: theme=dark; -sid=example-session-value":                                                                "[REDACTED:cookie]",
 		"X-API-Key: publicidentifier=example-private-tail":                                                              "]",
-		"curl -H Cookie:sid=example-session-value; echo done":                                                           "; echo done",
-		"curl -H Cookie:sid=example-session-value|tee report.txt":                                                       "|tee report.txt",
-		"curl -H Cookie:sid=example-session-value; MODE=debug show_mode":                                                "; MODE=debug show_mode",
-		"curl -H Cookie:sid=example-session-value;MODE=debug show_mode":                                                 ";MODE=debug show_mode",
-		"curl -H 'Cookie: sid=example-session-value'; echo done":                                                        "'; echo done", // Codex, review of 211
-		"curl -H Cookie: sid=example-session-value; echo done":                                                          "; echo done",
-		"curl -H Cookie: sid=example-session-value; true; MODE=debug show_mode":                                         "; true; MODE=debug show_mode",
-		`curl -H "Cookie: theme=dark; sid=example-session-value" https://example.test`:                                  `" https://example.test`,
-		`{"command":"curl -H 'Cookie: sid=\"example-session-value\"; auth=example-session-auth' https://example.test"}`: `' https://example.test"}`,
+		"curl -H Cookie:sid=example-session-value; echo done":                                                           "[REDACTED:cookie]",
+		"curl -H Cookie:sid=example-session-value|tee report.txt":                                                       "[REDACTED:cookie]",
+		"curl -H Cookie:sid=example-session-value;MODE=debug show_mode":                                                 "[REDACTED:cookie]",
+		"curl -H 'Cookie: sid=example-session-value'; echo done":                                                        "[REDACTED:cookie]",
+		"curl -H Cookie: sid=example-session-value; true; MODE=debug show_mode":                                         "[REDACTED:cookie]",
+		`curl -H "Cookie: theme=dark; sid=example-session-value" https://example.test`:                                  "[REDACTED:cookie]",
+		`{"command":"curl -H 'Cookie: sid=\"example-session-value\"; auth=example-session-auth' https://example.test"}`: `'[REDACTED:cookie]"}`,
 	} {
 		if got := redacted(s); strings.Contains(got, "example-session") || strings.Contains(got, "example-private") || !strings.HasSuffix(got, keep) {
 			t.Errorf("redaction leaked or ate what followed: %q", got)

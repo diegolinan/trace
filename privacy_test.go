@@ -72,7 +72,8 @@ func TestNoSecretInTheStore(t *testing.T) {
 	transcript := filepath.Join(proj, "s9.jsonl")
 	os.WriteFile(transcript, []byte(
 		`{"type":"user","sessionId":"s9","uuid":"u1","timestamp":"2026-11-10T10:00:00Z","cwd":"C:\\work\\acme","message":{"role":"user","content":"hola"}}`+"\n"+
-			`{"type":"attachment","sessionId":"s9","uuid":"u2","timestamp":"2026-11-10T10:00:01Z","cwd":"C:\\work\\acme","attachment":{"type":"instructions","files":`+string(files)+`}}`+"\n"), 0o644)
+			`{"type":"attachment","sessionId":"s9","uuid":"u2","timestamp":"2026-11-10T10:00:01Z","cwd":"C:\\work\\acme","attachment":{"type":"instructions","files":`+string(files)+`}}`+"\n"+
+			`{"type":"custom-title","sessionId":"s9","customTitle":"deploy `+tok+`"}`+"\n"), 0o644) // a title and a name (task 210)
 	if err := runImport(db, filepath.Join(dir, "projects"), "", "", "", "", "test"); err != nil {
 		t.Fatal(err)
 	}

@@ -198,7 +198,7 @@ func TestSessionHeaderAndPickerNeverRaw(t *testing.T) {
 		t.Errorf("resume -session session_123: %q, %v", id, err)
 	}
 	rzExec(t, db, `insert into task(text, created_at, added_session) values ('another session''s task', '2026-11-10T08:30:00Z', 'sessionX123')`)
-	if lines, _, err := openTaskRows(db, sessionTasks("session_123"), noteView{}); err != nil || len(lines) != 0 { // _ is no wildcard
+	if lines, _, err := openTaskRows(db, sessionTasks("session_123", false), noteView{}); err != nil || len(lines) != 0 { // _ is no wildcard
 		t.Errorf("session_123's tasks: %q, %v", lines, err)
 	}
 	rzExec(t, db, `update session set branch_last = 'secret branch', active_secs = 9223372036854775807, compactions = 'secret-c',

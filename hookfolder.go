@@ -87,9 +87,53 @@ func foldersWithoutHooks(db *sql.DB, home string, w io.Writer) {
 			// to the share (Codex). shortcut: a project that really lives on a share is not listed; upgrade if one does.
 			continue
 		}
-		if !runsHome(filepath.Join(cwd, ".claude", "settings.json"), home) &&
-			!runsHome(filepath.Join(cwd, ".claude", "settings.local.json"), home) {
-			fmt.Fprintf(w, "%s  %d  %s\n", redactedFolded(cwd), n, last) // a path can hold a pasted token, whole or folded (Codex)
+		a, b := settingsState(filepath.Join(cwd, ".claude", "settings.json"), home), settingsState(filepath.Join(cwd, ".claude", "settings.local.json"), home)
+		if a == hooksRun || b == hooksRun {
+			continue
+		}
+		tag := ""
+		if a == behindLink || b == behindLink {
+			tag = "  (settings behind a link, not read)"
+		} else if a == notVerified || b == notVerified {
+			tag = "  (settings not verified)"
+		}
+		fmt.Fprintf(w, "%s  %d  %s%s\n", redactedFolded(cwd), n, last, tag) // a path can hold a pasted token, whole or folded (Codex)
+	}
+}
+
+// What a folder's settings file tells trace stats (task 208).
+const (
+	noHooks = iota
+	hooksRun
+	behindLink
+	notVerified
+)
+
+// settingsState is whether the settings file at path runs home's hooks, read only when nothing from the disk's root
+// to it is a link (a symlink, a junction or any other reparse point), so a link already there never sends the read
+// to another place or a network share (task 208); a missing file runs none. shortcut: a folder swapped for a link
+// between this check and the read is still followed (review 2a2b2911, SPEC); handle-based traversal if that matters.
+func settingsState(path, home string) int {
+	vol := filepath.VolumeName(path)
+	at := vol + string(filepath.Separator)
+	for _, part := range strings.Split(strings.Trim(filepath.ToSlash(path[len(vol):]), "/"), "/") { // Windows reads / too
+		at = filepath.Join(at, part)
+		st, err := os.Lstat(at)
+		switch {
+		case os.IsNotExist(err):
+			return noHooks
+		case err != nil:
+			return notVerified
+		case st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0: // on Windows a junction or another reparse point is irregular
+			return behindLink
 		}
 	}
+	s, _, err := readSettings(path)
+	if err != nil {
+		return notVerified
+	}
+	if own, _, _ := traceHooks(s, home); own > 0 {
+		return hooksRun
+	}
+	return noHooks
 }

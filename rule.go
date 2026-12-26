@@ -136,7 +136,7 @@ var errSuggestion = errors.New("those words are from a suggestion the model wrot
 // accepted suggestion holds the words (I12), or, when none holds them, the start of the user's last 3 messages.
 func ruleMessage(db *sql.DB, session string, quote []string, whole, decision bool) (int64, string, error) {
 	// one search over both: an older typed message never stands in for a newer suggestion with the same words
-	id, said, last, err := quotedEvent(db, `speaker = 'user' and (kind in `+ruleTypedKinds+` or kind = 'suggestion')`, session, quote, false, "")
+	id, said, last, err := quotedEvent(db, `speaker = 'user' and (kind in `+ruleTypedKinds+` or kind = 'suggestion')`, session, quote, "")
 	if err != nil {
 		return 0, "", err
 	}
@@ -144,56 +144,122 @@ func ruleMessage(db *sql.DB, session string, quote []string, whole, decision boo
 		return 0, "", fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))
 	}
 	var text, kind string
-	if err := db.QueryRow(`select text, kind from event where id = ?`, id).Scan(&text, &kind); err != nil {
+	var mended bool
+	clause, args := mendedClause(db)
+	if err := db.QueryRow(`select text, kind, (1`+clause+`) from event e where id = ?`, append(args, id)...).Scan(&text, &kind, &mended); err != nil {
 		return 0, "", err
 	}
 	if kind == "suggestion" && !decision { // a decision may be an accepted suggestion (#95); quoting more would not help a rule
 		return 0, "", errSuggestion
 	}
-	if text = redacted(text); whole && len(ruleWords(text)) != len(quote) { // counted as matched, in an older store too
+	// the message that holds the quote; redacted first, as quotedEvent matched it (in an older store too)
+	if text, said = quotedPart(kind, shownText(text, mended), quote, whole); whole && len(ruleWords(text)) != len(quote) {
 		return 0, "", fmt.Errorf("a quote of 1 or 2 words is taken only as the user's whole message; the newest message that holds %q has %d words: %q; quote 3 or more of its words, or all of it; nothing stored", said, len(ruleWords(text)), clip(strings.Join(strings.Fields(text), " "), 80))
 	}
 	return id, said, nil
 }
 
-// quotedEvent is the newest event of the session matching where whose words hold quote (with whole, are quote), as its
-// id and the quoted span in the event's own spelling; when none does, said is "" and last has the start of the newest 3.
+// quotedEvent is the newest event of the session matching where whose words hold quote, as its id and the quoted span
+// in the event's own spelling; when none does, said is "" and last has the start of the newest 3.
 // With evidence (a lesson's, SPEC L1) the sessions searched are session and its subagents, which may have run the test,
 // and JSON's punctuation separates words in each text (quote is already split so); a rule's quote never comes from a
 // subagent, whose prompt is the agent's words.
-func quotedEvent(db *sql.DB, where, session string, quote []string, whole bool, evidence string) (id int64, said string, last []string, err error) {
-	rows, err := db.Query(`select id, text from event where (session_id = ? or (? and session_id in (select id from session where parent_id = ?))) and `+where+` order by ts desc, id desc limit 500`, session, evidence != "", session)
+func quotedEvent(db *sql.DB, where, session string, quote []string, evidence string) (id int64, said string, last []string, err error) {
+	clause, args := mendedClause(db)
+	rows, err := db.Query(`select id, text, kind, (1`+clause+`) from event e where (session_id = ? or (? and session_id in (select id from session where parent_id = ?))) and `+where+` order by ts desc, id desc limit 500`,
+		append(args, session, evidence != "", session)...)
 	if err != nil {
 		return 0, "", nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var text string
-		if rows.Scan(&id, &text) != nil {
+		var text, kind string
+		var mended bool
+		if rows.Scan(&id, &text, &kind, &mended) != nil {
 			continue // an event that cannot be read holds no quote (task 206)
 		}
-		text = redacted(text) // an older store may hold a secret its import missed; first, as the patterns need JSON's punctuation
+		text = shownText(text, mended) // as search shows it: an unmended event's glued fragment is gone (review b49c4181)
 		q := quote
-		if evidence != "" { // both sides split alike, and 3 words in that mode
-			q = ruleWords(evidence)
-			if hidesSecret(text) {
-				continue
-			}
-			if splitsAtJSON(text) {
-				text, q = redacted(wordsSpaced(text)), ruleWords(jsonSpaced(evidence)) // again: a pattern may need the spaces
-			}
-			if len(q) < 3 {
+		if evidence != "" {
+			if text, q = evidenceWords(text, evidence); q == nil {
 				continue
 			}
 		}
-		if said := quoteIn(text, q); said != "" && (!whole || len(ruleWords(text)) == len(q)) {
+		if _, said := quotedPart(kind, text, q, false); said != "" {
 			return id, said, nil, nil
 		}
 		if len(last) < 3 {
-			last = append(last, "- "+clip(strings.Join(strings.Fields(text), " "), 80))
+			last = append(last, "- "+clip(strings.Join(strings.Fields(strings.Join(userParts(kind, text), " / ")), " "), 80))
 		}
 	}
 	return 0, "", last, rows.Err()
+}
+
+// evidenceWords are a lesson's evidence and a redacted text split alike, or a nil evidence when the text cannot be
+// searched for it: it hides a secret, or the evidence has fewer than 3 words.
+func evidenceWords(text, evidence string) (string, []string) {
+	if hidesSecret(text) {
+		return text, nil
+	}
+	q := ruleWords(evidence)
+	if splitsAtJSON(text) {
+		text, q = redacted(wordsSpaced(text)), ruleWords(jsonSpaced(evidence)) // again: a pattern may need the spaces
+	}
+	if len(q) < 3 {
+		return text, nil
+	}
+	return text, q
+}
+
+// userParts are the parts of an event's text that are each a whole message of the user: in an answer to a question
+// with options, each chosen option and each note, as the question is the agent's words (task 219); else the text.
+// A field's further lines are indented (answers); an answer stored before, with a line that is neither, cannot be
+// told apart from the question, so it gives none.
+func userParts(kind, text string) []string {
+	if kind != "answer" {
+		return []string{text}
+	}
+	// shortcut: a record written before task 219's indentation whose multiline question holds lines shaped as fields in
+	// order still passes; a format column set when answers are rebuilt from their transcript ends it (review 8aa57f6e,
+	// agreed with Codex: a story for Diego's criteria).
+	var parts []string
+	var user bool
+	last := "" // the field before: the parser writes Q, A, then an optional Note (review 2a2b2911)
+	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		q, a, n := strings.HasPrefix(line, "Q: "), strings.HasPrefix(line, "A: "), strings.HasPrefix(line, "Note: ")
+		switch {
+		case q || a || n:
+			field := line[:strings.Index(line, ":")]
+			if !slices.Contains(map[string][]string{"Q": {"", "A", "Note"}, "A": {"Q"}, "Note": {"A"}}[field], last) {
+				return nil // out of order: an old record that cannot be told apart from its question
+			}
+			last = field
+			if user = !q; user {
+				parts = append(parts, line[strings.Index(line, " ")+1:])
+			}
+		case !strings.HasPrefix(line, "  "):
+			return nil
+		case user:
+			parts[len(parts)-1] += "\n" + line[2:]
+		}
+	}
+	return parts
+}
+
+// quotedPart is the part of an event's text, a whole message of the user, that holds quote; with whole, one that is
+// quote is taken before one that only holds it. "" when none does.
+func quotedPart(kind, text string, quote []string, whole bool) (part, said string) {
+	for _, p := range userParts(kind, text) {
+		if s := quoteIn(p, quote); s != "" {
+			if !whole || len(ruleWords(p)) == len(quote) {
+				return p, s
+			}
+			if part == "" {
+				part, said = p, s
+			}
+		}
+	}
+	return part, said
 }
 
 // quoteIn is the run of text's words that matches quote, folded, in text's own spelling, or "". A word of punctuation

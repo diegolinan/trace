@@ -213,7 +213,7 @@ func callerSession(db *sql.DB) string {
 			return id
 		}
 	}
-	return askingSession(db, taskAddCall, "1")
+	return askingSession(db, taskAddCall, nil, "1")
 }
 
 // closerSession is the session that closes a task or a sprint (SPEC A8): the id its program gives the command when
@@ -293,7 +293,9 @@ func taskList(db *sql.DB, w io.Writer, args []string, filter string) error {
 	if len(args) > 0 || filter != "" { // one session's tasks (SPEC T3a), or only those that pass -ready and -text (T3b)
 		cond := filter
 		if len(args) > 0 {
-			cond += sessionTasks(args[0])
+			var whole int // a session's whole id, as the resume block prints it; else a start typed by hand
+			db.QueryRow("select count(*) from session where id = ?", args[0]).Scan(&whole)
+			cond += sessionTasks(args[0], whole > 0)
 		}
 		lines, _, err := openTaskRows(db, cond, wholeNotes)
 		if err != nil {
@@ -369,12 +371,17 @@ func column(rows [][2]int64, c int) []int64 {
 // sessionTasks is openTasks' condition for the tasks a session (its id, or the start of it) added, started, moved or
 // noted (SPEC T3a). An id of anything but letters, digits, - and _ matches none, so it never reaches SQL as code and
 // is never stripped into another session's id (review of 206).
-func sessionTasks(p string) string {
+// A whole id (exact: one resolved, or typed whole) is compared whole, so session_123 never takes session_1234's
+// (task 209).
+func sessionTasks(p string, exact bool) string {
 	if !idShape.MatchString(p) {
 		return " and 0"
 	}
 	// a literal prefix: in like, the _ an id can hold matches any character (release review of 206)
 	pre := func(col string) string { return fmt.Sprintf("substr(coalesce(%s, ''), 1, %d) = '%s'", col, len(p), p) }
+	if exact {
+		pre = func(col string) string { return fmt.Sprintf("coalesce(%s, '') = '%s'", col, p) } // never null: not (...) keeps others' tasks
+	}
 	return " and (" + pre("t.added_session") + " or " + pre("t.started_session") + " or " + pre("t.moved_session") +
 		" or t.id in (select task_id from task_note where " + pre("session_id") + "))"
 }
@@ -385,15 +392,14 @@ func sessionTaskSection(db *sql.DB, w io.Writer, sid, cwd string, max int) error
 	if !storedID(sid) { // its tasks are found by a prefix of the id, which the command below prints (release review)
 		return nil
 	}
-	lines, _, err := openTaskRows(db, sessionTasks(sid), notesIn(cwd))
+	lines, _, err := openTaskRows(db, sessionTasks(sid, true), notesIn(cwd))
 	if err != nil || len(lines) == 0 {
 		return err
 	}
-	short := sid[:min(8, len(sid))]
-	if more := len(lines) - max; more > 0 {
-		lines = append(lines[:max], fmt.Sprintf("…and %d more (%s)", more, traceCmd("task list", " "+short)))
+	if more := len(lines) - max; more > 0 { // the whole id: a start can be another session's too (task 209)
+		lines = append(lines[:max], fmt.Sprintf("…and %d more (%s)", more, traceCmd("task list", " "+sid)))
 	} else {
-		lines = append(lines, "(all of them: "+traceCmd("task list", " "+short)+")")
+		lines = append(lines, "(all of them: "+traceCmd("task list", " "+sid)+")")
 	}
 	_, err = fmt.Fprintf(w, "### Open tasks that session added, started or noted (its work, most important first)\n%s\n\n", strings.Join(lines, "\n"))
 	return err
@@ -449,7 +455,7 @@ func taskSection(db *sql.DB, w io.Writer, user string) error {
 func fitTasks(db *sql.DB, w, tail io.Writer, user, cwd, sid string, f fit) error {
 	not := ""
 	if sid != "" && storedID(sid) { // the resumed session's own tasks are listed above (SPEC T3a), when its id is one TRACE writes
-		not = " and not (1" + sessionTasks(sid) + ")"
+		not = " and not (1" + sessionTasks(sid, true) + ")"
 	}
 	lines, err := openTree(db, not, notesIn(cwd))
 	if err != nil {

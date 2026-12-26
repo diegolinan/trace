@@ -349,8 +349,9 @@ const showHint = "open a hit with: trace show <session>#<seq>"
 // windowList is a search with no words (SPEC Q2): what was said in the window, oldest first.
 func windowList(db *sql.DB, n int, filter string, args []any) error {
 	mended := rolesMended(db) // before the rows (searchTry)
-	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, `+eventText+`
-		from event e join session s on s.id = e.session_id where 1=1`+filter+` order by e.ts, e.seq limit ?`, append(args, n)...)
+	fresh, freshArgs := mendedColumn(db)
+	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, `+eventText+`, `+fresh+`
+		from event e join session s on s.id = e.session_id where 1=1`+filter+` order by e.ts, e.seq limit ?`, append(append(freshArgs, args...), n)...)
 	if err != nil {
 		return err
 	}
@@ -359,12 +360,13 @@ func windowList(db *sql.DB, n int, filter string, args []any) error {
 	for rows.Next() {
 		var ts, role, speaker, kind, sid, text string
 		var seq int
-		if rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &text) != nil {
+		var isFresh bool
+		if rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &text, &isFresh) != nil {
 			fmt.Println(unreadEvent)
 			hits++
 			continue
 		}
-		hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, clip(strings.Join(strings.Fields(redacted(text)), " "), 300)) // before the clip, which could cut a secret's prefix off (task 207)
+		hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, clip(strings.Join(strings.Fields(shownText(text, isFresh)), " "), 300)) // before the clip, which could cut a secret's prefix off (task 207)
 		hits++
 	}
 	if hits == 0 {
@@ -382,11 +384,12 @@ func show(db *sql.DB, ref string, n int, all bool) error {
 	if err != nil {
 		return err
 	}
-	kinds, args := "", []any{sid, seq - n, seq + n}
+	fresh, args := mendedColumn(db)
+	kinds, args := "", append(args, sid, seq-n, seq+n)
 	if !all {
 		kinds, args = " and (e.seq = ? or e.kind in ("+defaultKinds+"))", append(args, seq)
 	}
-	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.seq, `+eventText+`
+	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.seq, `+eventText+`, `+fresh+`
 		from event e join session s on s.id = e.session_id
 		where e.session_id = ? and e.seq between ? and ?`+kinds+` order by e.seq`, args...)
 	if err != nil {
@@ -397,7 +400,8 @@ func show(db *sql.DB, ref string, n int, all bool) error {
 	for rows.Next() {
 		var ts, role, speaker, kind, text string
 		var s int
-		if rows.Scan(&ts, &role, &speaker, &kind, &s, &text) != nil {
+		var isFresh bool
+		if rows.Scan(&ts, &role, &speaker, &kind, &s, &text, &isFresh) != nil {
 			fmt.Println(unreadEvent)
 			continue
 		}
@@ -406,7 +410,7 @@ func show(db *sql.DB, ref string, n int, all bool) error {
 			mark, found = "▶ ", true
 		}
 		fmt.Print(mark)
-		hitLine(ts, shownRole(role, mended), speaker, kind, sid, s, strings.ReplaceAll(clip(redacted(text), 2000), "\n", "\n  "))
+		hitLine(ts, shownRole(role, mended), speaker, kind, sid, s, strings.ReplaceAll(clip(shownText(text, isFresh), 2000), "\n", "\n  "))
 	}
 	if err := rows.Err(); err != nil {
 		return err

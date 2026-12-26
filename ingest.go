@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -124,15 +125,30 @@ func keepResult(src, dst string) error {
 	return writeWhole(dst, b)
 }
 
-// writeWhole writes b to path through a temporary file, so path is never left half-written.
+// errLink is a copy's place held by a link (on Windows any reparse point): never written through (task 173).
+var errLink = errors.New("a link, not followed")
+
+// writeWhole writes b to path through a temporary file, so path is never left half-written. The temporary file has a
+// name no file had (os.CreateTemp), so nothing there is deleted and nothing is written through a link (task 173);
+// the rename replaces a link at path, not its target.
 func writeWhole(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".tmp", b, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // a new name, so nothing there is deleted (review 9a371270)
+	if err != nil {
 		return err
 	}
-	return os.Rename(path+".tmp", path)
+	tmp := f.Name()
+	defer os.Remove(tmp) // gone after the rename; left only by a failure
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // sessionFor names the session a transcript file belongs to and its role.
@@ -528,6 +544,9 @@ func (t *transcriptRead) ensureSession(r *row) error {
 // names keeps the session's title (a /rename beats the harness's), every name it was given, and the rule files
 // the harness loaded.
 func (t *transcriptRead) names(r *row, p parsed) error {
+	if p.title != "" {
+		p.title = redacted(p.title) // a title can hold a token pasted into it (task 210)
+	}
 	t.keepTitle(p)
 	if p.custom && p.title != "" { // name rows carry no timestamp: the last timestamp seen dates them
 		if _, err := t.tx.Exec("insert or ignore into session_name(session_id, name, first_seen) values (?, ?, nullif(?, ''))", t.sid, p.title, t.lastTs); err != nil {
@@ -712,7 +731,7 @@ func keepReplaced(dst string) error {
 
 // appendMember cuts dst back to size, then appends path's bytes from from to end as one gzip member.
 func appendMember(dst, path string, from, end, size int64, keep func([]byte) bool) error {
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o644)
+	out, err := openCopy(dst)
 	if err != nil {
 		return err
 	}

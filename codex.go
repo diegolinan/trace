@@ -41,15 +41,20 @@ var taskAddCall = regexp.MustCompile(`(?i)trace(?:\.exe)?\\?["']?\s+(?:(?:task|r
 // liveSession is the session asking for `trace resume`, so the block shows the one before it (SPEC S1): among the
 // sessions of this host and role written to in the last two minutes, the one whose last stored event is that call
 // (the host writes the call before running it, and resume imports first); with none, the newest of them.
-func liveSession(db *sql.DB, host, role string) string {
-	return askingSession(db, resumeCall, "s.host = ? and s.role = ?", host, role)
+// A role with a redaction in it can be shared by sibling folders (task 212): only a session whose folder holds cwd asks.
+func liveSession(db *sql.DB, host, role, cwd string) string {
+	var in func(string) bool
+	if strings.Contains(role, foldedMark("")) {
+		in = func(stored string) bool { return matchable(stored) && inFolder(cwd, stored) }
+	}
+	return askingSession(db, resumeCall, in, "s.host = ? and s.role = ?", host, role)
 }
 
 // askingSession is S1's rule for any command: among the sessions that meet where and were written to in the last two
 // minutes, the one whose last stored event is a tool call that call matches; with none, the newest of them.
-func askingSession(db *sql.DB, call *regexp.Regexp, where string, args ...any) string {
+func askingSession(db *sql.DB, call *regexp.Regexp, in func(cwd string) bool, where string, args ...any) string {
 	cut := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
-	rows, err := db.Query(`select s.id, coalesce((select e.kind || ' ' || coalesce(e.text, '') from event e where e.session_id = s.id
+	rows, err := db.Query(`select s.id, coalesce(s.cwd, ''), coalesce((select e.kind || ' ' || coalesce(e.text, '') from event e where e.session_id = s.id
 		order by e.seq desc limit 1), '') from session s where `+where+` and s.ended_at >= ? order by s.ended_at desc`, append(args, cut)...)
 	if err != nil {
 		return ""
@@ -57,8 +62,11 @@ func askingSession(db *sql.DB, call *regexp.Regexp, where string, args ...any) s
 	defer rows.Close()
 	newest := ""
 	for rows.Next() {
-		var id, last string
-		rows.Scan(&id, &last)
+		var id, cwd, last string
+		rows.Scan(&id, &cwd, &last)
+		if in != nil && !in(cwd) {
+			continue
+		}
 		if newest == "" {
 			newest = id
 		}
@@ -574,7 +582,7 @@ func codexNames(db *sql.DB, home string) error {
 		}
 		if _, err := db.Exec(`insert or ignore into session_name(session_id, name, first_seen)
 			select ?, ?, nullif(?, '') where exists (select 1 from session where id = ? and host = 'codex')`,
-			r.ID, r.ThreadName, r.UpdatedAt, r.ID); err != nil {
+			r.ID, redacted(r.ThreadName), r.UpdatedAt, r.ID); err != nil {
 			return err
 		}
 	}

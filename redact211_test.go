@@ -234,6 +234,9 @@ func everyMatch(s string, patterns []secretPattern) []bool {
 			if i > 0 && syntax.IsWordChar(rune(s[i-1])) {
 				before = "a"
 			}
+			if startSkips(p.re, s, i) {
+				continue
+			}
 			if m := at.FindStringIndex(before + s[i:]); m != nil {
 				for j := i; j < i+m[1]-1; j++ {
 					cov[j] = true
@@ -250,7 +253,8 @@ func TestSpansCoverEveryMatch(t *testing.T) {
 	whole := []string{"sk-", "sk-or-v1-", "or-v1-", "eyJ", ".", "-", "_", "=", ":", " ", `"`, "'", "a", "Z", "9", rep("a", 10),
 		rep("b", 22), "token", "API-KEY", "password", "Bearer ", "\u00a0", "Cookie: ", "Cookie:", "sid=", ";", "SG.", "ghp_",
 		"github_pat_", "GOCSPX-", "key-", "0123456789abcdef0123456789abcdef", "AKIA", "ABCDEFGHIJKLMNOP", "postgres://",
-		"u:p@", "https://hooks.slack.com/services/", privKey("x")[:31], privKey("x")[34:], "\n", "é", "[REDACTED:sk-key]"}
+		"u:p@", "https://hooks.slack.com/services/", privKey("x")[:31], privKey("x")[34:], "\n", "é", "[REDACTED:sk-key]",
+		"`", `\`, `\"`, `'\''`, "[REDACTED:cookie]", "&", "|"} // quoted cookie headers (task 214)
 	folded := []string{"sk-", "sk-or-v1-", "sg-", "ghp-", "github-pat-", "gocspx-", "key-", "akia", "eyj", "-", "a", "x",
 		rep("a", 10), rep("b", 22), "0123456789abcdef0123456789abcdef", "https---hooks-slack-com-services-"}
 	rng := rand.New(rand.NewPCG(211, 7))
@@ -258,6 +262,8 @@ func TestSpansCoverEveryMatch(t *testing.T) {
 		pieces, patterns := whole, secretPatterns
 		if n%2 == 1 {
 			pieces, patterns = folded, foldedPatterns
+		} else if n%4 == 2 {
+			patterns = jsonPatterns // a JSON text's quoted cookie (task 214)
 		}
 		var b strings.Builder
 		for range 4 + rng.IntN(30) {
@@ -265,7 +271,7 @@ func TestSpansCoverEveryMatch(t *testing.T) {
 		}
 		s := b.String()
 		got := make([]bool, len(s))
-		for _, f := range spans(s, patterns, wholeMark, nil) {
+		for _, f := range spans(s, patterns, wholeMark) {
 			for j := f.from; j < f.to; j++ {
 				got[j] = true
 			}
