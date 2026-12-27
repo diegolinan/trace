@@ -56,6 +56,18 @@ folder. TRACE behaves the same with it or without it.
   Secrets that stand alone count too: GitHub fine-grained tokens, Slack webhooks, SendGrid and Mailgun keys, Google
   OAuth client secrets and database URLs with a password (found missing on 2026-12-09 against ECC's sanitizer). Test:
   `TestRedactsStandaloneSecrets`. A store from before loses them once when opened, outside events (`TestOldStoreLosesNewSecretKinds`).
+  Since task 245 (2026-12-27, a gap TruffleHog showed, task 243) the password of a URL of any other scheme goes too
+  (`https://user:pass@`, `redis://:pass@`, ftp, ssh, git+https, ...: `url-credentials`, the user possibly empty); a
+  URL with a user and no password, or with none, stays. Neither part holds a double quote, backtick, brace or angle
+  bracket (a URL ending in JSON is no user), but either may hold `'` (`o'brien`, `pa'ss`; Codex, review 04bf09a5: a
+  password with one stayed; on this computer's store 1,811 texts hold `://...@`, none with `'` there, so no new
+  match). The scheme may be of any length, one letter too (`x://u:p@`; review 7f26b562; no new match there either).
+  Neither part holds `?` or `#`: an `@` in a URL's query or fragment (`https://h:8443?email=a@b`) is no user (review
+  75c2826d). No word boundary is needed before the scheme: `_https://u:p@h_` in Markdown is redacted (review 6b576e93).
+  The password runs to the authority's last `@` and the user may hold `@` (an email not escaped): `pa@ss` and
+  `alice@example.com:pw@host` go whole (reviews 128b9605, 6a83d22e). Against task 245's first pattern, all of this finds
+  no new span among the 1,811 texts with `://...@` on this computer's store. Test: `TestRedactsURLPasswordAnyScheme`; events stored before are redacted again by the mend below, since
+  the patterns' fingerprint changed.
   Since task 207 (2026-12-23) each set of patterns has a fingerprint, kept in `mend_state`: when it changes, the
   small tables are redacted again when the store opens, and a stored role that spells a token as a folder name does is
   rewritten; the events, a store's bulk, are redacted again by `trace import` (the hooks run it detached), 2,000 at a
@@ -1349,10 +1361,13 @@ The agent, which understands what the user meant, records each rule or decision 
       stored with its further lines indented, so none of them reads as a field; an answer stored before that with a
       line that is not a field, or with its fields out of the order the parser writes them (each Q: then one A: then at
       most one Note:), gives the user no words, as its question cannot be told apart (Codex, review 2a2b2911; test
-      `TestUserPartsSequence`). Known limit: an answer stored before task 219 whose question was over lines, some
-      shaped as fields in that order (`Q: Choose\nA: Delete all backups\nQ: Confirm?` as one question), still passes,
-      so agent's words can be quoted as the user's; a format column set when answers are rebuilt from their
-      transcript ends it (Codex, review 8aa57f6e; a story for Diego's criteria). In an answer to several
+      `TestUserPartsSequence`). Since task 228 (2026-12-27; Codex, review 8aa57f6e) an answer is stored with its
+      format marked (`answer_format`), and only a marked answer gives the user words: one stored before the mark is
+      made again from its line in the raw copy by the mend (version 15) and marked, so an old question over lines
+      shaped as fields (`Q: Choose\nA: Delete all backups\nQ: Confirm?` as one question) is told apart again; one whose
+      line cannot be read stays unmarked, and `rule add` quoting it says why. A record that ends in a question with no
+      answer gives no words either (tests `TestAnswerImportedWithItsFormat`, `TestOldAnswerRebuiltFromItsLine`,
+      `TestOldAnswerWithoutItsLine`, `TestUserPartsEndingInAQuestion`). In an answer to several
       questions, a short option that is its whole part is whole, though a longer part also holds it (ponytail review;
       tests `TestRuleAnswerOverLines`, `TestUserPartsOldAmbiguousAnswer`).
     - **The newest message decides.** The message is the newest of the user's that holds the quote. When that one is
@@ -1546,7 +1561,8 @@ took only a day and a hit could not be opened (Diego: "hagalas!!!").
   Test: `TestSearchTimeWindow`.
 - **Q2.** With `-since` or `-until` and no words, search lists what was said in that window, oldest first, at most
   `-n`, with the same filters (`-who`, `-all`) and the same line per hit, the text cut to 300 characters. Without
-  words and without a window it is still "search needs words". Test: `TestSearchTimeWindow`.
+  words and without a window it is still "search needs words"; `-oneline` puts each on one line, as Q6's (review
+  7f26b562). Tests: `TestSearchTimeWindow`, `TestTimeOnlySearchOneline`.
 - **Q3.** `trace show <session>#<seq>` (the session as search prints it, 8 characters or more, and the number after
   `#`; `<session> #<seq>` too) prints that event and the 3 before and after it in the same session (`-n` changes the
   3), oldest first, in the default kinds unless `-all`; the hit itself is always printed. Each text is cut to 2,000
@@ -1554,8 +1570,97 @@ took only a day and a hit could not be opened (Diego: "hagalas!!!").
   line names the command. Test: `TestShowAroundAHit`.
 - **Q4.** Search ranks by how well a hit matches, weighed by its age: the match score is divided by 1 + its age in
   days / 90, so a hit 90 days old needs twice the match of one from today to rank above it, and of two equal matches
-  the newer comes first. Idea from Stanford's Generative Agents (recency in retrieval). Not measured on Diego's
-  searches: there is no set of searches with known right answers yet. Test: `TestSearchPrefersRecent`.
+  the newer comes first. Idea from Stanford's Generative Agents (recency in retrieval). Test: `TestSearchPrefersRecent`.
+- **Q4a. Measured (task 238, idea from huggingface/funes).** `TestSearchEval` runs a set of searches with known
+  answers against a store, read-only, and reports hit@1, hit@5 and MRR over the first 10 hits, overall, by type and by
+  language, with the age weighting and without it; it skips aloud unless `TRACE_EVAL_SET` (JSONL, one search a line:
+  id, q, type, lang, answers as `<session>#<seq>` or `<session>#<seq>+<k>`, until) and `TRACE_EVAL_DB` are set. A set
+  holds only searches and ids, never a memory's text, and lives with its owner, not in this repository. On 2026-12-27,
+  on the author's store (321,733 events, a copy mended by this build), 60 searches: the 20 searches agents had
+  really typed (all there were in six weeks), answers labelled by a separate agent that never ran them, and 40
+  written in other words than a recorded rule of the user's (half Spanish, half English, over a store mostly in
+  Spanish), the answer being that message or the 6 events after it.
+  - real searches: hit@1 30%, hit@5 45%, MRR 0.38; other words: hit@1 0%, hit@5 0%, MRR 0.00 (one of 40 at rank 7);
+    as a check, the same rules searched with their first 6 words: hit@1 80%, hit@5 90%.
+  - the age weighting changes almost nothing: MRR 0.128 with it, 0.126 without; it stays.
+  - What it says: search finds what is asked in the words that were said, and nothing asked in other words or in the
+    other language. Agents also rarely search on their own. Q5 tells them to try other words; search by meaning is
+    task 241, measured against this baseline.
+
+- **Q5.** A search in other words than the ones said finds nothing (search matches words, not meaning), so search says
+  what to do then: with no hit, its line ends "try other words, synonyms or another language"; with hits, the line
+  naming `trace show` ends "none fits? search again with the hits' own words or in another language". A search with
+  no words (Q2) does not say it. The start block (S) is unchanged. Idea from huggingface/funes (recall's closing
+  hint); task 240. Test: `TestSearchTries`.
+
+- **Q6. Each hit with its exchange, or one line.** Under each hit, search shows the user's typed message that opened
+  its exchange (`  > user: `, the newest prompt, steering or answer at or before the hit in its session) and the
+  agent's last text before the user's next one (`  < agent: `, a reply), each redacted as search shows it, on one line
+  and cut to 200 bytes; the one that is the hit itself is left out. Thinking, tool output and injected text are never
+  either, and an exchange is read only from the hit's own session, so an excluded session cannot show through one.
+  `-oneline` prints one line per hit instead (time, speaker/kind, `[session #seq]`, the snippet fitted to 120 bytes
+  around the match, so the match stays: review 75c2826d, test `TestOnelineKeepsTheMatch`),
+  without the exchange; the last line still names `trace show`. Measured on 10 real searches on the author's store:
+  the exchange makes the output 1.58 times longer (about 7,700 tokens to 12,200 for the ten), under the 2 times at
+  which it would have been kept to the first 3 hits; `-oneline` makes it half. Idea from huggingface/funes (recall
+  shows each hit's turn); task 239. Test: `TestSearchHitExchange`.
+
+- **Q7. A skill says when to search.** Agents rarely searched on their own: in the author's store, 30 days to
+  2026-12-27, 7.8 runs of `trace search` or `show` per 100 of the user's messages, against 37.4 calls of the wiki
+  search the agents have as a tool. So `install -host claude-code` writes a Claude Code skill, `skills/trace/SKILL.md`
+  in the folder of the settings it installs into (`~/.claude`, or the `-folder`'s `.claude`). Its description, which
+  Claude Code lists in every session, says when: the user refers to earlier work, a past session may have settled the
+  question, or before saying something cannot be confirmed; its first 80 characters say it (W5's `skills` cuts
+  there). Its body says how: the commands with this memory's `-home` when it is not the default, words and not
+  meaning, the other language, `-oneline`, `show`, `-all`, the time window, `rule list`, and that finding nothing
+  shows nothing. A line in it marks it as TRACE's: install rewrites only a marked file and only when it changed,
+  uninstall removes only a marked file (and its folder when empty), and a skill named trace without the mark is left
+  alone, said so. The mark line ends with a hash of the rest of the file: a skill edited since TRACE wrote it is the
+  user's, and install and uninstall leave it, said so; a link at the skill's place is refused, never written through,
+  and the skill is written to a temporary file renamed over it; a `skills` or `trace` folder that is a link is refused.
+  Before the skill, install writes a `.gitignore` beside it naming only TRACE's files there (`/SKILL.md`,
+  `/.gitignore`, `/.SKILL-*.tmp`), so in a project under git the skill (it holds this computer's paths) is ignored
+  while untracked, and a file the user adds beside it is not; no git is run and no `.git` looked for (G1, G9: Codex
+  advised the checkout's exclude file, which needs git). A file already tracked, or added with `git add -f`, is not
+  covered. When a `.gitignore` TRACE did not write is there, the skill is not written, said so. Uninstall removes
+  TRACE's `.gitignore` with the skill (review 7f26b562). A skill or `.gitignore` someone makes there while install
+  writes is never replaced: a new skill goes in by a hard link and the `.gitignore` by an exclusive create, both
+  failing when the name is taken; TRACE's own skill, to be replaced or removed, is first moved aside in one rename and
+  checked, and put back (never over a newer one) when it changed since it was read, so an edit saved meanwhile is kept
+  (reviews 75c2826d, 6b576e93; tests `TestSkillMadeMeanwhileIsKept`, `TestSkillEditedMeanwhileIsKept`); the same holds
+  for the `.gitignore` uninstall removes, and a new skill that cannot go in puts the previous one back (review
+  d997d1fc; test `TestSkillReplaceFailsAndIgnoreEdited`). Known limit (agreed with Codex, review 128b9605): an
+  install and an uninstall of the same folder run at once can leave the skill without its `.gitignore`, so a
+  `git add .` then could commit this computer's paths; no lock is taken for two commands a person types, and the next
+  install writes the `.gitignore` again. The skill names any home other than `~/.trace`, even one `TRACE_HOME` made
+  the default where install ran; a skill that cannot be moved aside fails uninstall instead of being forgotten
+  (review 48ebeafb; test `TestSkillHomeAndUnmovable`). Uninstall
+  still forgets the hooks it removed when the skill cannot be removed. (Codex, advice on task 242.) A skill that
+  cannot be written is said and the hooks stay. Codex installs no skill. Measured again
+  7 days after it is installed; if the rate does not double, the next step is funes's other one, TRACE's read tools
+  as an MCP server. Idea from huggingface/funes (its skill and MCP instructions); task 242. Tests: `TestSkillInstall`,
+  `TestSkillEditedOrLinkedIsKept`, `TestSkillKeptOutOfGit`, `TestSkillNotWrittenUnprotected`.
+
+- **Q8. Long events searched in pieces.** BM25 over a whole event scores the same words lower the longer the event
+  is (task 244: replies found first by 4 of their own words fell from 93% at 200-600 characters to 37% over 6,000).
+  So each event is also indexed in pieces of 1,200 characters, each starting 1,050 after the one before (150 shared, so
+  a word cut at a piece's end is whole in the next), in an index that keeps no copy of the text. In the every-word and
+  any-word searches the whole event decides what is found and its best piece how it ranks, each event shown once; an
+  event no single piece matches (its words far apart) comes after those one does, by its whole-event rank (Codex,
+  review 04bf09a5: with pieces deciding, an event with its words 2,000 characters apart was lost, and the first part
+  of a word cut at a piece's end found an event without that word; tests `TestPiecesRankButTheEventMatches`,
+  `TestPiecesAnyWordAndFilters`). Known limit: such a cut word can still rank an event it does not decide. The
+  substring search stays on whole events.
+  Triggers keep an event's pieces in step when it is written, changed or deleted. A store from before builds the
+  pieces of its older events in `trace import`'s background time, at most 100 ms a transaction with a pause between
+  two (the mend's writes pause too), so a hook waiting 1 s always writes; until every older event has them, search
+  reads the whole-event index. An event past 8.6 million characters has its tail outside the pieces. Measured on
+  2026-12-27 on the author's store (321,733 events, a copy mended by this build), pieces against whole events: replies
+  over 6,000 characters first 37% to 53%, in the first 5 68% to 100%; 600-2,000 70% to 73%; 200-600 and 2,000-6,000
+  unchanged first; Q4a's 60 searches MRR 0.128 to 0.130. The store grew 12% (1,769 MB to 1,976 MB). Below the 70%
+  first aimed at for the longest: what still ranks above holds the words apart in a shorter text, which pieces cannot
+  fix. Idea from huggingface/funes (1,200-character chunks with 150 of overlap); task 246. Tests:
+  `TestPiecesFollowTheEvent`, `TestPiecesBuiltForAnOldStore`, `TestMendLetsOthersWrite`.
 
 ## W. Fewer tokens per message (Claude Code only, each part optional)
 

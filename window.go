@@ -57,6 +57,40 @@ func searchWindow(o opts, now time.Time) (since, until string, err error) {
 	return
 }
 
+// hitOneLine prints one hit on one line (search -oneline, SPEC Q6): local time, speaker/kind, [session #seq], the
+// snippet cut to 120 bytes.
+func hitOneLine(ts, speaker, kind, sid string, seq int, text string) {
+	if seq < 0 {
+		fmt.Println(unreadEvent)
+		return
+	}
+	fmt.Printf("%s  %s/%s  [%s #%d]  %s\n", local(ts), known(speaker, eventSpeakers[speaker]), known(kind, eventKinds[kind]),
+		known(short(sid), storedID(sid)), seq, clip(text, 120))
+}
+
+// exchangeUser is a message the user typed: what opens an exchange.
+const exchangeUser = `speaker = 'user' and kind in ('prompt', 'steering', 'answer')`
+
+// hitExchange prints, under a hit, the user's typed message that opened its exchange and the agent's last text in it
+// before the next one, each redacted as search shows it and cut to 200 bytes, leaving out the one that is the hit
+// (SPEC Q6). Thinking, tool output and injected text are never either; an excluded session's hits are not shown.
+func hitExchange(db *sql.DB, sid string, seq int) {
+	fresh, args := mendedColumn(db)
+	open := seq
+	var text string
+	var isFresh bool
+	if db.QueryRow(`select seq, coalesce(text, ''), `+fresh+` from event e where session_id = ? and seq <= ? and `+exchangeUser+`
+		order by seq desc limit 1`, append(args, sid, seq)...).Scan(&open, &text, &isFresh) == nil && open != seq {
+		fmt.Println("  > user: " + clip(strings.Join(strings.Fields(shownText(text, isFresh)), " "), 200))
+	}
+	var last int
+	if db.QueryRow(`select seq, coalesce(text, ''), `+fresh+` from event e where session_id = ? and seq >= ? and speaker != 'user' and kind = 'reply'
+		and seq < coalesce((select min(seq) from event where session_id = ? and seq > ? and `+exchangeUser+`), 9223372036854775807)
+		order by seq desc limit 1`, append(args, sid, min(open, seq), sid, seq)...).Scan(&last, &text, &isFresh) == nil && last != seq {
+		fmt.Println("  < agent: " + clip(strings.Join(strings.Fields(shownText(text, isFresh)), " "), 200))
+	}
+}
+
 // eventText is what an event says: its text, or for a tool call its name and input.
 const eventText = `coalesce(nullif(e.text, ''), coalesce(e.tool_name, '') || ' ' || coalesce(e.tool_input, ''))`
 
@@ -78,7 +112,10 @@ var wordRun = regexp.MustCompile(`[\p{L}\p{N}\p{M}]+`) // a combining mark is pa
 // at most 500 bytes. A word search marks the words equal to one of q's, ignoring case and diacritics as the index does
 // (plain); the substring search marks q, ignoring case as the trigram index does, and centers on its first whole
 // occurrence, found in the text as stored (spaces not yet collapsed for display).
-func snippet(text, q string, substring bool) string {
+func snippet(text, q string, substring bool) string { return snippetIn(text, q, substring, 500) }
+
+// snippetIn is snippet in at most limit bytes: -oneline's 120 keeps the match too (review 75c2826d).
+func snippetIn(text, q string, substring bool, limit int) string {
 	red := redacted(text)
 	fields := strings.Fields(red)
 	sub := strings.Join(strings.Fields(q), " ")
@@ -130,14 +167,14 @@ func snippet(text, q string, substring bool) string {
 		shown, ms, ml = markSubstring(shown, sub, ms)
 		me = ms + ml
 	}
-	return fitSnippet(shown, ms, me, start > 0, end < len(fields))
+	return fitSnippet(shown, ms, me, start > 0, end < len(fields), limit)
 }
 
-// fitSnippet is s in at most 500 bytes, with … where text is left out (left and right: words already left out on that
-// side). The match, bytes [ms, me), is kept whole when it fits, with up to 200 bytes of context before it when it
-// does not all fit; a match longer than the room is cut at its end.
-func fitSnippet(s string, ms, me int, left, right bool) string {
-	const limit, dots = 500, len("…")
+// fitSnippet is s in at most limit bytes, with … where text is left out (left and right: words already left out on
+// that side). The match, bytes [ms, me), is kept whole when it fits, with up to 200 bytes of context before it (two
+// fifths of the limit when that is less) when it does not all fit; a match longer than the room is cut at its end.
+func fitSnippet(s string, ms, me int, left, right bool, limit int) string {
+	const dots = len("…")
 	if ms < 0 {
 		ms, me = 0, 0
 	}
@@ -158,7 +195,7 @@ func fitSnippet(s string, ms, me int, left, right bool) string {
 	}
 	var a, b int
 	fits := false
-	for _, try := range []int{0, max(0, ms-200), ms} {
+	for _, try := range []int{0, max(0, ms-min(200, limit*2/5)), ms} {
 		for try < len(s) && !utf8.RuneStart(s[try]) {
 			try++
 		}
@@ -347,7 +384,7 @@ var projectRoleRe = regexp.MustCompile(`^project:[a-z0-9-]*$`)
 const showHint = "open a hit with: trace show <session>#<seq>"
 
 // windowList is a search with no words (SPEC Q2): what was said in the window, oldest first.
-func windowList(db *sql.DB, n int, filter string, args []any) error {
+func windowList(db *sql.DB, n int, filter string, args []any, oneline bool) error {
 	mended := rolesMended(db) // before the rows (searchTry)
 	fresh, freshArgs := mendedColumn(db)
 	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, `+eventText+`, `+fresh+`
@@ -366,7 +403,12 @@ func windowList(db *sql.DB, n int, filter string, args []any) error {
 			hits++
 			continue
 		}
-		hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, clip(strings.Join(strings.Fields(shownText(text, isFresh)), " "), 300)) // before the clip, which could cut a secret's prefix off (task 207)
+		text = strings.Join(strings.Fields(shownText(text, isFresh)), " ") // before the clip, which could cut a secret's prefix off (task 207)
+		if oneline { // a time-only search keeps -oneline too (review 7f26b562)
+			hitOneLine(ts, speaker, kind, sid, seq, text)
+		} else {
+			hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, clip(text, 300))
+		}
 		hits++
 	}
 	if hits == 0 {

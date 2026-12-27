@@ -96,7 +96,7 @@ type opts struct {
 	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
 	backupTo, from, every, session                                                                                string
 	n                                                                                                             int
-	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, ready                        bool
+	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, ready, oneline               bool
 	waits, then                                                                                                   listFlag // waits: -after and -needs, "after:"/"needs:" + value, in the order given (SPEC T5)
 	given                                                                                                         map[string]bool
 	args                                                                                                          []string
@@ -187,6 +187,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.IntVar(&o.n, "n", 10, "hits")
 	fs.StringVar(&o.who, "who", "", "only this speaker")
 	fs.BoolVar(&o.all, "all", false, "also search thinking, tool results, summaries, injected text and excluded sessions")
+	fs.BoolVar(&o.oneline, "oneline", false, "search: one line per hit, without its exchange (SPEC Q6)")
 	fs.StringVar(&o.since, "since", "", "search: only what was said from this day (YYYY-MM-DD), minute (YYYY-MM-DD HH:MM, in -zone), RFC 3339 time or span back (90m, 3h, 2d)")
 	fs.StringVar(&o.until, "until", "", "search: only what was said up to the end of this day, minute, time or span back, as -since")
 	fs.StringVar(&o.mode, "mode", "", "install -host codex (required): agents (a block in AGENTS.md) or hooks (Codex hooks in CODEX_HOME/hooks.json)")
@@ -404,7 +405,8 @@ func (o opts) installClaude() error {
 		if err := install(path, "", o.home, nil, o.migrate, os.Stdout); err != nil { // no name, no folder check (SPEC U10)
 			return err
 		}
-		return forgetAdded(o.home, path)
+		skillErr := removeSkill(skillPath(path), os.Stdout) // SPEC Q7: a failure here still forgets the hooks removed
+		return errors.Join(skillErr, forgetAdded(o.home, path))
 	}
 	if !claudeOn(cfg) {
 		fmt.Println("note: this home's config.json says claude: false, so Claude Code will see this memory but its own sessions are not imported")
@@ -537,7 +539,8 @@ func cmdImport(o opts) error {
 	return askedImport(o.dbPath, time.Minute, o.trigger, func(db *sql.DB) error {
 		err := run(db)
 		until := time.Now().Add(mendFor(o.trigger))
-		return errors.Join(err, mendEvents(db, 2000, func() bool { return time.Now().After(until) })) // task 207
+		stop := func() bool { return time.Now().After(until) }
+		return errors.Join(err, mendEvents(db, 2000, stop), buildPieces(db, 2000, stop)) // tasks 207, 246
 	})
 }
 
@@ -571,7 +574,7 @@ func cmdSearch(o opts) error {
 	if err != nil {
 		return err
 	}
-	return search(db, strings.Join(o.args, " "), o.n, o.who, since, until, o.all)
+	return search(db, strings.Join(o.args, " "), o.n, o.who, since, until, o.all, o.oneline)
 }
 
 // cmdShow opens a search hit with what was said around it (SPEC Q3), after reading what is new.
@@ -853,13 +856,13 @@ func ftsQuery(q, op string) string {
 	return strings.Join(parts, " "+op+" ")
 }
 
-func search(db *sql.DB, q string, n int, who, since, until string, all bool) error {
+func search(db *sql.DB, q string, n int, who, since, until string, all, oneline bool) error {
 	filter, extra := searchFilter(who, since, until, all)
 	if ftsQuery(q, "AND") == "" { // empty, or punctuation alone (SPEC E2)
 		if since == "" && until == "" {
 			return fmt.Errorf("search needs words")
 		}
-		return windowList(db, n, filter, extra) // SPEC Q2
+		return windowList(db, n, filter, extra, oneline) // SPEC Q2
 	}
 	// An event not yet redacted with the current patterns is left out, so a search for a secret it holds finds nothing
 	// (task 207). shortcut: bm25 still counts its words in the index's totals; upgrade if that is ever shown to leak.
@@ -869,7 +872,7 @@ func search(db *sql.DB, q string, n int, who, since, until string, all bool) err
 	}
 	filter, extra = filter+mended, append(extra, mendArgs...)
 	for i, t := range searchTries(q) {
-		hits, err := searchTry(db, t, i, filter, append(append([]any{t.match}, extra...), n))
+		hits, err := searchTry(db, t, i, filter, append(append([]any{t.match}, extra...), n), oneline)
 		if err != nil || hits > 0 {
 			return err
 		}
@@ -878,7 +881,7 @@ func search(db *sql.DB, q string, n int, who, since, until string, all bool) err
 	if !all {
 		scope += " (default kinds; -all widens it)"
 	}
-	fmt.Printf("not found in %s as of %s\n", scope, time.Now().Format("2006-01-02 15:04"))
+	fmt.Printf("not found in %s as of %s; try other words, synonyms or another language\n", scope, time.Now().Format("2006-01-02 15:04"))
 	return nil
 }
 
@@ -905,6 +908,13 @@ func searchFilter(who, since, until string, all bool) (string, []any) {
 	return filter, args
 }
 
+// ageWeight divides a hit's match score by 1 + its age in days / 90 (SPEC Q4); the measurement of task 238 compares
+// search without it.
+var ageWeight = ` / (1 + max(0, julianday('now') - julianday(e.ts)) / 90.0)`
+
+// searchPieces lets search read the pieces' index once it is built (SPEC Q8); the measurement compares it off.
+var searchPieces = true
+
 type searchTryKind struct{ table, match, q string }
 
 // searchTries are the searches tried in turn until one finds something: every word, any word, then the words as
@@ -917,33 +927,53 @@ func searchTries(q string) []searchTryKind {
 	return tries
 }
 
-// searchTry runs one search and prints its hits, saying first when it is not the every-word one; it returns how
-// many it printed.
-func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any) (hits int, err error) {
+// searchTry runs one search and prints its hits, each with its exchange or, with oneline, on one line, saying first
+// when it is not the every-word one; it returns how many it printed.
+func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any, oneline bool) (hits int, err error) {
 	mended := rolesMended(db) // before the rows: a mend that commits in between is then never taken as done for them
-	rows, err := db.Query(`select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, coalesce(e.text, '')
-		from `+t.table+` f join event e on e.id = f.rowid join session s on s.id = e.session_id
-		where `+t.table+` match ?`+filter+` order by bm25(`+t.table+`) / (1 + max(0, julianday('now') - julianday(e.ts)) / 90.0) limit ?`, args...) // bm25 is negative: older moves toward 0 (SPEC Q4)
+	query := `select e.ts, s.role, e.speaker, e.kind, e.session_id, e.seq, coalesce(e.text, '')
+		from ` + t.table + ` f join event e on e.id = f.rowid join session s on s.id = e.session_id
+		where ` + t.table + ` match ?` + filter + ` order by bm25(` + t.table + `)` + ageWeight + ` limit ?`
+	if t.table == "event_fts" && searchPieces && piecesReady(db) { // each event by its best piece (SPEC Q8)
+		query = pieceFrom + filter + ` order by f.missing, f.r` + ageWeight + ` limit ?`
+	}
+	rows, err := db.Query(query, args...) // bm25 is negative: older moves toward 0 (SPEC Q4)
 	if err != nil {
 		return hits, err // none: search reads the error, not the count
 	}
-	defer rows.Close()
+	type hit struct {
+		ts, role, speaker, kind, sid, snip string
+		seq                                int
+		scanned                            bool
+	}
+	var found []hit
 	for rows.Next() {
-		var ts, role, speaker, kind, sid, snip string
-		var seq int
-		scanned := rows.Scan(&ts, &role, &speaker, &kind, &sid, &seq, &snip) == nil
+		var h hit
+		h.scanned = rows.Scan(&h.ts, &h.role, &h.speaker, &h.kind, &h.sid, &h.seq, &h.snip) == nil
+		found = append(found, h)
+	}
+	if err := rows.Err(); err != nil { // a read that failed midway is no answer, never "not found" (review 7f26b562)
+		rows.Close()
+		return 0, err
+	}
+	rows.Close() // before each hit's exchange is read
+	for _, h := range found {
 		if hits == 0 && i > 0 {
 			fmt.Printf("(no hit with every word; showing the %s)\n", map[int]string{1: "best partial matches", 2: "exact substring matches"}[i])
 		}
 		hits++
-		if !scanned {
+		switch {
+		case !h.scanned:
 			fmt.Println(unreadEvent)
-			continue
+		case oneline:
+			hitOneLine(h.ts, h.speaker, h.kind, h.sid, h.seq, snippetIn(h.snip, t.q, t.table == "event_tri", 120))
+		default:
+			hitLine(h.ts, shownRole(h.role, mended), h.speaker, h.kind, h.sid, h.seq, snippet(h.snip, t.q, t.table == "event_tri"))
+			hitExchange(db, h.sid, h.seq)
 		}
-		hitLine(ts, shownRole(role, mended), speaker, kind, sid, seq, snippet(snip, t.q, t.table == "event_tri"))
 	}
 	if hits > 0 {
-		fmt.Println(showHint)
+		fmt.Println(showHint + "; none fits? search again with the hits' own words or in another language") // SPEC Q5
 	}
 	return hits, nil
 }

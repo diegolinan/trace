@@ -33,6 +33,13 @@ var secretPatterns = []secretPattern{
 	{"slack-webhook", regexp.MustCompile(`(?i:https://hooks\.slack\.com)/services/+[A-Za-z0-9]+(?:/+[A-Za-z0-9]+){0,2}`)}, // a host has no case; its 3 parts
 	{"sendgrid-key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)}, // no \b after either: a key can end in -
 	{"db-url-credentials", regexp.MustCompile(`\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:@/\s]+:[^@/\s]+@`)},
+	// any other scheme's user:password@, the user possibly empty (redis://:pw@); found by TruffleHog (tasks 243, 245).
+	// No double quote, backtick, brace or angle bracket in either: a URL ending in JSON or code is not a user (store,
+	// 245). A ' may be in both, as in o'brien or pa'ss: valid in a URL's user and password (review 04bf09a5). A scheme
+	// of any length, one letter too (review 7f26b562). No ? or #: an @ in a query or fragment is no user (review 75c2826d).
+	// No \b before it: _https://...@ in Markdown has none (review 6b576e93). The password runs to the authority's last @,
+	// so one holding @ goes whole (review 128b9605); the user may hold @ too, an email not escaped (review 6a83d22e).
+	{"url-credentials", regexp.MustCompile("(?i)[a-z][a-z0-9+.-]*://[^:/?#\\s\"`{}<>]*:[^/?#\\s\"`{}<>]+@")},
 	{"google-oauth-secret", regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,}`)},
 	{"mailgun-key", regexp.MustCompile(`\bkey-[0-9a-f]{32}\b`)},
 	{"aws-key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},

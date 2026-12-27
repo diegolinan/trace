@@ -493,7 +493,8 @@ func TestUnmendedProjectRolesHiddenReadOnly(t *testing.T) {
 		}
 		defer ro.Close()
 		return printed(t, func() {
-			windowList(ro, 10, "", nil)
+			windowList(ro, 10, "", nil, false)
+			windowList(ro, 10, "", nil, true)
 			show(ro, "sessionid#1", 2, true)
 			stats(ro, t.TempDir())
 		})

@@ -218,6 +218,9 @@ func (in *claudeInstall) write() error {
 		undoConfig(in.plan, os.Stdout)
 		return err
 	}
+	if err := writeSkill(skillPath(in.path), in.exe, o.home, os.Stdout); err != nil { // SPEC Q7: the hooks stay
+		fmt.Printf("the skill could not be written (%s); the hooks are installed\n", shown(err))
+	}
 	where := "Claude Code runs this memory in every folder, and it keeps every session"
 	switch {
 	case o.folder != "":

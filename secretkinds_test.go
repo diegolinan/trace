@@ -30,6 +30,49 @@ func TestRedactsStandaloneSecrets(t *testing.T) {
 	}
 }
 
+// SPEC P1 (task 245, found by TruffleHog in task 243): a password in a URL of any scheme is redacted, not only a
+// database's; a URL with a user and no password, or no user, is not a secret.
+func TestRedactsURLPasswordAnyScheme(t *testing.T) {
+	pw := "hunter2" + "Secret9"
+	for _, u := range []string{
+		"https://bob:" + pw + "@github.com/x/repo.git", "http://bob:" + pw + "@10.0.0.2:8080/", "HTTPS://bob:" + pw + "@host",
+		"redis://:" + pw + "@cache:6379/0", "rediss://default:" + pw + "@cache:6380", "amqps://u:" + pw + "@mq",
+		"ftp://u:" + pw + "@files.example.com/a", "sftp://u:" + pw + "@h", "ssh://git:" + pw + "@h:22/r", "git+https://u:" + pw + "@h/r",
+		"mongodb+srv://u:" + pw + "@cluster0.example.net", "postgres://u:" + pw + "@db/app",
+		"https://bob:pa'" + pw + "@example.com/repo", "https://o'brien:" + pw + "@example.com", // ' is valid in both (review 04bf09a5)
+		"x://bob:" + pw + "@example.com", "my-very-long-scheme-name.v2+tls://u:" + pw + "@h", // any scheme length (review 7f26b562)
+		"_https://bob:" + pw + "@example.com/repo_", "**ftp://u:" + pw + "@h**", // in Markdown emphasis (review 6b576e93)
+		"https://bob:pa@" + pw + "@example.com/repo", // an @ in the password (review 128b9605)
+		"https://alice@example.com:" + pw + "@host/repo", // an email as the user (review 6a83d22e)
+	} {
+		got, kinds := redact("clone " + u + " now")
+		if strings.Contains(got, pw) || kinds == "" || !strings.Contains(got, "now") {
+			t.Errorf("%s: redact gave %q, kinds %q", u, got, kinds)
+		}
+	}
+	for _, s := range []string{"ssh://git@github.com:22/x/repo.git", "https://bob@host/x", "https://host:8443/x@y", "http://u:@host/",
+		"see C://Users and file://host/path", "mailto:bob@example.com", "a: b@c",
+		`{"url":"https://example.com","meta":{"@type":"x"}}`, "https://example.org:8443?email=alice@example.com",
+		"https://example.org:8443#to=alice@example.com", `{"site":"https://a.example.org","name":"bob@example.org"}`} {
+		if got, kinds := redact(s); got != s || kinds != "" {
+			t.Errorf("not a secret, yet redacted: %q -> %q (%s)", s, got, kinds)
+		}
+	}
+}
+
+// Task 245, criterion 2: an event stored before the pattern loses the URL's password at the mend.
+func TestURLPasswordMended(t *testing.T) {
+	pw := "hunter2" + "Secret9"
+	f := newMutFix(t)
+	f.write(t, "s1.jsonl", mutLines(mutUser("u1", 0, "hola, empecemos")))
+	f.importAll(t)
+	mustExec(t, f.db, `update event set text = ? where session_id = 's1'`, "clone https://bob:"+pw+"@github.com/x/repo.git")
+	mend213(t, f)
+	if got := mutStr(t, f.db, `select text from event where session_id = 's1'`); strings.Contains(got, pw) {
+		t.Errorf("after the mend: %q", got)
+	}
+}
+
 // SPEC P1: a store written before these kinds were known loses them once when opened (user_version 3 to 4), in the
 // text stored outside events (events keep them: see mendNewSecretKinds).
 func TestOldStoreLosesNewSecretKinds(t *testing.T) {

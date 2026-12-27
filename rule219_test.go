@@ -46,10 +46,10 @@ func TestRuleAnswerOverLines(t *testing.T) {
 
 // An answer stored before task 219's fix, whose lines cannot be told apart, gives the user no words.
 func TestUserPartsOldAmbiguousAnswer(t *testing.T) {
-	if p := userParts("answer", "Q: Dos caminos:\nA: borrar\nB: dejar\nA: B\n"); len(p) != 0 {
+	if p := userParts("answer", "Q: Dos caminos:\nA: borrar\nB: dejar\nA: B\n", true); len(p) != 0 {
 		t.Errorf("parts of an ambiguous answer: %q", p)
 	}
-	if p := userParts("answer", "Q: ¿Sigo?\nA: No\nNote: ok\n"); len(p) != 2 || p[0] != "No" || p[1] != "ok" {
+	if p := userParts("answer", "Q: ¿Sigo?\nA: No\nNote: ok\n", true); len(p) != 2 || p[0] != "No" || p[1] != "ok" {
 		t.Errorf("parts of a one-line answer: %q", p)
 	}
 }
@@ -63,11 +63,11 @@ func TestUserPartsSequence(t *testing.T) {
 		"Q: one\nNote: a note before any answer\n",
 		"Q: one\nA: x\nNote: n\nNote: m\n",
 	} {
-		if p := userParts("answer", bad); len(p) != 0 {
+		if p := userParts("answer", bad, true); len(p) != 0 {
 			t.Errorf("%q gave %q", bad, p)
 		}
 	}
-	if p := userParts("answer", "Q: a\nA: x\nQ: b\n  more\nA: y\n  two\nNote: n\n"); strings.Join(p, "|") != "x|y\ntwo|n" {
+	if p := userParts("answer", "Q: a\nA: x\nQ: b\n  more\nA: y\n  two\nNote: n\n", true); strings.Join(p, "|") != "x|y\ntwo|n" {
 		t.Errorf("good record: %q", p)
 	}
 }

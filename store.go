@@ -331,6 +331,9 @@ func migrate(db *sql.DB) error {
 	if err := addColumns(db); err != nil {
 		return err
 	}
+	if err := startPieces(db); err != nil { // SPEC Q8
+		return err
+	}
 	if err := mendZstKeys(db); err != nil {
 		return err
 	}
@@ -491,6 +494,9 @@ func addColumns(db *sql.DB) error {
 		{"alter table task add column every text", nil},   // the interval a repeating task comes back at: day, week, <n>d, <n>h (T32)
 		{"alter table rule add column reading text", nil}, // the agent's reading of a short answer (D1b)
 		{"alter table rule add column about text", nil},   // the files or commands a record is about, a regexp (D11)
+		// An answer's format: 1, a field's further lines indented (task 219); null, stored before the mark, its question
+		// not told from its answer until a mend makes it again from its line (task 228).
+		{"alter table event add column answer_format integer", nil},
 		// The sprint a review belongs to (T18, task 205), filled for sprints from before it by legacyLinks.
 		{"alter table task add column review_of integer", fillWith(`with ` + legacyLinks + ` update task set review_of = (select sprint from linked where review = task.id)`)},
 	} {

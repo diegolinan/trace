@@ -16,7 +16,7 @@ import (
 // run detached; until an event is mended, search leaves it out (searchMended).
 
 // mendVersion changes when what a mend does changes, so a store mended the old way is mended again.
-const mendVersion = "14" //2: an unreadable cached instructions record is emptied; 3: overlapping matches; 4: project roles made again from their paths (task 211); 5: a cookie header read to its line's end (task 214); 6: a JSON text's escapes spelled out (task 217); 7: a key glued to a one-letter option (task 215); 8: session titles and names (task 210); 9: marked events made again from their lines (task 213); 10: a JSON key keeps its name, its value a marker string (task 216); 11: a JSON string holding escaped quotes read decoded (task 221); 12: a secret's key in escaped quotes in a text that is not JSON (task 222); 13: a JSON string whose quotes are \u0022 read decoded (review 2a2b2911); 14: one with any escape too (reviews 9a371270, 8aa57f6e); a JSON string value taken whole, a run glued through an escape (b49c4181); a quoted key's value with blanks, a tool call's JSON (54a76891, 62fcf564)
+const mendVersion = "15" //15: an answer stored before its format was marked made again from its line (task 228); 2: an unreadable cached instructions record is emptied; 3: overlapping matches; 4: project roles made again from their paths (task 211); 5: a cookie header read to its line's end (task 214); 6: a JSON text's escapes spelled out (task 217); 7: a key glued to a one-letter option (task 215); 8: session titles and names (task 210); 9: marked events made again from their lines (task 213); 10: a JSON key keeps its name, its value a marker string (task 216); 11: a JSON string holding escaped quotes read decoded (task 221); 12: a secret's key in escaped quotes in a text that is not JSON (task 222); 13: a JSON string whose quotes are \u0022 read decoded (review 2a2b2911); 14: one with any escape too (reviews 9a371270, 8aa57f6e); a JSON string value taken whole, a run glued through an escape (b49c4181); a quoted key's value with blanks, a tool call's JSON (54a76891, 62fcf564)
 
 // patternFingerprint names the current redaction: every pattern, whole and folded, in order.
 var patternFingerprint = func() string {
@@ -240,7 +240,11 @@ type mendRow struct {
 	uuid, sid, host, path, archive          string // where its line is (task 213)
 	offset                                 int64
 	was, wasInput                          string // as read: the write takes only a row still so (review 2a2b2911)
+	formatted                              bool   // an answer marked with its format, or another event (task 228)
 }
+
+// unformatted is an answer stored before its format was marked: made again from its line, it is marked (task 228).
+func (r *mendRow) unformatted() bool { return r.kind == "answer" && !r.formatted }
 
 // mendBatch mends the events after cursor up to top, at most batch of them, and returns the new cursor.
 // The events are read and redacted outside any write transaction, and the changed ones written in short ones, each
@@ -259,7 +263,9 @@ func mendBatch(db *sql.DB, ls *lineSources, cursor, top int64, batch int) (int64
 		if err != nil {
 			return cursor, err
 		}
-		changed = changed[n:]
+		if changed = changed[n:]; len(changed) > 0 {
+			time.Sleep(mendGap) // a writer waiting for the lock gets it between two writes (task 246)
+		}
 	}
 	return last, mendCursor(db, last)
 }
@@ -289,8 +295,10 @@ func mendRead(db *sql.DB, ls *lineSources, cursor, top int64, batch int) ([]mend
 		if plain && r.kind == "tool_call" && r.tool != "" && strings.HasPrefix(text, r.tool+" ") && input != "" {
 			text = redacted(r.tool + " " + clip(input, 4000)) // with no line, made again from the input it now redacts, as an import makes it: an older version read it less (reviews 54a76891, 4b9ae99d)
 		}
-		if text != r.text || input != r.input {
+		marks := fromLine && r.unformatted()
+		if text != r.text || input != r.input || marks {
 			r.text, r.input, r.kinds = text, input, kindsIn(r.kinds+","+k1+","+k2) // every kind removed, old and new (SPEC P2)
+			r.formatted = r.formatted || marks
 			changed = append(changed, r)
 		}
 	}
@@ -300,7 +308,8 @@ func mendRead(db *sql.DB, ls *lineSources, cursor, top int64, batch int) ([]mend
 // mendRows reads the events after cursor up to top, at most batch of them, with where their lines are.
 func mendRows(db *sql.DB, cursor, top int64, batch int) ([]mendRow, error) {
 	rows, err := db.Query(`select e.id, coalesce(e.text, ''), coalesce(e.tool_input, ''), coalesce(e.redacted, ''), e.kind, coalesce(e.tool_name, ''), e.speaker,
-		coalesce(e.uuid, ''), e.session_id, coalesce(s.host, ''), coalesce(f.path, ''), coalesce(f.archived_as, ''), coalesce(e.byte_offset, -1)
+		coalesce(e.uuid, ''), e.session_id, coalesce(s.host, ''), coalesce(f.path, ''), coalesce(f.archived_as, ''), coalesce(e.byte_offset, -1),
+		e.kind != 'answer' or e.answer_format is not null
 		from event e left join session s on s.id = e.session_id left join source_file f on f.id = e.file_id
 		where e.id > ? and e.id <= ? order by e.id limit ?`, cursor, top, batch)
 	if err != nil {
@@ -311,13 +320,18 @@ func mendRows(db *sql.DB, cursor, top int64, batch int) ([]mendRow, error) {
 	for rows.Next() {
 		var r mendRow
 		if err := rows.Scan(&r.id, &r.text, &r.input, &r.kinds, &r.kind, &r.tool, &r.speaker,
-			&r.uuid, &r.sid, &r.host, &r.path, &r.archive, &r.offset); err != nil {
+			&r.uuid, &r.sid, &r.host, &r.path, &r.archive, &r.offset, &r.formatted); err != nil {
 			return nil, err
 		}
 		read = append(read, r)
 	}
 	return read, rows.Err()
 }
+
+// mendGap is the pause between two of a background job's writes: longer than a waiting writer's poll (5 ms, the hooks'
+// busy handler), so back-to-back writes never keep it out for its whole second (task 246: with pieces, a batch's
+// writes took long enough that a hook's write failed).
+const mendGap = 10 * time.Millisecond
 
 // mendWrite writes the changed rows in one transaction, taking no more after 100 ms, the cursor at the last written,
 // and says how many it wrote.
@@ -332,9 +346,10 @@ func mendWrite(db *sql.DB, changed []mendRow) (int, error) {
 		r := changed[n]
 		// The text update fires event_au, which takes the old words out of both indexes (SPEC Q).
 		// Only the row as it was read: an id a concurrent import reused (no AUTOINCREMENT) holds another event.
-		res, err := tx.Exec(`update event set text = nullif(?, ''), tool_input = nullif(?, ''), redacted = nullif(?, '')
+		res, err := tx.Exec(`update event set text = nullif(?, ''), tool_input = nullif(?, ''), redacted = nullif(?, ''),
+			answer_format = case when kind = 'answer' and ? then 1 else answer_format end
 			where id = ? and session_id = ? and coalesce(text, '') = ? and coalesce(tool_input, '') = ?`,
-			r.text, r.input, r.kinds, r.id, r.sid, r.was, r.wasInput)
+			r.text, r.input, r.kinds, r.formatted, r.id, r.sid, r.was, r.wasInput)
 		if err != nil {
 			return 0, err
 		}

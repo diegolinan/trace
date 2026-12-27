@@ -36,7 +36,7 @@ func TestMendLetsOthersWrite(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, `update mend_state set fingerprint = 'v0.3.118'`)
+	mustExec(t, db, `update mend_state set fingerprint = 'v0.3.118' where scope != 'piece'`) // the redaction's, not the pieces' (SPEC Q8)
 	mustExec(t, db, `create table probe(x)`)
 	var outs [2]strings.Builder
 	var probes [2]*exec.Cmd

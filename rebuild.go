@@ -31,7 +31,7 @@ func (r *mendRow) marked() bool {
 func (ls *lineSources) originals(rows []mendRow) map[int64]ev {
 	var wanted []*mendRow
 	for i := range rows {
-		if r := &rows[i]; r.offset >= 0 && r.source() != "" && r.marked() {
+		if r := &rows[i]; r.offset >= 0 && r.source() != "" && (r.marked() || r.unformatted()) {
 			wanted = append(wanted, r)
 		}
 	}
@@ -236,8 +236,10 @@ func claudeLineEvents(line []byte, r *mendRow, key string, _ int64) []ev {
 // stored ones do before their first marker.
 func (r *mendRow) sameAs(e ev) bool {
 	before := func(s string) string { return s[:strings.Index(s+"[REDACTED:", "[REDACTED:")] }
+	sameText := strings.HasPrefix(e.text, before(r.text)) ||
+		r.unformatted() && strings.HasPrefix(strings.ReplaceAll(e.text, "\n  ", "\n"), before(r.text)) // stored before task 219: further lines not indented (task 228)
 	return (e.kind == r.kind || e.kind == "tool_result" && (r.kind == "relay" || r.kind == "alarm")) &&
-		strings.HasPrefix(e.text, before(r.text)) && strings.HasPrefix(e.toolInput, before(r.input))
+		sameText && strings.HasPrefix(e.toolInput, before(r.input))
 }
 
 // gluedRun is what can be glued to a marker and still be a secret's: no blank, quote, backslash or bracket.

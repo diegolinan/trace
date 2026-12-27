@@ -308,8 +308,13 @@ func TestSearchTries(t *testing.T) {
 	if out := search("qzw"); !strings.Contains(out, substring) || !strings.Contains(out, "qzw") {
 		t.Fatalf("substring:\n%s", out)
 	}
-	if out := search("NONCE_THINK"); !strings.Contains(out, "not found in this memory (default kinds; -all widens it)") {
+	if out := search("NONCE_THINK"); !strings.Contains(out, "not found in this memory (default kinds; -all widens it)") ||
+		!strings.Contains(out, "; try other words, synonyms or another language") {
 		t.Fatalf("default kinds:\n%s", out)
+	}
+	// Q5 (task 240): with hits, the last line also says how to search again when none fits
+	if out := strings.TrimSpace(search("alpha")); !strings.HasSuffix(out, showHint+"; none fits? search again with the hits' own words or in another language") {
+		t.Fatalf("hint with hits:\n%s", out)
 	}
 	if out := search("-all", "NONCE_THINK"); !strings.Contains(out, "NONCE_THINK") || strings.Contains(out, "default kinds") {
 		t.Fatalf("-all:\n%s", out)
