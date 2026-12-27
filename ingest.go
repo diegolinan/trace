@@ -96,26 +96,38 @@ func fileKind(rel string) string {
 // inSessionDir says the path, split at its slashes, lies in the named folder of a session: <session>/<dir>/...
 func inSessionDir(parts []string, dir string) bool { return len(parts) >= 3 && parts[1] == dir }
 
-// keepResults copies tool-results files into the raw folder once; they are written once and never change.
+// keepResults copies tool-results files into the raw folder once; they are written once and never change. A file
+// that fails does not stop the others (task 227): the errors come back joined, one per file.
 func keepResults(projectsDir, archive string, results []string) error {
 	if archive == "" {
 		return nil
 	}
+	var errs []error
 	for _, rel := range results {
-		if err := keepResult(filepath.Join(projectsDir, rel), filepath.Join(archive, rel)); err != nil {
-			return err
+		dst := filepath.Join(archive, rel)
+		err := linkBelow(archive, dst)
+		if err == nil {
+			err = keepResult(filepath.Join(projectsDir, rel), dst)
+		}
+		if err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// keepResult copies src to dst, unless src is gone or dst already has its size.
+// keepResult copies src to dst, unless src is gone or dst already has its size. A src that is a link is refused: its
+// target may be a file the user never meant to keep (Codex review of task 227).
 func keepResult(src, dst string) error {
-	st, err := os.Stat(src)
-	if err != nil {
+	st, err := os.Lstat(src)
+	if os.IsNotExist(err) {
 		return nil // deleted since the walk
+	} else if err != nil {
+		return err
+	} else if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s: %w", src, errLink)
 	}
-	if d, err := os.Stat(dst); err == nil && d.Size() == st.Size() {
+	if d, err := os.Lstat(dst); err == nil && d.Mode().IsRegular() && d.Size() == st.Size() { // a link of the same size is no copy (Codex review)
 		return nil
 	}
 	b, err := os.ReadFile(src)
@@ -127,6 +139,34 @@ func keepResult(src, dst string) error {
 
 // errLink is a copy's place held by a link (on Windows any reparse point): never written through (task 173).
 var errLink = errors.New("a link, not followed")
+
+// linkBelow refuses a copy dst that is not under root, or whose folders below root include one that is not a plain
+// folder (a link; a junction, which Go reads as irregular): a copy there would land outside the archive (task 227).
+// root itself may be a link, on purpose. Folders not made yet stop the walk: MkdirAll makes them plain.
+// shortcut: checked before the write, so a link swapped in between is followed; closing it needs no-follow opens per folder.
+func linkBelow(root, dst string) error {
+	rel, err := filepath.Rel(root, filepath.Dir(dst))
+	if err != nil || !filepath.IsLocal(rel) && rel != "." {
+		return fmt.Errorf("%s is not under the raw folder %s", dst, root)
+	}
+	at := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." {
+			break
+		}
+		at = filepath.Join(at, part)
+		st, err := os.Lstat(at)
+		if os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if st.Mode().Type() != os.ModeDir {
+			return fmt.Errorf("%s: %w", at, errLink)
+		}
+	}
+	return nil
+}
 
 // writeWhole writes b to path through a temporary file, so path is never left half-written. The temporary file has a
 // name no file had (os.CreateTemp), so nothing there is deleted and nothing is written through a link (task 173);
@@ -230,6 +270,9 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 	}
 	if (s.end > s.from || s.restart) && im.archiveDir != "" { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
 		archived = archivePath(im.archiveDir, f.Name())
+		if err := linkBelow(im.archiveDir, archived); err != nil {
+			return err
+		}
 		if err := archive(archived, f.Name(), s, archBytes, im.keepLine(f.Name())); err != nil {
 			return err
 		}

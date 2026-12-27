@@ -783,7 +783,9 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 	}
 	var errs []string
 	if err := keepResults(projects, archive, results); err != nil {
-		errs = append(errs, shown(err))
+		for _, e := range err.(interface{ Unwrap() []error }).Unwrap() { // errors.Join: one failure per file
+			errs = append(errs, shown(e))
+		}
 	}
 	errs = append(errs, im.importTranscripts(files, history)...)
 	return files, append(errs, im.importHistory(history)...)

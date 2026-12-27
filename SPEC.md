@@ -515,13 +515,21 @@ the project folder; nothing ran, and nothing said so.
   so nothing already there is deleted and nothing is written through a link (Codex, review 9a371270: removing
   whatever held `<name>.tmp` could delete an unrelated file; test `TestWriteWholeKeepsAnUnrelatedTmp`); the rename
   over the copy replaces a link there, not its target. Why: a link left where a copy goes had the import cut another
-  file and write a transcript into it. Known limits: folders above the copy are still followed (a raw folder linked
-  elsewhere on purpose keeps working). What that leaves (Codex, review b49c4181; a hardening task keeps a linked raw
-  root and refuses a link further down): a folder under the raw root linked elsewhere puts a transcript's private
-  copy outside the archive, and a file of the copy's exact name already there is cut. A copy's place that is a hard link (more than one link to the file, or a count
+  file and write a transcript into it. Since task 227 (2026-12-27; Codex, reviews b49c4181 and be050114) a folder
+  under the raw root that is not a plain folder (a symlink, a junction) is refused too, before anything is written:
+  the copies that would go there, transcript, subagent, tool result or one `restore -from` fetches, fail naming that
+  folder, and nothing lands outside the archive; the raw root itself may be linked elsewhere on purpose and keeps
+  working. A tool result that fails no longer stops the others; one that is itself a link is refused, not copied
+  (its target may be a file never meant to be kept), an error reading it other than "gone" is reported, and a link
+  of its size where its copy goes is not taken for the copy (tests `TestResultSourceLinkRefused`,
+  `TestResultCopyNotSkippedForALinkOfItsSize`), and `restore -from` writes through a temporary file
+  of a new name, as a tool result's copy does (test `TestRestoreRawNeverWritesThroughALink`). Known limit: the
+  folders are checked before the write, so a link swapped in between is followed; this assumes nobody replaces
+  archive folders while an import or a `restore -from` runs. A copy's place that is a hard link (more than one link to the file, or a count
   not read) is refused too, before anything is cut, so the other name keeps its bytes (Codex, review 8aa57f6e; test
   `TestCopyRefusesAHardLink`, run on Windows and macOS; 0 of 10,205 raw copies in this computer's archives had one).
-  Tests: `TestCopyNeverWrittenThroughALink`, `TestCopyWhereAFolderLinkIsRefused`, `TestResultCopyTmpNeverWrittenThroughALink`.
+  Tests: `TestCopyNeverWrittenThroughALink`, `TestCopyWhereAFolderLinkIsRefused`, `TestResultCopyTmpNeverWrittenThroughALink`,
+  `TestCopyBelowALinkedFolderIsRefused` (Windows junctions, macOS symlinks).
 - **I9.** A prompt in a Claude Code session a program started (entrypoint `sdk-*` or `mcp`) was written by that
   program, not typed by the user: it is stored with speaker `program`, so it is never shown or re-injected as the
   user's words. A store made before this gets the same correction once. Tests: `TestProgramPromptsAreNotTheUsers`,

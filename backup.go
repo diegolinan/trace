@@ -489,20 +489,22 @@ func fetchStore(d dest, all map[string]int64, dst string) (string, error) {
 	return newest, writeVia(dst, zr)
 }
 
-// writeVia writes r to dst through dst.part.
+// writeVia writes r to dst through a temporary file of a new name, so nothing left at a fixed name, a link included,
+// is written through (task 227); the rename replaces a link at dst, not its target.
 func writeVia(dst string, r io.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(dst + ".part")
+	f, err := os.CreateTemp(filepath.Dir(dst), "trace-*.part") // short: a long name plus a suffix could pass the name limit (Codex review)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name()) // gone after the rename; left only by a failure
 	_, err = io.Copy(f, r)
 	if err = cmp.Or(err, f.Close()); err != nil {
-		return err // the .part stays; the next fetch writes over it
+		return err
 	}
-	return os.Rename(dst+".part", dst)
+	return os.Rename(f.Name(), dst)
 }
 
 func integrity(dbPath string) error {
@@ -550,7 +552,11 @@ func restoreFrom(o opts) error {
 	}
 	raw := matching(all, func(p string) bool { return strings.HasPrefix(p, "raw/") })
 	for _, rel := range raw {
-		if err := fetchFile(d, rel, filepath.Join(o.archive, filepath.FromSlash(strings.TrimPrefix(rel, "raw/")))); err != nil {
+		dst := filepath.Join(o.archive, filepath.FromSlash(strings.TrimPrefix(rel, "raw/")))
+		if err := linkBelow(o.archive, dst); err != nil { // never a copy outside the archive (task 227)
+			return err
+		}
+		if err := fetchFile(d, rel, dst); err != nil {
 			return err
 		}
 	}
