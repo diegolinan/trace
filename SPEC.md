@@ -1652,8 +1652,12 @@ took only a day and a hit could not be opened (Diego: "hagalas!!!").
   `TestPiecesAnyWordAndFilters`). Known limit: such a cut word can still rank an event it does not decide. The
   substring search stays on whole events.
   Triggers keep an event's pieces in step when it is written, changed or deleted. A store from before builds the
-  pieces of its older events in `trace import`'s background time, at most 100 ms a transaction with a pause between
-  two (the mend's writes pause too), so a hook waiting 1 s always writes; until every older event has them, search
+  pieces of its older events in `trace import`'s background time, adding rows to a transaction for at most 20 ms with
+  a 40 ms pause between two (the mend's writes and batches too), so a hook waiting 1 s finds the lock free between
+  them; one row is not cut, so a very large event or a slow index commit can still hold it longer (v0.3.121 had 100 ms and
+  10 ms: on GitHub's Windows runner a hook's write failed, since a 5 ms sleep there lasts up to a 15.6 ms clock tick;
+  `TestMendLetsOthersWrite` now reports the longest write, a wait for the lock included, 70-105 ms here); until every
+  older event has them, search
   reads the whole-event index. An event past 8.6 million characters has its tail outside the pieces. Measured on
   2026-12-27 on the author's store (321,733 events, a copy mended by this build), pieces against whole events: replies
   over 6,000 characters first 37% to 53%, in the first 5 68% to 100%; 600-2,000 70% to 73%; 200-600 and 2,000-6,000

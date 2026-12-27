@@ -73,7 +73,7 @@ func piecesReady(db *sql.DB) bool {
 }
 
 // buildPieces builds the pieces of the events stored before the index, at most batch events a transaction and no more
-// after 100 ms of one, resumable, with mendGap between two, until done or stop says so: a writer waiting 1 s always
+// after writeSlice of one, resumable, with mendGap between two, until done or stop says so: a writer waiting 1 s always
 // gets in (task 218). Each step first removes its events' pieces, so one an update already gave pieces is not indexed
 // twice.
 func buildPieces(db *sql.DB, batch int, stop func() bool) error {
@@ -83,12 +83,16 @@ func buildPieces(db *sql.DB, batch int, stop func() bool) error {
 		return nil // no index: a store this version has not migrated
 	}
 	for cursor < top && !stop() {
+		time.Sleep(mendGap) // before each write, the first too: the mend's last write may have just committed (publish review of v0.3.122)
+		if stop() {
+			break
+		}
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
 		start := time.Now()
-		for step := 0; cursor < top && step < batch && (step == 0 || time.Since(start) < 100*time.Millisecond); step++ {
+		for step := 0; cursor < top && step < batch && (step == 0 || time.Since(start) < writeSlice); step++ {
 			next := cursor + 1
 			_, err = tx.Exec(`delete from event_piece where rowid between ? and ?`, next*pieceSlots, next*pieceSlots+pieceSlots-1)
 			if err == nil {
@@ -105,10 +109,11 @@ func buildPieces(db *sql.DB, batch int, stop func() bool) error {
 			tx.Rollback()
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		err = tx.Commit()
+		wrote(start)
+		if err != nil {
 			return err
 		}
-		time.Sleep(mendGap)
 	}
 	return nil
 }

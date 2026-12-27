@@ -222,12 +222,18 @@ func mendEvents(db *sql.DB, batch int, stop func() bool) error {
 	ls := newLineSources(db)
 	defer ls.close()
 	for cursor < top {
-		next, err := mendBatch(db, ls, cursor, top, batch)
+		next, err := mendBatch(db, ls, cursor, top, batch, stop)
 		if err != nil {
 			return err
 		}
 		cursor = next
-		if stop() {
+		if stop() { // a deadline passed: no pause added to it (publish review of v0.3.122)
+			return nil
+		}
+		if cursor < top {
+			time.Sleep(mendGap) // between two batches too: one write each would leave a waiting hook no gap (publish review of v0.3.122)
+		}
+		if stop() { // after the pause: a deadline passed in it starts no batch (review 367d1d59)
 			return nil
 		}
 	}
@@ -249,8 +255,10 @@ func (r *mendRow) unformatted() bool { return r.kind == "answer" && !r.formatted
 // mendBatch mends the events after cursor up to top, at most batch of them, and returns the new cursor.
 // The events are read and redacted outside any write transaction, and the changed ones written in short ones, each
 // with the cursor at its last row: a writer holds the store's lock for a moment, never for a batch (task 218: a
-// batch of recent events held it 30 s, and rule add, waiting 10 s, failed).
-func mendBatch(db *sql.DB, ls *lineSources, cursor, top int64, batch int) (int64, error) {
+// batch of recent events held it 30 s, and rule add, waiting 10 s, failed). stop is asked between two writes: an
+// import past its time ends there, at the cursor the last write stored (review 0400a430: the pauses alone can take
+// 80 s for 2,000 changed events).
+func mendBatch(db *sql.DB, ls *lineSources, cursor, top int64, batch int, stop func() bool) (int64, error) {
 	changed, last, err := mendRead(db, ls, cursor, top, batch)
 	if err != nil {
 		return cursor, err
@@ -258,16 +266,26 @@ func mendBatch(db *sql.DB, ls *lineSources, cursor, top int64, batch int) (int64
 	if last == cursor {
 		last = top // no row left in the range (ids have gaps)
 	}
-	for len(changed) > 0 {
-		n, err := mendWrite(db, changed)
+	if len(changed) == 0 {
+		return last, mendCursor(db, last) // the batch's one write
+	}
+	for {
+		n, err := mendWriteTo(db, changed, last) // the last one stores last itself
 		if err != nil {
 			return cursor, err
 		}
-		if changed = changed[n:]; len(changed) > 0 {
-			time.Sleep(mendGap) // a writer waiting for the lock gets it between two writes (task 246)
+		cursor = changed[n-1].id // stored by that write
+		if changed = changed[n:]; len(changed) == 0 {
+			return last, nil
+		}
+		if stop() { // a deadline passed: no pause added to it (review 2c0e3a93)
+			return cursor, nil
+		}
+		time.Sleep(mendGap) // a writer waiting for the lock gets it between two writes (task 246)
+		if stop() {         // after the pause: a deadline passed in it starts no write (review 991cd8e3)
+			return cursor, nil
 		}
 	}
-	return last, mendCursor(db, last)
 }
 
 // mendRead reads the events after cursor up to top, at most batch of them, and redacts them: the ones the current
@@ -330,19 +348,38 @@ func mendRows(db *sql.DB, cursor, top int64, batch int) ([]mendRow, error) {
 
 // mendGap is the pause between two of a background job's writes: longer than a waiting writer's poll (5 ms, the hooks'
 // busy handler), so back-to-back writes never keep it out for its whole second (task 246: with pieces, a batch's
-// writes took long enough that a hook's write failed).
-const mendGap = 10 * time.Millisecond
+// writes took long enough that a hook's write failed). 40 ms: a 5 ms sleep on Windows lasts up to a 15.6 ms clock tick,
+// and with 10 ms a hook's write still failed on GitHub's Windows runner (v0.3.121 CI).
+const mendGap = 40 * time.Millisecond
 
-// mendWrite writes the changed rows in one transaction, taking no more after 100 ms, the cursor at the last written,
+// writeSlice is how long a background job keeps adding rows to one write transaction (the mend, the pieces' build):
+// with its last row (some 20 ms with three indexes) and its commit (40-85 ms, FTS merges), it held the lock 70-105 ms
+// here, against 113-138 ms at 100 ms (v0.3.121 CI: a hook's write failed).
+var writeSlice = 20 * time.Millisecond // a variable so a test of batching does not depend on the machine's speed
+
+// longestWrite is the longest a background job's write transaction took, from its start to its commit, a wait for
+// another writer's lock included (review 8b608ee1): TestMendLetsOthersWrite reports it, so a slow machine shows about
+// what a waiting hook met.
+var longestWrite time.Duration
+
+// wrote notes how long a write transaction begun at start took.
+func wrote(start time.Time) { longestWrite = max(longestWrite, time.Since(start)) }
+
+// mendWrite writes the changed rows in one transaction, taking no more after writeSlice, the cursor at the last written,
 // and says how many it wrote.
-func mendWrite(db *sql.DB, changed []mendRow) (int, error) {
+func mendWrite(db *sql.DB, changed []mendRow) (int, error) { return mendWriteTo(db, changed, 0) }
+
+// mendWriteTo is mendWrite with end, when not 0, as the cursor once every row is written: a batch's last write stores
+// the batch's end, so no lone cursor write follows it without a pause (publish review of v0.3.122).
+func mendWriteTo(db *sql.DB, changed []mendRow, end int64) (int, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	start, n := time.Now(), 0
-	for n < len(changed) && (n == 0 || time.Since(start) < 100*time.Millisecond) {
+	defer wrote(start)
+	for n < len(changed) && (n == 0 || time.Since(start) < writeSlice) {
 		r := changed[n]
 		// The text update fires event_au, which takes the old words out of both indexes (SPEC Q).
 		// Only the row as it was read: an id a concurrent import reused (no AUTOINCREMENT) holds another event.
@@ -360,7 +397,11 @@ func mendWrite(db *sql.DB, changed []mendRow) (int, error) {
 		}
 		n++
 	}
-	if _, err := tx.Exec(`update mend_state set cursor = ? where scope = 'event'`, changed[n-1].id); err != nil {
+	at := changed[n-1].id
+	if n == len(changed) && end != 0 {
+		at = end
+	}
+	if _, err := tx.Exec(`update mend_state set cursor = ? where scope = 'event'`, at); err != nil {
 		return 0, err
 	}
 	return n, tx.Commit()
