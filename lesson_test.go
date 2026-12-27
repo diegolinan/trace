@@ -189,12 +189,26 @@ func TestLessonRefusals(t *testing.T) {
 		t.Errorf("no folder: exit %d %q", code, errOut)
 	}
 	tkTrace(t, root, "lesson", "add", "-machine", "-text", "bash reads scripts lazily", "-evidence", "reads a script") // same text, other scope
-	tkTrace(t, root, "lesson", "add", "-text", "go is installed", "-evidence", "go version go1.27.0")                  // exactly 3 words is enough
+	// task 226: with two recorded, a replacement takes no room, so a third still goes in (Codex review of dd0e)
+	tkTrace(t, root, "lesson", "add", "-machine", "-text", "bash reads its scripts lazily", "-evidence", "reads a script", "-replaces", mutStr(t, tkStore(t, root), `select max(id) from lesson`))
+	tkTrace(t, root, "lesson", "add", "-text", "go is installed", "-evidence", "go version go1.27.0") // exactly 3 words is enough
 	if _, errOut, code := rdRun(t, root, "lesson", "add", "-text", "a fourth one in this session", "-evidence", "go version go1.27.0"); code == 0 || !strings.Contains(errOut, "3 lessons") {
 		t.Errorf("fourth: exit %d %q", code, errOut)
 	}
-	if got := mutStr(t, tkStore(t, root), `select count(*) from lesson`); got != "3" {
-		t.Errorf("%s lessons", got)
+	if got := mutStr(t, tkStore(t, root), `select count(*) from lesson where out_at is null`); got != "3" {
+		t.Errorf("%s lessons in force", got)
+	}
+	// task 226: a replacement corrects, it does not add, so the cap does not refuse it nor count it
+	id := mutStr(t, tkStore(t, root), `select max(id) from lesson`)
+	if out, errOut, code := rdRun(t, root, "lesson", "add", "-text", "go is installed and on the path", "-evidence", "go version go1.27.0", "-replaces", id); code != 0 {
+		t.Errorf("a replacement at the cap: exit %d %q %q", code, out, errOut)
+	}
+	if _, errOut, code := rdRun(t, root, "lesson", "add", "-text", "a fourth one after the fix", "-evidence", "go version go1.27.0"); code == 0 || !strings.Contains(errOut, "3 lessons") {
+		t.Errorf("a new one after a replacement: exit %d %q", code, errOut)
+	}
+	// and the evidence error says what a word is, JSON included, with one that passes
+	if _, errOut, _ := rdRun(t, root, "lesson", "add", "-text", "evidence too short here", "-evidence", `{"ok":1}`); !strings.Contains(errOut, "JSON") || !strings.Contains(errOut, "status ok count") {
+		t.Errorf("the evidence error does not explain words: %q", errOut)
 	}
 }
 
@@ -251,6 +265,33 @@ func lsClock(t *testing.T) func(days int) string {
 
 // SPEC L1, L4: a project lesson reaches sessions in its folder or inside it, never above it or beside it; a machine
 // lesson reaches every session; with roles a project lesson is also of its role, a machine lesson of every role.
+// Publish review of v0.3.119: with roles, the same project lesson in one folder is another role's own, not a duplicate.
+func TestLessonFreeByRole(t *testing.T) {
+	db := rzDB(t)
+	f := t.TempDir()
+	lessonRow(t, db, "a lesson of role a", false, f, "a", "", "2026-12-27T00:00:00Z", "")
+	old := cfg.Roles
+	t.Cleanup(func() { cfg.Roles = old })
+	cfg.Roles = []roleRule{{Name: "a"}, {Name: "b"}}
+	if err := lessonFree(db, lesson{text: "a lesson of role a", cwd: f, role: "b"}, ""); err != nil {
+		t.Errorf("another role refused: %v", err)
+	}
+	if err := lessonFree(db, lesson{text: "a lesson of role a", cwd: f, role: "a"}, ""); err == nil {
+		t.Error("the same role's duplicate taken")
+	}
+	// and the list says whose each is (publish review of v0.3.119)
+	if got := lessonScope(lesson{cwd: f, role: "a"}); !strings.HasSuffix(got, " role a") {
+		t.Errorf("scope with roles: %q", got)
+	}
+	cfg.Roles = nil
+	if err := lessonFree(db, lesson{text: "a lesson of role a", cwd: f, role: "b"}, ""); err == nil {
+		t.Error("without roles, a duplicate taken")
+	}
+	if got := lessonScope(lesson{cwd: f, role: "a"}); strings.HasSuffix(got, " role a") {
+		t.Errorf("scope without roles: %q", got)
+	}
+}
+
 func TestLessonScope(t *testing.T) {
 	rzNoRoles(t)
 	ago := lsClock(t)
@@ -285,11 +326,11 @@ func TestLessonScope(t *testing.T) {
 	}
 	// The same text is free in a folder inside or above the lesson's: only the same folder is the same scope.
 	for _, cwd := range []string{filepath.Join(f, "in"), base} {
-		if err := lessonFree(db, lesson{text: "Project lesson of SITE", cwd: cwd}, ""); err != nil {
+		if err := lessonFree(db, lesson{text: "Project lesson of SITE", cwd: cwd, role: "r1"}, ""); err != nil { // its role: only the folder differs
 			t.Errorf("%s: %v", cwd, err)
 		}
 	}
-	if err := lessonFree(db, lesson{text: "project lesson of site", cwd: f}, ""); err == nil {
+	if err := lessonFree(db, lesson{text: "project lesson of site", cwd: f, role: "r1"}, ""); err == nil { // its role: roles are on here
 		t.Error("same text, same folder: accepted")
 	}
 }

@@ -38,11 +38,15 @@ func lessonAdd(db *sql.DB, o opts, w io.Writer) error {
 	if said == "" {
 		return fmt.Errorf("no tool result of this session holds those words; nothing stored. No test run in the session, no lesson")
 	}
-	if err := lessonFree(db, l, o.replaces); err != nil {
-		return err
-	}
 	now := clockNow().UTC().Format(time.RFC3339)
 	return writeTx(db, w, func(w io.Writer) error {
+		// both under the write lock, so two adds at once cannot both pass them (Codex reviews)
+		if err := lessonFree(db, l, o.replaces); err != nil {
+			return err
+		}
+		if err := lessonCap(db, session, o.replaces); err != nil {
+			return err
+		}
 		res, err := db.Exec(`insert into lesson(text, evidence, event_id, machine, cwd, role, session_id, about, added_at)
 		values (?, ?, ?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from lesson where id = ?)), ?)`,
 			l.text, said, ev, l.machine, l.cwd, l.role, session, o.about, o.replaces, now)
@@ -57,7 +61,8 @@ func lessonFromFlags(o opts) (lesson, error) {
 		return lesson{}, usageError{fmt.Errorf(`lesson add needs -text "<the lesson>", at least 3 words; nothing stored`)}
 	}
 	if len(ruleWords(jsonSpaced(o.evidence))) < 3 {
-		return lesson{}, usageError{fmt.Errorf(`lesson add needs -evidence "<words of a tool result>", at least 3 words of one result; nothing stored`)}
+		// say what a word is, so a caller quoting JSON knows what to copy (task 226)
+		return lesson{}, usageError{fmt.Errorf(`lesson add needs -evidence "<words of a tool result>", at least 3 words of one result; a word is letters or digits between blanks, and in JSON " , : { } [ ] count as blanks, so from {"status":"ok","count":3} the evidence "status ok count" passes; nothing stored`)}
 	}
 	if re, err := regexp.Compile("(?i)" + o.about); o.about != "" && (err != nil || re.MatchString("")) {
 		return lesson{}, usageError{fmt.Errorf("-about %q must be a regexp that does not match the empty string; nothing stored", o.about)}
@@ -66,7 +71,7 @@ func lessonFromFlags(o opts) (lesson, error) {
 }
 
 // lessonCaller fills the lesson's folder and role from the calling session, which must be known, have a folder and
-// have recorded fewer than 3 lessons.
+// have a folder (the cap is lessonCap's, in the write).
 func lessonCaller(db *sql.DB, session string, l *lesson) error {
 	if db.QueryRow(`select coalesce(cwd, ''), coalesce(role, '') from session where id = ?`, session).Scan(&l.cwd, &l.role) != nil {
 		return fmt.Errorf("the calling session %q is unknown; nothing stored", known(session, storedID(session)))
@@ -74,9 +79,17 @@ func lessonCaller(db *sql.DB, session string, l *lesson) error {
 	if l.cwd == "" {
 		return fmt.Errorf("the folder of session %s is unknown; nothing stored", known(session, storedID(session)))
 	}
+	return nil
+}
+
+// lessonCap refuses a fourth lesson of a session; a replacement corrects one, so it neither meets the cap nor counts
+// (task 226). Run inside the write's transaction, so two adds at once cannot both pass it (Codex review).
+func lessonCap(db *sql.DB, session, replaces string) error {
 	var n int
-	db.QueryRow(`select count(*) from lesson where session_id = ?`, session).Scan(&n)
-	if n >= 3 {
+	if err := db.QueryRow(`select count(*) from lesson l where session_id = ? and not exists(select 1 from lesson o where o.replaced_by = l.id)`, session).Scan(&n); err != nil {
+		return err
+	}
+	if n >= 3 && replaces == "" {
 		return fmt.Errorf("this session has already recorded 3 lessons; nothing stored")
 	}
 	return nil
@@ -88,16 +101,17 @@ func lessonFree(db *sql.DB, l lesson, replaces string) error {
 	if replaces != "" && !inForce(db, "lesson", replaces) {
 		return fmt.Errorf("lesson %s is not in force; nothing stored", replaces)
 	}
-	rows, err := db.Query(`select coalesce(text, ''), coalesce(cwd, '') from lesson where out_at is null and machine = ? and id != ?`, l.machine, replaces)
+	rows, err := db.Query(`select coalesce(text, ''), coalesce(cwd, ''), coalesce(role, '') from lesson where out_at is null and machine = ? and id != ?`, l.machine, replaces)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	want := strings.Join(ruleWords(l.text), " ")
 	for rows.Next() {
-		var text, cwd string
-		rows.Scan(&text, &cwd)
-		if strings.Join(ruleWords(text), " ") == want && (l.machine || sameFolder(cwd, l.cwd)) {
+		var text, cwd, role string
+		rows.Scan(&text, &cwd, &role)
+		// a project lesson's scope is its folder and, with roles, its role, as lessonsInScope reads it (Codex review)
+		if strings.Join(ruleWords(text), " ") == want && (l.machine || sameFolder(cwd, l.cwd) && (len(cfg.Roles) == 0 || role == l.role)) {
 			return fmt.Errorf("that lesson is already in force here (trace lesson list); nothing stored")
 		}
 	}
@@ -112,7 +126,7 @@ func lessonList(db *sql.DB, o opts, w io.Writer) error {
 	if o.all {
 		where = "1"
 	}
-	rows, err := db.Query(`select id, added_at, ` + flagSQL("machine") + `, cwd, text, evidence, coalesce(about, ''), ` + replacedBySQL("l", "lesson") + `, out_at is not null, coalesce(out_at, '')
+	rows, err := db.Query(`select id, added_at, ` + flagSQL("machine") + `, cwd, coalesce(role, ''), text, evidence, coalesce(about, ''), ` + replacedBySQL("l", "lesson") + `, out_at is not null, coalesce(out_at, '')
 		from lesson l where ` + where + ` order by out_at is not null, id desc`)
 	if err != nil {
 		return err
@@ -124,7 +138,7 @@ func lessonList(db *sql.DB, o opts, w io.Writer) error {
 		var gone bool
 		var out string
 		var machine int
-		if rows.Scan(&l.id, &l.added, &machine, &l.cwd, &l.text, &l.evidence, &l.about, &by, &gone, &out) != nil || machine < 0 {
+		if rows.Scan(&l.id, &l.added, &machine, &l.cwd, &l.role, &l.text, &l.evidence, &l.about, &by, &gone, &out) != nil || machine < 0 {
 			fmt.Fprintln(w, "a lesson cannot be read") // never the driver's error: it can quote the value
 			continue
 		}
@@ -138,7 +152,11 @@ func lessonScope(l lesson) string {
 	if l.machine {
 		return "machine"
 	}
-	return "project " + known(redacted(l.cwd), storedPath(l.cwd)) // a path can hold a pasted token (Codex)
+	s := "project " + known(redacted(l.cwd), storedPath(l.cwd)) // a path can hold a pasted token (Codex)
+	if len(cfg.Roles) > 0 { // with roles, two roles may hold the same lesson in one folder: say whose (Codex)
+		s += " role " + known(redacted(l.role), storedRole(l.role))
+	}
+	return s
 }
 
 func aboutNote(about string) string {
