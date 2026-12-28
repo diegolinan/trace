@@ -523,18 +523,28 @@ func (d sshDest) files(rel string) (map[string]int64, error) {
 	// links are listed too, and named: a raw/ that is a link would else list no copies and a restore end without them
 	// (review 8d714db2)
 	// anything neither a folder nor a plain file (a link, a FIFO) is named too (review 8ea862b8)
-	if err := d.run(fmt.Sprintf("if [ -d %s ]; then find %s ! -type d ! -type f -exec printf 'LINK %%s\\n' {} + && find %s -type f -exec wc -c {} +; fi",
-		p, p, p), nil, &out); err != nil {
+	// LC_ALL=C: wc's total line says "total" in every locale (codex-review after f54cd70ee). A name with a newline is
+	// found by find itself and never given to wc, in the same walk, so one made meanwhile cannot slip between two: a
+	// split line could read as another name or as the total line (codex-review after 97ad1d428, 7a09eb364); NUL
+	// framing, to keep such names, is task 251's
+	if err := d.run(fmt.Sprintf("LC_ALL=C; export LC_ALL; if [ -d %s ]; then find %s \\( -name '*\n*' -exec printf 'NEWLINE\\n' \\; \\) -o "+
+		"\\( ! -type d ! -type f -exec printf 'LINK %%s\\n' {} + \\) -o \\( -type f -exec wc -c {} + \\); fi",
+		p, p), nil, &out); err != nil {
 		return nil, err
 	}
 	for _, line := range strings.Split(out.String(), "\n") {
+		if line == "NEWLINE" {
+			return nil, fmt.Errorf("%s: a file name in the backup has a line break, which TRACE cannot list yet", d.host)
+		}
 		if link, ok := strings.CutPrefix(line, "LINK "); ok {
 			return nil, fmt.Errorf("%s:%s is not a plain file or folder: %w", d.host, link, errLink)
 		}
 		// a line that is not "<size> <name>": a name with a newline split it; refused rather than a copy left out
 		// (review 146eb81f; such names are task 251's)
-		if n, _, _ := strings.Cut(strings.TrimLeft(line, " \t"), " "); line != "" {
-			if _, err := strconv.ParseInt(n, 10, 64); err != nil {
+		// GNU wc quotes such a name ('a'$'\n''b') instead, so a name not starting with the folder listed, other than
+		// the total line, is refused too (CI on Linux, v0.3.124)
+		if n, name, _ := strings.Cut(strings.TrimLeft(line, " \t"), " "); line != "" {
+			if _, err := strconv.ParseInt(n, 10, 64); err != nil || name != "total" && !strings.HasPrefix(name, d.base+"/") {
 				return nil, fmt.Errorf("%s: a file name in the backup cannot be read (%q)", d.host, line)
 			}
 		}

@@ -88,15 +88,19 @@ func TestSSHListingNamesAFIFO(t *testing.T) {
 }
 
 // Review 146eb81f: a remote file whose name holds a newline makes the ssh listing fail, not leave that copy out.
+// Codex-review after 97ad1d428: one whose second line reads as wc's total line ("0 total") too.
 func TestSSHListingRefusesANewlineName(t *testing.T) {
-	remote, _ := bkFake(t)
-	raw := filepath.Join(remote, "b", "host", "raw")
-	os.MkdirAll(raw, 0o755)
-	if err := os.WriteFile(filepath.Join(raw, "report\nfinal"), []byte("x"), 0o600); err != nil {
-		t.Skip("no newline in names here:", err)
-	}
-	if _, err := (sshDest{"backup.invalid", "b/host"}).files(""); err == nil {
-		t.Error("a listing with a split name was taken")
+	for _, name := range []string{"report\nfinal", "report\n0 total"} {
+		remote, _ := bkFake(t)
+		raw := filepath.Join(remote, "b", "host", "raw")
+		os.MkdirAll(raw, 0o755)
+		os.WriteFile(filepath.Join(raw, "report"), []byte("x"), 0o600)
+		if err := os.WriteFile(filepath.Join(raw, name), []byte("x"), 0o600); err != nil {
+			t.Skip("no newline in names here:", err)
+		}
+		if _, err := (sshDest{"backup.invalid", "b/host"}).files(""); err == nil {
+			t.Errorf("%q: a listing with a split name was taken", name)
+		}
 	}
 }
 
