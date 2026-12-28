@@ -26,6 +26,27 @@ type importer struct {
 	touched    map[string]struct{} // sessions that got events this run
 	unmapped   map[string]int      // row kinds no rule stores, counted so a new format shows up
 	beats      stamper             // the sessions' import files (SPEC Y1)
+	raw        *os.Root            // archiveDir opened once, at the first copy (task 237); closeRaw closes it
+}
+
+// rawRoot is the raw folder as a root, opened (and made, when missing) at the first copy of this import.
+func (im *importer) rawRoot() (*os.Root, error) {
+	if im.raw == nil {
+		r, err := openRaw(im.archiveDir)
+		if err != nil {
+			return nil, err
+		}
+		im.raw = r
+	}
+	return im.raw, nil
+}
+
+// closeRaw closes the raw folder's root when an import opened it.
+func (im *importer) closeRaw() {
+	if im.raw != nil {
+		im.raw.Close()
+		im.raw = nil
+	}
 }
 
 // transcriptFiles lists every session and subagent transcript in scope: project folders whose name
@@ -99,15 +120,24 @@ func inSessionDir(parts []string, dir string) bool { return len(parts) >= 3 && p
 // keepResults copies tool-results files into the raw folder once; they are written once and never change. A file
 // that fails does not stop the others (task 227): the errors come back joined, one per file.
 func keepResults(projectsDir, archive string, results []string) error {
-	if archive == "" {
+	if archive == "" || len(results) == 0 {
 		return nil
 	}
+	raw, err := openRaw(archive)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	src, err := os.OpenRoot(projectsDir) // a tool-results folder swapped for a link out of it is not read (task 237)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
 	var errs []error
 	for _, rel := range results {
-		dst := filepath.Join(archive, rel)
-		err := linkBelow(archive, dst)
+		err := linkBelow(archive, filepath.Join(archive, rel))
 		if err == nil {
-			err = keepResult(filepath.Join(projectsDir, rel), dst)
+			err = keepResult(src, raw, rel)
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -116,25 +146,25 @@ func keepResults(projectsDir, archive string, results []string) error {
 	return errors.Join(errs...)
 }
 
-// keepResult copies src to dst, unless src is gone or dst already has its size. A src that is a link is refused: its
-// target may be a file the user never meant to keep (Codex review of task 227).
-func keepResult(src, dst string) error {
-	st, err := os.Lstat(src)
-	if os.IsNotExist(err) {
+// keepResult copies rel from the projects folder src to the raw folder raw, unless it is gone or the copy is already
+// there whole. The source opens through openLeaf and is read from that handle: a link, a hard link or a FIFO is refused,
+// since its target may be a file the user never meant to keep (Codex reviews of task 227; task 237).
+func keepResult(src, raw *os.Root, rel string) error {
+	f, err := openLeaf(src, rel, os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil // deleted since the walk
 	} else if err != nil {
 		return err
-	} else if !st.Mode().IsRegular() {
-		return fmt.Errorf("%s: %w", src, errLink)
 	}
-	if d, err := os.Lstat(dst); err == nil && d.Mode().IsRegular() && d.Size() == st.Size() { // a link of the same size is no copy (Codex review)
-		return nil
-	}
-	b, err := os.ReadFile(src)
+	defer f.Close()
+	st, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	return writeWhole(dst, b)
+	if sameCopy(raw, rel, st.Size()) {
+		return nil
+	}
+	return writeWholeIn(raw, rel, f)
 }
 
 // errLink is a copy's place held by a link (on Windows any reparse point): never written through (task 173).
@@ -168,28 +198,6 @@ func linkBelow(root, dst string) error {
 	return nil
 }
 
-// writeWhole writes b to path through a temporary file, so path is never left half-written. The temporary file has a
-// name no file had (os.CreateTemp), so nothing there is deleted and nothing is written through a link (task 173);
-// the rename replaces a link at path, not its target.
-func writeWhole(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // a new name, so nothing there is deleted (review 9a371270)
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp) // gone after the rename; left only by a failure
-	_, err = f.Write(b)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
 
 // sessionFor names the session a transcript file belongs to and its role.
 // rawCopy matches a transcript's raw copy (archive): <session>.jsonl.gz, or a copy set aside when the transcript was
@@ -262,6 +270,23 @@ func (im *importer) readNew(tx *sql.Tx, host, path string, st os.FileInfo, row t
 	return im.record(tx, f, st, row, s, bad)
 }
 
+// copyRaw appends the span of src just read to its raw copy archived, through the raw folder's root, and returns the
+// copy's new length. src is the transcript as the import opened it, not its path opened again (review 165f8474).
+func (im *importer) copyRaw(archived string, src *os.File, s span, size int64) (int64, error) {
+	if err := linkBelow(im.archiveDir, archived); err != nil {
+		return 0, err
+	}
+	raw, err := im.rawRoot()
+	if err != nil {
+		return 0, err
+	}
+	rel, err := rawRel(im.archiveDir, archived)
+	if err != nil {
+		return 0, err
+	}
+	return archiveFrom(raw, rel, src, s, size, im.keepLine(src.Name()))
+}
+
 // record copies the span just read to the raw folder and stores how far the file has been read.
 func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcriptRow, s span, bad int) error {
 	archived, archBytes := "", row.archBytes
@@ -270,17 +295,10 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 	}
 	if (s.end > s.from || s.restart) && im.archiveDir != "" { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
 		archived = archivePath(im.archiveDir, f.Name())
-		if err := linkBelow(im.archiveDir, archived); err != nil {
+		var err error
+		if archBytes, err = im.copyRaw(archived, f, s, archBytes); err != nil {
 			return err
 		}
-		if err := archive(archived, f.Name(), s, archBytes, im.keepLine(f.Name())); err != nil {
-			return err
-		}
-		a, err := os.Stat(archived)
-		if err != nil {
-			return err
-		}
-		archBytes = a.Size()
 	}
 	_, err := tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = bad_lines + ?, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null where id = ?",
 		st.Size(), st.ModTime().UTC().Format(time.RFC3339), s.end, tailHash(f, s.end), bad, archived, archBytes, row.id)
@@ -707,28 +725,30 @@ func putAnchors(tx *sql.Tx, id int64, text, kind, toolName, speaker string) erro
 	return nil
 }
 
-// archive appends the span of path just read to its raw copy dst as a new gzip member (gunzip reads
+// archiveFrom appends the span of src just read to its raw copy dst as a new gzip member (gunzip reads
 // concatenated members as one stream). It first cuts the copy back to size, the length recorded with the
 // last committed import, so a member left half-written by a killed run is dropped instead of breaking every
-// later read.
-func archive(dst, path string, s span, size int64, keep func([]byte) bool) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+// later read. dst is relative to the raw folder raw, through which every write goes (task 237); it returns the
+// copy's new length.
+func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, keep func([]byte) bool) (int64, error) {
+	if err := raw.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return 0, err
 	}
 	if s.restart {
-		if err := keepReplaced(dst); err != nil {
-			return err
+		if err := keepReplaced(raw, dst); err != nil {
+			return 0, err
 		}
 	}
 	if s.from == 0 { // a read from the start, as every rewrite is, starts the copy over
 		size = 0
 	} else if size < 0 { // a copy of unknown length (-1) is set aside whole, as a rewrite's is, and a new one started
-		if err := keepReplaced(dst); err != nil { // (SPEC I7a): neither cut nor appended to, so its history stays
-			return err
+		if err := keepReplaced(raw, dst); err != nil { // (SPEC I7a): neither cut nor appended to, so its history stays
+			return 0, err
 		}
 		size = 0
 	}
-	return appendMember(dst, path, s.from, s.end, size, keep)
+	beforeRawWrite(dst)
+	return appendMember(raw, dst, src, s.from, s.end, size, keep)
 }
 
 // archivePath is where path's raw copy goes: the same place under archiveDir as under the projects folder, a
@@ -750,9 +770,9 @@ func archivePath(archiveDir, path string) string {
 }
 
 // keepReplaced moves the copy of a transcript that was rewritten (possibly losing history, #104123) beside the new
-// one, named by when it was replaced.
-func keepReplaced(dst string) error {
-	if st, err := os.Lstat(dst); os.IsNotExist(err) { // Lstat: a link there, even a broken one, is not a copy
+// one, named by when it was replaced; dst is relative to the raw folder raw.
+func keepReplaced(raw *os.Root, dst string) error {
+	if st, err := raw.Lstat(dst); os.IsNotExist(err) { // Lstat: a link there, even a broken one, is not a copy
 		return nil
 	} else if err != nil { // unknown, not absent: never cut a copy that may be there
 		return err
@@ -762,38 +782,91 @@ func keepReplaced(dst string) error {
 	name := strings.TrimSuffix(dst, ".gz") + ".replaced-" + time.Now().UTC().Format("20060102T150405")
 	aside := name + ".gz"
 	for n := 2; ; n++ { // never over a copy set aside before in the same second: a rename would replace it
-		if _, err := os.Lstat(aside); os.IsNotExist(err) { // a broken link there takes the name too
+		if _, err := raw.Lstat(aside); os.IsNotExist(err) { // a broken link there takes the name too
 			break
 		} else if err != nil {
 			return err
 		}
 		aside = fmt.Sprintf("%s-%d.gz", name, n)
 	}
-	return os.Rename(dst, aside)
+	return raw.Rename(dst, aside)
 }
 
-// appendMember cuts dst back to size, then appends path's bytes from from to end as one gzip member.
-func appendMember(dst, path string, from, end, size int64, keep func([]byte) bool) error {
-	out, err := openCopy(dst)
-	if err != nil {
-		return err
+// appendMember cuts dst (relative to the raw folder raw) back to size, then appends path's bytes from from to end as
+// one gzip member, and returns the copy's new length. The copy opens through openLeaf: never a link, a hard link or a
+// FIFO, and checked before it is cut (task 237).
+func appendMember(raw *os.Root, dst string, src io.ReaderAt, from, end, size int64, keep func([]byte) bool) (int64, error) {
+	if size == 0 { // a new copy: whole or not at all, and nothing removed on a failure (review df4359e7)
+		return newMember(raw, dst, src, from, end, keep)
 	}
-	defer out.Close()
+	out, err := openLeaf(raw, dst, os.O_WRONLY) // a copy recorded but gone is an error, not a new empty one (review 5306b95d)
+	if err != nil {
+		return 0, err
+	}
+	// a copy shorter than recorded lost bytes since: cutting would pad it with zeros under a new member (review 165f8474)
+	if st, err := out.Stat(); err != nil {
+		out.Close()
+		return 0, err
+	} else if st.Size() < size {
+		out.Close()
+		return 0, fmt.Errorf("%s is %d bytes, shorter than the %d recorded; not appended to", dst, st.Size(), size)
+	}
+	n, err := writeMember(out, src, from, end, size, keep)
+	if err != nil {
+		out.Truncate(size) // no half member left until the next import cuts it (review a4ea0c18)
+		out.Close()
+		return 0, fmt.Errorf("%s: %w", dst, err)
+	}
+	if err := out.Close(); err != nil { // a write the disk refuses only at close is no copy (review a4ea0c18)
+		return 0, err
+	}
+	return n, nil
+}
+
+// writeMember cuts out back to size and writes there the span of src from from to end as one gzip member, and returns
+// out's new length.
+func writeMember(out *os.File, src io.ReaderAt, from, end, size int64, keep func([]byte) bool) (int64, error) {
 	if err := out.Truncate(size); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := out.Seek(size, io.SeekStart); err != nil {
+		return 0, err
+	}
+	if err := gzipSpan(out, src, from, end, keep); err != nil {
+		return 0, err
+	}
+	return out.Seek(0, io.SeekCurrent)
+}
+
+// newMember writes the span of src from from to end as the first member of a new copy dst, through writeWholeIn: a
+// temporary file renamed over dst once whole, so a failure leaves neither an empty copy a backup would send nor a
+// removal of whatever another process put at dst. It returns the copy's length.
+func newMember(raw *os.Root, dst string, src io.ReaderAt, from, end int64, keep func([]byte) bool) (int64, error) {
+	// a link there is refused as one (task 173); one swapped in after this is replaced by the rename, never written through
+	if st, err := raw.Lstat(dst); err == nil && !st.Mode().IsRegular() {
+		return 0, fmt.Errorf("%s: %w", dst, errLink)
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close() // a write that fails first ends the writer too
+	go func() { pw.CloseWithError(gzipSpan(pw, src, from, end, keep)) }()
+	in := &countReader{r: pr}
+	if err := writeWholeIn(raw, dst, in); err != nil {
+		return 0, fmt.Errorf("%s: %w", dst, err)
+	}
+	return in.n, nil
+}
+
+// gzipSpan writes the span of src from from to end to w as one gzip member: the span from the transcript as the import
+// read it, so a shorter one now is no copy of what was read (review 165f8474). The same bytes overwritten in place
+// meanwhile are not detected: a known limit agreed with Codex (SPEC I8a, review 5306b95d), not hashed on purpose.
+func gzipSpan(w io.Writer, src io.ReaderAt, from, end int64, keep func([]byte) bool) error {
+	in := &countReader{r: io.NewSectionReader(src, from, end-from)}
+	zw := gzip.NewWriter(w)
+	if err := copyLines(zw, in, keep); err != nil {
 		return err
 	}
-	src, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	src.Seek(from, io.SeekStart)
-	zw := gzip.NewWriter(out)
-	if err := copyLines(zw, io.LimitReader(src, end-from), keep); err != nil {
-		return err
+	if in.n != end-from {
+		return fmt.Errorf("%d bytes of the %d read could be copied; the transcript changed", in.n, end-from)
 	}
 	return zw.Close()
 }

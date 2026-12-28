@@ -535,11 +535,55 @@ the project folder; nothing ran, and nothing said so.
   (its target may be a file never meant to be kept), an error reading it other than "gone" is reported, and a link
   of its size where its copy goes is not taken for the copy (tests `TestResultSourceLinkRefused`,
   `TestResultCopyNotSkippedForALinkOfItsSize`), and `restore -from` writes through a temporary file
-  of a new name, as a tool result's copy does (test `TestRestoreRawNeverWritesThroughALink`). Known limit: the
-  folders are checked before the write, so a link swapped in between is followed; this assumes nobody replaces
-  archive folders while an import or a `restore -from` runs. A copy's place that is a hard link (more than one link to the file, or a count
-  not read) is refused too, before anything is cut, so the other name keeps its bytes (Codex, review 8aa57f6e; test
-  `TestCopyRefusesAHardLink`, run on Windows and macOS; 0 of 10,205 raw copies in this computer's archives had one).
+  of a new name, as a tool result's copy does (test `TestRestoreRawNeverWritesThroughALink`). A copy's place that is a
+  hard link (more than one link to the file) is refused too, before anything is cut, so the other name keeps its
+  bytes (Codex, review 8aa57f6e; test `TestCopyRefusesAHardLink`, run on Windows and macOS; 0 of 10,205 raw copies in
+  this computer's archives had one).
+  Since task 237 the check before the write is no longer the fence: every write under the raw folder (a copy, an
+  append, a copy set aside, a temporary file, a folder, a rename; import and `restore -from`) goes through one
+  `os.Root` opened at it, so a folder swapped for a link to somewhere else between the check and the write fails the
+  write and nothing lands outside (test `TestRawWriteSwapAfterTheCheck`); the check stays, to name the link. The copy
+  itself opens without following and without waiting (Unix: the folder through the root, then `openat` with
+  `O_NOFOLLOW|O_NONBLOCK`; Windows: `FILE_FLAG_OPEN_REPARSE_POINT`, so the point itself opens and is refused) and must
+  be a regular file with one link: a FIFO is refused at once, with or without a reader (task 234; test
+  `TestFIFONeverWaitedOn`), and a hard link of a result's size is not taken for its copy (test
+  `TestResultCopyNotSkippedForAHardLinkOfItsSize`). That one-link rule is for a copy appended to; a new copy (a first
+  import, a rewrite) is written to a temporary file and renamed over its name, which replaces a hard link's name and
+  never writes through it, so the other name keeps its bytes (agreed with Codex, review 7bf21e67); a symlink or
+  junction there is still refused. `backup` sends a raw copy only as a plain file with one link, opened the same way:
+  a link or a hard link in the raw folder is never sent, since what it names may be a file never meant to leave; the
+  backup fails naming it (tests `TestBackupSkipsALinkInRaw`, `TestBackupRefusesAHardLinkInRaw`); `backup_also`
+  folders, the user's own, are mirrored as they are. A tool result is read the same way through a root at the projects
+  folder: one under a `tool-results` folder linked outside it is not read (test `TestResultSourceFolderLinkedOutside`).
+  A raw folder not there yet is made (test `TestRawFolderMadeWhenMissing`); `restore -from` that meets a link stops
+  before it writes the store, so no store says the restore is done (test `TestRestoreStopsBeforeTheStore`). Known
+  limit (Diego, #169, option A): inside the raw folder, a link from one of its folders to another of its folders is
+  still followed (on Unix; Windows refuses every junction): `os.Root` keeps writes in, not in place. A tool result's
+  or a restored copy is private (0600, as before); the folder a copy goes in opens as a folder without waiting (a FIFO
+  there is refused); a copy shorter than the length recorded is neither cut (which would pad it with zeros) nor
+  appended to; and the span copied is read from the transcript the import opened, not its path opened again, and must
+  be whole, so a transcript replaced or shortened meanwhile gives no copy and no checkpoint (Codex, review 165f8474;
+  tests `TestRawCopyShortAndPrivate`, `TestFIFOFolderNeverWaitedOn`). A copy opened to add to is made private first
+  (0600), one recorded but gone is an error, not a new empty file a backup would take, a member that fails is cut back
+  off, and a close the disk refuses is an error (reviews a4ea0c18, 5306b95d). Known limit (agreed with Codex, review
+  5306b95d): TRACE assumes the bytes of a transcript it has read stay as they were until its import ends. A file
+  overwritten in place in that time, still at least as long as what was read, gives a raw copy of the new bytes beside
+  events of the old ones, and the tail hash, taken after the copy, records the new bytes, so the next import does not
+  see it. Nothing leaves the raw folder. No writer known to TRACE does this (Claude Code appends, and its rewrites are
+  read whole again); hashing what the parser read would cost every import, so it waits for such a writer. A new copy is
+  written to a temporary file and renamed into place once whole, so a failure leaves no empty copy and removes nothing
+  (reviews 1500e706, df4359e7). Known limit (agreed with Codex, review
+  1500e706): the scope filters the paths found; a source folder replaced after they are found by a relative link that
+  resolves inside `~/.claude/projects` can make TRACE keep a file of the same name from a project out of scope. Who can
+  make that swap can write the file there directly; only a process that may write the session's folder but not read
+  the other project would gain from it, and such a sandbox is not in TRACE's threat model. The copies are 0600; the
+  raw folders stay 0755. Known limit (agreed with Codex, review c2163d9c; as before task 237): a raw folder needs one
+  writer at a time, during an import and during `restore -from` alike. The import lock is per store (`<db>.lock`), so two stores sharing one raw folder are not
+  coordinated, and a process creating the `.replaced-<stamp>.gz` name a rewrite picked, between its check and its
+  rename, loses that file; one that removes a temporary copy while it is written and puts another file at its name has
+  that file renamed into place instead (review f2ebcce7). Revisit if a shared raw folder is ever supported. A raw
+  folder that is itself a link (or junction) is backed up through it, and a folder below it swapped for a link out of
+  it after the listing is not read (test `TestBackupRawFolderLinkAndSwapBelow`).
   Tests: `TestCopyNeverWrittenThroughALink`, `TestCopyWhereAFolderLinkIsRefused`, `TestResultCopyTmpNeverWrittenThroughALink`,
   `TestCopyBelowALinkedFolderIsRefused` (Windows junctions, macOS symlinks).
 - **I9.** A prompt in a Claude Code session a program started (entrypoint `sdk-*` or `mcp`) was written by that

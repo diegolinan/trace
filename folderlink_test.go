@@ -73,7 +73,9 @@ func TestResultCopyNotSkippedForALinkOfItsSize(t *testing.T) {
 	if err := os.Symlink(other, dst); err != nil {
 		t.Skip("no file symlinks here:", err)
 	}
-	if err := keepResult(src, dst); err != nil {
+	srcRoot, rel := rawAt(t, src)
+	raw, _ := rawAt(t, dst)
+	if err := keepResult(srcRoot, raw, rel); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := os.Lstat(dst); err != nil || !st.Mode().IsRegular() {

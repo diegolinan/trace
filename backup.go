@@ -109,6 +109,24 @@ func homeRelative(p string) string {
 	return p
 }
 
+// openSent opens local to send it as rel. A raw copy opens through openLeaf: a link or a hard link there is refused,
+// never sent, since what it names may be a file never meant to leave (review 7bf21e67); the store copy and a
+// backup_also folder, the user's own, open as they are.
+func openSent(rel, local string) (*os.File, error) {
+	if !strings.HasPrefix(rel, "raw/") {
+		return os.Open(local)
+	}
+	sub := filepath.FromSlash(strings.TrimPrefix(rel, "raw/"))
+	// the raw folder as listed: a folder below it swapped for a link out of it is not opened as a root (review
+	// f2ebcce7); "-archive ." lists paths with no folder before them (review 8746cfae)
+	root, err := os.OpenRoot(cmp.Or(strings.TrimSuffix(local, sub), "."))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return openLeaf(root, sub, os.O_RDONLY)
+}
+
 // folderDest is a host folder on a disk this machine sees.
 type folderDest string
 
@@ -117,7 +135,7 @@ func (d folderDest) put(rel, local string, size int64) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	in, err := os.Open(local)
+	in, err := openSent(rel, local)
 	if err != nil {
 		return err
 	}
@@ -204,7 +222,7 @@ func (d sshDest) at(rel string) string { return path.Join(d.base, rel) }
 // put sends the file on stdin into rel.part and renames it only when it holds exactly size bytes.
 // shortcut: one connection per file, slow on a first run over many raw files; batch them if that bites.
 func (d sshDest) put(rel, local string, size int64) error {
-	f, err := os.Open(local)
+	f, err := openSent(rel, local)
 	if err != nil {
 		return err
 	}
@@ -402,12 +420,21 @@ func mirrorList(raw string) (map[string]listed, error) {
 }
 
 // listFiles lists the files under folder by their path under prefix, with their size and time now. A missing folder
-// lists nothing.
+// lists nothing. Under raw/ only plain files: a link there is not sent, since its target may be a file never meant to
+// leave (review 7bf21e67); a backup_also folder is the user's own and stays mirrored as it was.
 func listFiles(folder, prefix string) (map[string]listed, error) {
 	m := map[string]listed{}
-	err := filepath.WalkDir(folder, func(p string, e fs.DirEntry, err error) error {
+	if folder == "" { // no raw copies (-archive ""): never the filesystem's root (review d2161504)
+		return m, nil
+	}
+	// the folder itself may be a link (a junction too), on purpose: a trailing separator walks through it, while links
+	// below it are not followed (review f2ebcce7)
+	err := filepath.WalkDir(folder+string(filepath.Separator), func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return ignoreMissing(err)
+		}
+		if prefix == "raw" && !e.Type().IsRegular() {
+			return nil
 		}
 		info, err := e.Info()
 		if err == nil {
@@ -551,14 +578,8 @@ func restoreFrom(o opts) error {
 		return err
 	}
 	raw := matching(all, func(p string) bool { return strings.HasPrefix(p, "raw/") })
-	for _, rel := range raw {
-		dst := filepath.Join(o.archive, filepath.FromSlash(strings.TrimPrefix(rel, "raw/")))
-		if err := linkBelow(o.archive, dst); err != nil { // never a copy outside the archive (task 227)
-			return err
-		}
-		if err := fetchFile(d, rel, dst); err != nil {
-			return err
-		}
+	if err := restoreRaw(d, raw, o.archive); err != nil {
+		return err
 	}
 	if _, err := fetchStore(d, all, o.dbPath); err != nil { // last: a store there means the restore is done
 		return err
@@ -566,6 +587,30 @@ func restoreFrom(o opts) error {
 	fmt.Printf("restored %s and %d raw copies into %s; folders of backup_also stay at %s/also.\n"+
 		"next: trace install -host claude-code -home %q (it asks the name and scope again: config.json is not in the copy), then trace search to check\n",
 		o.dbPath, len(raw), o.archive, o.from, o.home)
+	return nil
+}
+
+// restoreRaw fetches the backup's raw copies (raw/<path>) into archive, every one written through one root opened at
+// it, so none lands outside (tasks 227, 237); it stops at the first that fails.
+func restoreRaw(d dest, raw []string, archive string) error {
+	if len(raw) == 0 {
+		return nil // a store-only backup, -archive "" included, opens no raw folder (review d2161504)
+	}
+	root, err := openRaw(archive)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, rel := range raw {
+		dst := filepath.Join(archive, filepath.FromSlash(strings.TrimPrefix(rel, "raw/")))
+		if err := linkBelow(archive, dst); err != nil { // also refuses a name that climbs out; names a link already there
+			return err
+		}
+		in, _ := rawRel(archive, dst) // below archive: linkBelow checked it
+		if err := fetchFile(d, rel, root, in); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -578,11 +623,12 @@ func splitFrom(from string) (string, string) {
 	return from[:i], from[i+1:]
 }
 
-func fetchFile(d dest, rel, dst string) error {
+// fetchFile copies rel from the backup d to dst under the raw folder root, whole or not at all.
+func fetchFile(d dest, rel string, root *os.Root, dst string) error {
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(d.get(rel, pw)) }()
 	defer pr.Close()
-	return writeVia(dst, pr)
+	return writeWholeIn(root, dst, pr)
 }
 
 // spawnBackup starts a detached trace backup with the hook's own flags. A variable so tests do not start the test

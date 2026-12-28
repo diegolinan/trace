@@ -9,33 +9,39 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openCopy opens a raw copy to write, made if missing, never through a reparse point at path itself (a symlink, a
-// junction): it opens the point, not what it names, and refuses it (task 173).
-func openCopy(path string) (*os.File, error) {
-	p, err := windows.UTF16PtrFromString(path)
+// openLeaf opens rel under root with flag (os.O_RDONLY, os.O_WRONLY, os.O_WRONLY|os.O_CREATE), never through a reparse
+// point at rel itself (a symlink, a junction): os.Root passes FILE_FLAG_OPEN_REPARSE_POINT on, so the point itself opens
+// and is refused (spike, 2026-12-27; task 237). The handle must be a regular file with one link: cutting a hard link
+// would cut another file (review 8aa57f6e). Windows has no FIFO in a folder.
+func openLeaf(root *os.Root, rel string, flag int) (*os.File, error) {
+	f, err := root.OpenFile(rel, flag|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0o600)
 	if err != nil {
+		// a junction at rel opens as a folder and fails so: say it is a link (Go reads a junction as irregular)
+		if st, lerr := root.Lstat(rel); lerr == nil && st.Mode().Type() != 0 && !st.IsDir() {
+			return nil, fmt.Errorf("%s: %w", rel, errLink)
+		}
 		return nil, err
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	if err := plainFile(f, rel); err != nil {
+		f.Close()
+		return nil, err
 	}
+	return f, nil
+}
+
+// plainFile says why the handle f opened for rel is not a plain file with one link, or nil when it is.
+func plainFile(f *os.File, rel string) error {
 	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		windows.CloseHandle(h)
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return &os.PathError{Op: "open", Path: rel, Err: err}
 	}
 	switch {
 	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
-		windows.CloseHandle(h)
-		return nil, fmt.Errorf("%s: %w", path, errLink)
+		return fmt.Errorf("%s: %w", rel, errLink)
 	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
-		windows.CloseHandle(h)
-		return nil, fmt.Errorf("%s is a folder, not a raw copy", path)
-	case info.NumberOfLinks > 1: // a hard link: cutting it would cut another file (review 8aa57f6e)
-		windows.CloseHandle(h)
-		return nil, fmt.Errorf("%s: a hard link: %w", path, errLink)
+		return fmt.Errorf("%s is a folder, not a raw copy", rel)
+	case info.NumberOfLinks > 1:
+		return fmt.Errorf("%s: a hard link: %w", rel, errLink)
 	}
-	return os.NewFile(uintptr(h), path), nil
+	return nil
 }

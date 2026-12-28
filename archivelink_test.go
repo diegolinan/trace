@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -29,7 +30,8 @@ func TestCopyNeverWrittenThroughALink(t *testing.T) {
 		}
 		src := filepath.Join(dir, "s1.jsonl")
 		os.WriteFile(src, []byte("{\"a\":1}\n{\"b\":2}\n"), 0o644)
-		if err := archive(dst, src, c.s, c.size, func([]byte) bool { return true }); !errors.Is(err, errLink) {
+		raw, rel := rawAt(t, dst)
+		if _, err := archive(raw, rel, src, c.s, c.size, func([]byte) bool { return true }); !errors.Is(err, errLink) {
 			t.Errorf("%s: %v, want a link refused", c.name, err)
 		}
 		if b, _ := os.ReadFile(victim); string(b) != "keep these bytes" {
@@ -48,7 +50,8 @@ func TestCopyWhereAFolderLinkIsRefused(t *testing.T) {
 	folderLink(t, folder, dst)
 	src := filepath.Join(dir, "s1.jsonl")
 	os.WriteFile(src, []byte("{\"a\":1}\n"), 0o644)
-	if err := archive(dst, src, span{from: 0, end: 8}, 0, func([]byte) bool { return true }); !errors.Is(err, errLink) {
+	raw, rel := rawAt(t, dst)
+	if _, err := archive(raw, rel, src, span{from: 0, end: 8}, 0, func([]byte) bool { return true }); !errors.Is(err, errLink) {
 		t.Errorf("%v, want a link refused", err)
 	}
 	if es, _ := os.ReadDir(folder); len(es) != 0 {
@@ -69,7 +72,8 @@ func TestResultCopyTmpNeverWrittenThroughALink(t *testing.T) {
 		folderLink(t, folder, dst+".tmp")
 		victim = ""
 	}
-	if err := writeWhole(dst, []byte("the result")); err != nil {
+	raw, rel := rawAt(t, dst)
+	if err := writeWholeIn(raw, rel, strings.NewReader("the result")); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dst); string(b) != "the result" {
@@ -90,7 +94,8 @@ func TestCopyAppendsItsSpanOnly(t *testing.T) {
 	src := filepath.Join(dir, "s1.jsonl")
 	os.WriteFile(src, []byte("{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n"), 0o644)
 	dst := filepath.Join(dir, "raw", "s1.jsonl.gz")
-	if err := archive(dst, src, span{from: 8, end: 16}, 0, nil); err != nil {
+	raw, rel := rawAt(t, dst)
+	if _, err := archive(raw, rel, src, span{from: 8, end: 16}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Open(dst)

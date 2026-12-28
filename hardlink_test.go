@@ -17,14 +17,35 @@ func TestCopyRefusesAHardLink(t *testing.T) {
 	if err := os.Link(other, dst); err != nil {
 		t.Skip("no hard links here:", err)
 	}
-	f, err := openCopy(dst)
+	raw, rel := rawAt(t, dst)
+	f, err := openLeaf(raw, rel, os.O_WRONLY|os.O_CREATE)
 	if err == nil {
 		f.Close()
 	}
 	if !errors.Is(err, errLink) {
-		t.Errorf("openCopy on a hard link: %v", err)
+		t.Errorf("openLeaf on a hard link: %v", err)
 	}
 	if b, _ := os.ReadFile(other); string(b) != "someone else's bytes" {
 		t.Errorf("the other file became %q", b)
+	}
+}
+
+// Review 7bf21e67: a hard link in the raw folder is not sent by backup: what it names may be a file never meant to
+// leave. The backup fails naming it, and nothing lands at the destination.
+func TestBackupRefusesAHardLinkInRaw(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "private.txt")
+	os.WriteFile(private, []byte("never sent"), 0o600)
+	local := filepath.Join(dir, "raw", "s.jsonl.gz")
+	os.MkdirAll(filepath.Dir(local), 0o755)
+	if err := os.Link(private, local); err != nil {
+		t.Skip("no hard links here:", err)
+	}
+	to := filepath.Join(dir, "backup")
+	if err := folderDest(to).put("raw/s.jsonl.gz", local, 10); !errors.Is(err, errLink) {
+		t.Errorf("%v, want the hard link refused", err)
+	}
+	if _, err := os.Stat(filepath.Join(to, "raw", "s.jsonl.gz")); !os.IsNotExist(err) {
+		t.Errorf("sent: %v", err)
 	}
 }

@@ -18,10 +18,11 @@ func TestCopyOfUnknownLengthKeepsItsHistory(t *testing.T) {
 	}
 	dst := filepath.Join(dir, "raw", "s1.jsonl.gz")
 	keep := func([]byte) bool { return true }
-	if err := archive(dst, src, span{from: 0, end: 8}, 0, keep); err != nil { // the first line, archived long ago
+	raw, rel := rawAt(t, dst)
+	if _, err := archive(raw, rel, src, span{from: 0, end: 8}, 0, keep); err != nil { // the first line, archived long ago
 		t.Fatal(err)
 	}
-	if err := archive(dst, src, span{from: 8, end: 16}, -1, keep); err != nil { // the next read, its length unknown
+	if _, err := archive(raw, rel, src, span{from: 8, end: 16}, -1, keep); err != nil { // the next read, its length unknown
 		t.Fatal(err)
 	}
 	if got := gunzipAll(t, dst); got != "{\"b\":2}\n" {
@@ -35,7 +36,7 @@ func TestCopyOfUnknownLengthKeepsItsHistory(t *testing.T) {
 	if err := os.WriteFile(dst, []byte("half a gzip member"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := archive(dst, src, span{from: 8, end: 16}, 0, keep); err != nil {
+	if _, err := archive(raw, rel, src, span{from: 8, end: 16}, 0, keep); err != nil {
 		t.Fatal(err)
 	}
 	if got := gunzipAll(t, dst); got != "{\"b\":2}\n" {
@@ -71,11 +72,12 @@ func TestImportKeepsACopyTheBackfillFoundMissing(t *testing.T) {
 func TestSetAsideTwiceInOneSecondKeepsBoth(t *testing.T) {
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "s1.jsonl.gz")
+	raw, rel := rawAt(t, dst)
 	for _, b := range []string{"first", "second"} {
 		if err := os.WriteFile(dst, []byte(b), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := keepReplaced(dst); err != nil {
+		if err := keepReplaced(raw, rel); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,7 +102,7 @@ func TestFolderWhereACopyGoesIsNotMoved(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dst, "inside"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := keepReplaced(dst); err == nil {
+	if err := keepReplaced(rawAt(t, dst)); err == nil {
 		t.Error("a folder was taken for a raw copy")
 	}
 	if _, err := os.Stat(filepath.Join(dst, "inside")); err != nil {
@@ -120,7 +122,8 @@ func TestLinkWhereACopyGoesIsNotFollowed(t *testing.T) {
 	if err := os.WriteFile(src, []byte("{\"a\":1}\n{\"b\":2}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := archive(dst, src, span{from: 8, end: 16}, -1, func([]byte) bool { return true }); err == nil {
+	raw, rel := rawAt(t, dst)
+	if _, err := archive(raw, rel, src, span{from: 8, end: 16}, -1, func([]byte) bool { return true }); err == nil {
 		t.Error("a broken link was taken for a raw copy")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {

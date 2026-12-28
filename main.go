@@ -750,6 +750,7 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 	runID, _ := res.LastInsertId()
 	im := &importer{db: db, archiveDir: archive, scope: scope, touched: map[string]struct{}{}, unmapped: map[string]int{},
 		beats: newStamper(activeHome, time.Now())}
+	defer im.closeRaw()
 	files, errs := im.importClaude(projects, history, archive, scope)
 	if codex != "" {
 		cf, cerrs := im.importAllCodex(codex)
@@ -786,8 +787,12 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 	}
 	var errs []string
 	if err := keepResults(projects, archive, results); err != nil {
-		for _, e := range err.(interface{ Unwrap() []error }).Unwrap() { // errors.Join: one failure per file
-			errs = append(errs, shown(e))
+		if joined, ok := err.(interface{ Unwrap() []error }); ok { // errors.Join: one failure per file
+			for _, e := range joined.Unwrap() {
+				errs = append(errs, shown(e))
+			}
+		} else { // a folder that could not be opened: one error, not a crash (review a6380951)
+			errs = append(errs, shown(err))
 		}
 	}
 	errs = append(errs, im.importTranscripts(files, history)...)
