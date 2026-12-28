@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -37,25 +42,83 @@ var beforeRawWrite = func(rel string) {}
 // already there is not written through), renamed over rel at the end, so rel is never left half-written and a link at
 // rel is replaced, not its target. A failure leaves no temporary file.
 func writeWholeIn(root *os.Root, rel string, r io.Reader) error {
+	tmp, err := stageIn(root, rel, r)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp) // gone after the rename; left only by a failure
+	return root.Rename(tmp, rel)
+}
+
+// writeNewIn writes r to rel under root as writeWholeIn does, but never replaces what is at rel, even a file made
+// there after any check: the whole temporary file is linked to rel, which fails if rel exists (task 252). A file there
+// with the same bytes is kept as it is; one with other bytes, or a link, is an error naming name. A file system without
+// hard links (FAT, exFAT) fails here: a fallback would leave a half-written rel (advise trace-252).
+func writeNewIn(root *os.Root, rel, name string, r io.Reader) error {
+	tmp, err := stageIn(root, rel, r)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp) // gone once linked or refused; left only by a failure
+	if err = root.Link(tmp, rel); errors.Is(err, fs.ErrExist) {
+		if err = sameBytes(root, tmp, rel); errors.Is(err, errLink) {
+			// a second name may be a staging file a killed restore left, or the user's own hard link: nothing proves
+			// which, so nothing is removed (Codex reviews 146b2ca9, 06ea799a)
+			return fmt.Errorf("%s is already in the raw folder with a second name: %w; if a restore was cut short, remove the .trace-*.tmp file beside it that is the same file, then restore again", name, err)
+		}
+		if err != nil {
+			return fmt.Errorf("%s is already in the raw folder and not replaced: %w", name, err)
+		}
+	} else if err != nil {
+		return err
+	}
+	return root.Remove(tmp) // checked: left, it would give rel a second link, which TRACE refuses (sameCopy)
+}
+
+// sameBytes is nil when rel, opened as a plain file (openLeaf), holds what tmp holds: their SHA-256, streamed, so a
+// large file is never held whole.
+func sameBytes(root *os.Root, tmp, rel string) error {
+	a, err := root.Open(tmp)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	b, err := openLeaf(root, rel, os.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer b.Close()
+	ha, hb := sha256.New(), sha256.New()
+	_, erra := io.Copy(ha, a)
+	_, errb := io.Copy(hb, b)
+	if err := errors.Join(erra, errb); err != nil {
+		return err
+	}
+	if !bytes.Equal(ha.Sum(nil), hb.Sum(nil)) {
+		return errors.New("its content differs")
+	}
+	return nil
+}
+
+// stageIn writes r whole to a temporary file of a new short name made exclusively beside rel (a link already there is
+// not written through) and returns its name, also on failure, for the caller to remove.
+func stageIn(root *os.Root, rel string, r io.Reader) (string, error) {
 	dir := filepath.Dir(rel)
 	if err := root.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", err
 	}
 	beforeRawWrite(rel)
 	tmp := filepath.Join(dir, ".trace-"+randomName()+".tmp") // 64 random bits: a name taken fails O_EXCL, never written through
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // private, as os.CreateTemp made it (review 165f8474)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer root.Remove(tmp) // gone after the rename; left only by a failure
 	_, err = io.Copy(f, r)
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	if err = cmp.Or(err, f.Close()); err != nil {
+		root.Remove(tmp)
+		return "", err
 	}
-	if err != nil {
-		return err
-	}
-	return root.Rename(tmp, rel)
+	return tmp, nil
 }
 
 // countReader counts the bytes read through it.

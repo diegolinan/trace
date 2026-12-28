@@ -1308,7 +1308,8 @@ func TestBackupSpawnFailureLeavesASameSecondSuccess(t *testing.T) {
 // ToLower(ToUpper) fail the backup, naming both, whatever the destination (Σ and ς, and a pair in an ancestor folder,
 // too); names apart in more than case go.
 func TestBackupCaseFoldedPair(t *testing.T) {
-	for _, pair := range [][2]string{{"raw/p/A", "raw/p/a"}, {"also/0/Σ.txt", "also/0/ς.txt"}, {"raw/P/f", "raw/p/f"}} {
+	// task 252: folders apart only in case, with other files in each, are one folder at such a destination too
+	for _, pair := range [][2]string{{"raw/p/A", "raw/p/a"}, {"also/0/Σ.txt", "also/0/ς.txt"}, {"raw/P/f", "raw/p/f"}, {"raw/P/uno", "raw/p/dos"}} {
 		err := refuseBadNames([]string{pair[0], pair[1], "also/0/x"})
 		if err == nil || !strings.Contains(err.Error(), pair[0]) || !strings.Contains(err.Error(), pair[1]) {
 			t.Errorf("%v: let through or not both named: %v", pair, err)

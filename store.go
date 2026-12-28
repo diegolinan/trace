@@ -304,7 +304,7 @@ func openWaiting(path string, busyMs int, setup func(*sqlite3.Conn) error) (*sql
 		return nil, err
 	}
 	// busy_timeout first: pragmas run in order, and journal_mode needs the lock that parallel hooks hold.
-	db, err := driver.Open("file:"+filepath.ToSlash(path)+fmt.Sprintf("?_pragma=busy_timeout(%d)", busyMs)+"&_pragma=journal_mode(wal)&_pragma=synchronous(normal)&_pragma=foreign_keys(on)&_pragma=journal_size_limit(4194304)",
+	db, err := driver.Open(fileURI(path)+fmt.Sprintf("?_pragma=busy_timeout(%d)", busyMs)+"&_pragma=journal_mode(wal)&_pragma=synchronous(normal)&_pragma=foreign_keys(on)&_pragma=journal_size_limit(4194304)",
 		func(c *sqlite3.Conn) error {
 			if err := fts5.Register(c); err != nil || setup == nil {
 				return err
@@ -706,14 +706,20 @@ func openReadOnly(path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	return driver.Open("file:"+filepath.ToSlash(path)+"?mode=ro&_pragma=busy_timeout(3000)",
+	return driver.Open(fileURI(path)+"?mode=ro&_pragma=busy_timeout(3000)",
 		func(c *sqlite3.Conn) error { return fts5.Register(c) })
 }
 
 // openBrief opens an existing store for one short write, waiting at most a second for its lock and migrating nothing:
 // the stop hook must never hold up the host's turn (SPEC A8).
 func openBrief(path string) (*sql.DB, error) {
-	return driver.Open("file:" + filepath.ToSlash(path) + "?mode=rw&_pragma=busy_timeout(1000)")
+	return driver.Open(fileURI(path) + "?mode=rw&_pragma=busy_timeout(1000)")
+}
+
+// fileURI is path as a SQLite file: URI, with %, ? and # escaped, so a folder named with them is that folder and not
+// the part before them read as parameters (Codex review 146b2ca9).
+func fileURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(path))
 }
 
 // checkedTx is writeTx for a command that checks then writes (SPEC T8): a failed write of what it printed is no error,

@@ -2034,13 +2034,15 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   anyone), can be sent under that name (advise trace-250-r13). A copy of config.json that a version before v0.3.124
   sent from a `backup_also` folder holding the home stays at the destination: TRACE no longer tracks it and does not
   remove it, since a path alone does not prove the file is TRACE's; remove it by hand (advise trace-250-r15).
-  Known limit: the newest store copy is the one whose name, this machine's clock at the run, sorts last. After the
-  clock is set back, a later copy can have an earlier name, and with `backup_keep` of 2 or more `restore -from` (which
-  takes a host folder and picks the store copy itself, never one named) and `backup -check` take the older one. That
-  copy is a complete, consistent store, but restore joins it to the newer mirrors, so it is not the memory as of one
-  moment (advise trace-250-r17). A `backup_also` folder that holds the raw folder does not copy the raw files again:
-  they go only as `raw/`, with its checks. Two names to send with the same key under `ToLower(ToUpper(name))` fail the
-  backup, naming both, whatever the destination, since one that folds case would keep only one; a destination that
+  The newest store copy is the one whose name sorts last, which `restore -from` and `backup -check` take: a copy is
+  named by this machine's clock to the minute, or a minute after the newest there when that is not earlier (a clock
+  set back, a second run in the same minute), so a later copy always sorts after the ones before (task 252, test
+  `TestCopyNameAfterClockBack`); a newest copy dated 9999-12-31 23:59 leaves no later name, and the backup fails
+  naming it (test `TestCopyNameAtTheEndOfTime`). A `backup_also` folder that holds the raw folder does not copy the raw files again:
+  they go only as `raw/`, with its checks; a raw folder that appears, goes or changes while the backup lists it stops
+  the backup, with no success recorded (review b0b45fa5, test `TestBackupStopsWhenRawAppearsMidRun`). Two names to
+  send with the same key under `ToLower(ToUpper(name))`, or with a folder on their way under that key (`raw/P/uno`,
+  `raw/p/dos`: one folder at such a destination), fail the backup, naming both, whatever the destination, since one that folds case would keep only one; a destination that
   tells them apart is refused too. Known limits: that key is not a full Unicode folding, and no other equivalence a
   destination may apply (such as Unicode normalization) is checked; a file deleted from the source, whose copy the
   mirror keeps, is replaced at a destination that folds case by a later file of the same name but for case (advise
@@ -2082,7 +2084,9 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   `TestRestoreRefusesALinkInTheBackup`.
 - **V3. When it runs.** At SessionStart and at Stop, when a destination is set and the last success is older than 24
   hours, the hook starts `trace backup` as a detached process, once (a lock file next to the store; a run in progress
-  or a lock younger than 2 hours means none starts). It never runs inside the alarm or the hook itself.
+  or a lock younger than 2 hours means none starts; the lock's time is looked at again under the lock, so two hooks
+  that both found it older start one: test `TestWakeBackupTwoHooksStartOne`). It never runs inside the alarm or the
+  hook itself.
   `<data>/backup.json` records the last attempt, last success, sizes, time taken, the last error, and the size and
   modification time of each mirrored file as it is sent, so a run that fails halfway does not send those again, and
   where they were sent: at another destination, back at an earlier one, or with no place recorded (a backup.json from
@@ -2104,7 +2108,9 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   no step cuts, inside B's 9,500 limit (as S7); before the first run, nothing is said. `trace stats` shows the last
   success. Test: `TestBackupVisible` (clip and block size).
 - **V5. Check and restore.** `trace backup -check` runs `PRAGMA integrity_check` on the newest store copy (fetched to
-  the temp folder, from either kind of destination) and checks the mirror's file sizes against backup.json; at a
+  the temp folder, from either kind of destination) and checks the mirror's file sizes against backup.json, and with
+  no backup.json fails, saying so (test `TestBackupCheckWithoutState`); a store copy that gunzips to nothing fails
+  both `-check` and restore (test `TestBackupCheckRefusesAnEmptyStoreCopy`); at a
   folder it also opens each mirrored file as restore would (`openLeaf`), so a link or a hard link put there since is
   named (test `TestBackupCheckNamesAHardLinkAtTheDestination`; the ssh side is task 251). Known limit: the backup
   folder, like the raw folder and the data folder (where trace.db and the backup's own snapshot folders live; a
@@ -2116,6 +2122,22 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   restore -from <dest>/<host>` (R2) rebuilds a home on a new machine, whose own host name differs, so the copy's host
   folder is named: it refuses if the target store exists, fetches the newest store copy and the raw mirror, places
   them, and prints what to install next (the name and scope are asked again; `also/` is left where it is, named).
+  Before writing anything it refuses an `-archive` that overlaps a folder backup's host folder (is it, lies inside,
+  or holds it) and a store whose folder lies inside it (test `TestRestoreIntoTheBackupRefused`), and a `-wal`, `-shm`
+  or `-journal` of an earlier store left beside it, whose pages SQLite would apply to the restored store (test
+  `TestRestoreRefusesStoreSidecars`). It never replaces a
+  file: each raw copy is written whole to a temporary file and hard-linked to its name, which fails if anything is
+  there, even a file made after any check; one there with the same bytes is kept, one with other bytes or a link fails
+  the restore, naming it (test `TestRestoreKeepsRawFilesThere`); a copy with a second name (a staging file a killed
+  restore left, or the user's own hard link: nothing tells which) fails the retry, saying to remove that staging file,
+  and nothing is removed (test `TestRestoreRetryAfterAStagingLinkLeft`). No raw copy may land on, inside or
+  around the store, its SQLite files, the home's config.json or backup.json, told by resolved name apart from case and
+  by the identity of the folders on the way, so a bind mount of the home is caught too (tests
+  `TestRestoreRefusesARawCopyOnTheStore`, `TestEntryIDsTellAnAliasedFolder`). Stores are opened through a SQLite URI
+  with `%`, `?` and `#` escaped, so a folder named with them is that folder (test `TestStoreInAFolderWithURICharacters`). The store copy is gunzipped beside the store, must be
+  non-empty and pass `PRAGMA integrity_check`, and is then linked into place the same way (test
+  `TestRestoreRefusesABrokenStoreCopy`). Known limit: restoring needs a file system with hard links; on FAT or exFAT
+  it fails, rather than risk a half-written file (advise trace-252).
   Test: `TestBackupRestore` (a full round trip into a temp home, then search and rule list match).
 - **V6. Install asks**, after the name and the every-project yes, on Claude Code and Codex installs alike: whether to
   copy the memory every day to another disk or machine and, on a yes, where; a no is saved as `"none"` and not asked
