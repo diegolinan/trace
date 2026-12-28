@@ -2039,14 +2039,40 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   set back, a second run in the same minute), so a later copy always sorts after the ones before (task 252, test
   `TestCopyNameAfterClockBack`); a newest copy dated 9999-12-31 23:59 leaves no later name, and the backup fails
   naming it (test `TestCopyNameAtTheEndOfTime`). A `backup_also` folder that holds the raw folder does not copy the raw files again:
-  they go only as `raw/`, with its checks; a raw folder that appears, goes or changes while the backup lists it stops
-  the backup, with no success recorded (review b0b45fa5, test `TestBackupStopsWhenRawAppearsMidRun`). Two names to
+  they go only as `raw/`, with its checks. The raw folder is opened once, listed through that handle and told apart in
+  `backup_also` folders by that folder's identity, so one renamed away and put back during the listing is still listed
+  as `raw/`, and only so even with another folder at its name meanwhile (task 253, tests
+  `TestBackupRawMovedAwayAndBack`, `TestBackupRawReplacedAndBack`, Unix); a raw folder that is not, at the end of the listing,
+  the one opened at its start (made, gone or another) stops the backup, with no success recorded (review b0b45fa5,
+  test `TestBackupStopsWhenRawAppearsMidRun`). The files are sent later by their paths, so the raw folder must stay in
+  place while they are sent (V5). Two names to
   send with the same key under `ToLower(ToUpper(name))`, or with a folder on their way under that key (`raw/P/uno`,
-  `raw/p/dos`: one folder at such a destination), fail the backup, naming both, whatever the destination, since one that folds case would keep only one; a destination that
+  `raw/p/dos`: one folder at such a destination), fail the backup, naming both, whatever the destination, and so do a
+  name to send and a copy already at the destination apart only in case (the same name passes; no copy is removed
+  for it: task 253, test `TestBackupRefusesNamesApartInCaseFromKeptCopies`); a name that is not valid UTF-8 fails it
+  too (test `TestBackupRefusesInvalidUTF8Names`); a destination that folds case would keep only one, and one that
   tells them apart is refused too. Known limits: that key is not a full Unicode folding, and no other equivalence a
-  destination may apply (such as Unicode normalization) is checked; a file deleted from the source, whose copy the
-  mirror keeps, is replaced at a destination that folds case by a later file of the same name but for case (advise
-  trace-250-r20, r21). A name to send with a line break fails the backup, naming it, before any byte is sent: an ssh
+  destination may apply (such as Unicode normalization) is checked (advise trace-250-r20, r21). The store snapshot is
+  made in a `backup-store-*` folder of the data folder, and TRACE first writes a receipt for it in
+  `<data>/.trace-snapshot-receipts/` holding a random token its mark holds too; the folder stays open from its making
+  to its removal, and is removed through that handle, the folder itself last and only as a folder. A folder a killed
+  run left is removed by a later run only when its mark, opened without being made and locked through the folder opened
+  once, holds its receipt's token, 32 hex digits: a mark planted with no receipt, an empty one a version before 253
+  left, or a receipt that is not such a token, is never removed, nor is a folder whose mark is gone (task 253, advise
+  trace-253, Codex review 5530814e; tests `TestBackupDeletesOnlyReceiptedSnapshots`, `TestSnapshotReceiptMustBeAToken`,
+  `TestSnapshotCleanupTakesOnlyAnExistingMark`, `TestRemoveFolderOnlyKeepsAFile`). The receipts are never mirrored,
+  nor through a link to one in a `backup_also` folder (test `TestBackupAlsoLinkToAReceipt`, Unix; a link pointed at
+  one between the listing and the send is followed, and a hard link to one in a `backup_also` folder is sent: what
+  leaves is a random token, worth nothing outside the data folder, advise trace-253); nor is a snapshot's own file
+  through such a link, its name told case folded (tests `TestBackupAlsoLinkIntoASnapshot`,
+  `TestBackupAlsoLinkIntoASnapshotInAnotherCase`, Unix); and
+  restore refuses a raw copy landing in them or as a snapshot's own file (the mark, `store.db` and its sidecars, the
+  gz) right in a `backup-store-*` folder of the data folder; a user's other files there restore as they were (tests
+  `TestRestoreRefusesARawCopyInASnapshotFolder`, `TestRestoreKeepsUserFilesNamedLikeSnapshots`). A raw folder that
+  exists but cannot be opened fails the backup; only a missing one lists nothing (test
+  `TestBackupFailsOnAnUnreachableRawFolder`, Unix). Known
+  limit: a folder swapped in, empty, between the last look and the removal of the folder is removed (advise
+  trace-253). A name to send with a line break fails the backup, naming it, before any byte is sent: an ssh
   destination's listing could no longer be read. `restore -from` of a backup holding two raw names the raw folder takes
   as one file (apart only in case or in Unicode normalization, from a host that tells them apart or left by a rename)
   restores both into a folder that tells them apart; into one that takes them as one it fails, naming both, before the
@@ -2113,9 +2139,8 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   both `-check` and restore (test `TestBackupCheckRefusesAnEmptyStoreCopy`); at a
   folder it also opens each mirrored file as restore would (`openLeaf`), so a link or a hard link put there since is
   named (test `TestBackupCheckNamesAHardLinkAtTheDestination`; the ssh side is task 251). Known limit: the backup
-  folder, like the raw folder and the data folder (where trace.db and the backup's own snapshot folders live; a
-  snapshot folder renamed and replaced meanwhile can lose what is put in its place, advise trace-250-r11), needs TRACE
-  as its only writer, and its path (parents included) must stay as it is
+  folder, like the raw folder and the data folder (where trace.db and the backup's own snapshot folders live), needs
+  TRACE as its only writer, and its path (parents included) must stay as it is
   while a backup runs: a folder renamed and replaced by a link meanwhile is followed (advise trace-250-r6); a file there changed at the same size by someone else
   passes both the check and a restore unnoticed, and a link put there in place of a copy at the same size is named by
   `-check` and refused by restore but not replaced by backup, which still reports success (advise trace-250-r3). `trace

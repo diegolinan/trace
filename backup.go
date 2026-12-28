@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // backupState is <data>/backup.json (SPEC V3).
@@ -711,12 +712,12 @@ func copyAll(o opts, st *backupState, now time.Time) error {
 		return err
 	}
 	removeAbandonedSnapshots()
-	gz, mark, err := storeSnapshot(o.dbPath) // before the mirrors, published after them
+	snap, err := storeSnapshot(o.dbPath) // before the mirrors, published after them
 	if err != nil {
 		return err
 	}
-	defer removeSnapshot(gz, mark)
-	list, err := listToSend(o, st)
+	defer removeSnapshot(snap)
+	list, err := listToSend(o, st, all)
 	if err == nil {
 		st.SentBytes, err = sendChanged(d, list, st.Files)
 	}
@@ -732,7 +733,7 @@ func copyAll(o opts, st *backupState, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if st.StoreBytes, err = storePut(d, gz, name); err != nil {
+	if st.StoreBytes, err = storePut(d, snap, name); err != nil {
 		return err
 	}
 	return pruneCopies(d, all, name, cmp.Or(cfg.BackupKeep, 7))
@@ -780,7 +781,7 @@ func markStale(st *backupState, to string, all map[string]int64) {
 }
 
 // listToSend lists the mirrors to send, marks them unsent in st, and records on disk that this run has not finished.
-func listToSend(o opts, st *backupState) (map[string]listed, error) {
+func listToSend(o opts, st *backupState, all map[string]int64) (map[string]listed, error) {
 	list, err := mirrorList(o.archive)
 	// nothing of a snapshot folder, this run's or an abandoned one's, from a raw or backup_also folder holding the data
 	// folder (codex-review after 87b48f1c7: -archive may point there too)
@@ -790,11 +791,15 @@ func listToSend(o opts, st *backupState) (map[string]listed, error) {
 	if cerr != nil {
 		return nil, cerr
 	}
+	receipts := underFolder(filepath.Join(dataDir(activeHome, cfg), receiptsDir)) // TRACE's own, by identity (task 253)
 	maps.DeleteFunc(list, func(_ string, f listed) bool {
-		return inSnapshotFolder(f.path) || isConfigFile(f.path, sentConfig) || isConfigFile(f.path, confNow)
+		target := throughLink(f.path) // a backup_also link is sent as what it names (publish review ab1516c6)
+		return inSnapshotFolder(f.path) || inSnapshotFolder(target) || receipts(f.path) || receipts(target) || isConfigFile(f.path, sentConfig) || isConfigFile(f.path, confNow)
 	})
 	if err == nil {
-		err = refuseBadNames(slices.Collect(maps.Keys(list))) // before any byte is sent
+		names := slices.Collect(maps.Keys(list))
+		kept := matching(all, keptCopy)
+		err = cmp.Or(refuseBadNames(names), refuseKeptCase(names, kept)) // before any byte is sent
 	}
 	markUnsent(list, st.Files) // what was listed, even by a listing that failed
 	// on disk before any mirror is replaced: a run killed halfway sends those again (publish review of v0.3.124, fourth
@@ -829,28 +834,245 @@ func matching(m map[string]int64, keep func(string) bool) []string {
 // It is made in a folder of its own, made new for this run, so no file of the user's is overwritten or removed; the
 // caller removes that folder with removeSnapshot (codex-review after 53e6e0039). Its mark is held locked until then,
 // so no other run takes it for abandoned (codex-review after 49a385eeb).
-func storeSnapshot(dbPath string) (string, *os.File, error) {
+//
+// Ownership (task 253): before anything goes in the folder, TRACE writes a receipt in <data>/receiptsDir naming it,
+// with a random token, and the mark holds the same token. Only a folder whose mark matches its receipt is ever taken
+// for an abandoned snapshot: a mark planted without one, or left empty by a version before, is never removed. The folder
+// stays open from its making to its removal, so a folder swapped in under its name is never the one cleaned.
+//
+// SQLite writes the copy by its path name (vacuum into, which takes a missing or an empty file); the folder is checked
+// to be still the one made, with no store.db in it, before, and still the one made after; the copy is then read,
+// compressed and sent through the folder opened, and only names that were not there are removed. Known limit: a folder
+// swapped in under the name during the vacuum gets the store's copy as its store.db, if missing or empty, and it stays
+// there (advise trace-253).
+func storeSnapshot(dbPath string) (*snapshot, error) {
+	s, token, err := newSnapshotFolder()
+	if err != nil {
+		return nil, err
+	}
+	err = s.markWith(token)
+	if err == nil {
+		err = s.vacuum(dbPath)
+	}
+	if err == nil {
+		err = s.gzip()
+	}
+	if slices.Contains(s.stillOurs(), "store.db") && s.root.Remove("store.db") == nil { // through the folder made
+		delete(s.ours, "store.db")
+	}
+	if err != nil {
+		removeSnapshot(s)
+		return nil, err
+	}
+	return s, nil
+}
+
+// newSnapshotFolder makes the snapshot folder in the data folder, writes its receipt with a new token, and opens it as
+// the folder made: one swapped in under its name later is never used (Codex review 5530814e).
+func newSnapshotFolder() (*snapshot, string, error) {
 	dir, err := os.MkdirTemp(dataDir(activeHome, cfg), "backup-store-*")
 	if err != nil {
-		return "", nil, err
+		return nil, "", err
 	}
-	tmp := filepath.Join(dir, "store.db")
-	mark, err := tryLock(filepath.Join(dir, snapshotMark))
-	if err == nil && mark == nil {
-		err = errors.New("the new snapshot folder's mark is held")
-	}
-	if err == nil {
-		err = vacuumInto(dbPath, tmp)
-	}
-	if err == nil {
-		err = gzipFile(tmp, tmp+".gz")
-	}
-	os.Remove(tmp)
+	s := &snapshot{dir: dir, name: filepath.Base(dir)}
+	made, err := os.Lstat(dir)
 	if err != nil {
-		removeSnapshot(tmp+".gz", mark)
-		return "", nil, err
+		return nil, "", err
 	}
-	return tmp + ".gz", mark, nil
+	token := randomName() + randomName()
+	if s.receipt, err = writeReceipt(s.name, token); err != nil {
+		if r := openAs(dir, made); r != nil { // only the folder made, still empty
+			r.Close()
+			removeFolderOnly(dir)
+		}
+		return nil, "", err
+	}
+	if s.root = openAs(dir, made); s.root == nil {
+		dropReceipt(s.name, s.receipt)
+		return nil, "", fmt.Errorf("the snapshot folder %s changed as it was made", dir)
+	}
+	return s, token, nil
+}
+
+// vacuum writes the store's copy as store.db in the snapshot folder, which must be, by its name, the folder opened
+// before and after.
+func (s *snapshot) vacuum(dbPath string) error {
+	if !s.stillAtName() {
+		return fmt.Errorf("the snapshot folder %s was replaced", s.dir)
+	}
+	// made new and empty first, which vacuum into takes: a store.db there already, or put there meanwhile, is never
+	// this run's (Codex review f3697b3b)
+	f, err := s.create("store.db", os.O_WRONLY)
+	if err != nil {
+		return fmt.Errorf("the new snapshot folder %s: %w", s.dir, err)
+	}
+	f.Close()
+	err = vacuumInto(dbPath, filepath.Join(s.dir, "store.db"))
+	if err == nil && !s.stillAtName() {
+		err = fmt.Errorf("the snapshot folder %s was replaced while the store was copied", s.dir)
+	}
+	return err
+}
+
+// stillAtName says the snapshot's name still names the folder opened.
+func (s *snapshot) stillAtName() bool {
+	opened, err := s.root.Stat(".")
+	now, lerr := os.Lstat(s.dir)
+	return err == nil && lerr == nil && now.IsDir() && os.SameFile(opened, now)
+}
+
+// snapshot is a store snapshot's folder, open from its making to its removal, and its mark, held locked.
+type snapshot struct {
+	root      *os.Root
+	dir, name string
+	mark      *os.File
+	ours      map[string]os.FileInfo // the files this run made there, each created new, by name and identity
+	receipt   os.FileInfo            // its receipt as written
+}
+
+// create makes name new in the folder, through it, and records it as this run's (Codex review f3697b3b).
+func (s *snapshot) create(name string, flag int) (*os.File, error) {
+	f, err := s.root.OpenFile(name, flag|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil { // made but not known as made: removed now, never later by name (Codex advise trace-253)
+		f.Close()
+		s.root.Remove(name)
+		return nil, err
+	}
+	if s.ours == nil {
+		s.ours = map[string]os.FileInfo{}
+	}
+	s.ours[name] = st
+	return f, nil
+}
+
+// openOwn opens name, which this run made, through the folder, only if it is still the file made and, if nonEmpty,
+// holds something: a folder swapped during the vacuum leaves the run's own store.db empty (Codex advise trace-253).
+func (s *snapshot) openOwn(name string, nonEmpty bool) (*os.File, error) {
+	f, err := openLeaf(s.root, name, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err == nil && (s.ours[name] == nil || !os.SameFile(st, s.ours[name]) || nonEmpty && st.Size() == 0) {
+		err = fmt.Errorf("%s in the snapshot folder %s is not the one this run made, or is empty", name, s.dir)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// stillOurs is, of the files this run made, those still there as made: one replaced since is not removed.
+func (s *snapshot) stillOurs() []string {
+	var names []string
+	for n, made := range s.ours {
+		if now, err := s.root.Lstat(n); err == nil && os.SameFile(now, made) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// markWith makes the mark, holding token, through the open folder, and locks it.
+func (s *snapshot) markWith(token string) error {
+	f, err := s.root.OpenFile(snapshotMark, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	s.mark = f
+	// locked before the token is in it: another run sharing the data folder never finds it matching and unheld
+	// (publish review of v0.3.127)
+	if ok, err := lockHandle(f); !ok {
+		return cmp.Or(err, errors.New("the new snapshot folder's mark is held"))
+	}
+	_, err = f.WriteString(token)
+	return err
+}
+
+// snapshotToken is the token storeSnapshot makes: 32 lowercase hex digits (two randomName).
+var snapshotToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// receiptsDir, in the data folder, holds one receipt per snapshot folder TRACE made: its name, holding the token its
+// mark holds. Never mirrored, never restored into.
+const receiptsDir = ".trace-snapshot-receipts"
+
+func receiptPath(name string) string { return filepath.Join(dataDir(activeHome, cfg), receiptsDir, name) }
+
+// receiptsRoot opens the receipts folder as a folder, never through a link put at its name (Codex advise trace-253).
+func receiptsRoot(name string, make bool) (*os.Root, error) {
+	dir := filepath.Dir(receiptPath(name))
+	if make {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	if root := openSameDir(dir); root != nil {
+		return root, nil
+	}
+	return nil, fmt.Errorf("%s is not a folder of its own", dir)
+}
+
+// writeReceipt records that TRACE made the snapshot folder name with token: a new file, through the receipts folder.
+// It returns the receipt's identity.
+func writeReceipt(name, token string) (os.FileInfo, error) {
+	root, err := receiptsRoot(name, true)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.WriteString(token)
+	st, serr := f.Stat()
+	if err = cmp.Or(err, serr, f.Sync(), f.Close()); err != nil {
+		if now, lerr := root.Lstat(name); serr == nil && lerr == nil && os.SameFile(now, st) { // only the one written
+			root.Remove(name)
+		}
+		return nil, err
+	}
+	return st, nil
+}
+
+// dropReceipt removes name's receipt only while it is still the file id: one put in its place, or in a receipts
+// folder put in place of the first, stays (Codex review fce0ca15).
+func dropReceipt(name string, id os.FileInfo) {
+	root, err := receiptsRoot(name, false)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if now, err := root.Lstat(name); err == nil && id != nil && os.SameFile(now, id) {
+		root.Remove(name)
+	}
+}
+
+// readReceipt is the token of name's receipt and the receipt's identity, read through the receipts folder opened as a
+// folder (not a link) as a plain file of its own (no link, no hard link): nil when there is none such (Codex review
+// f3697b3b).
+func readReceipt(name string) (string, os.FileInfo) {
+	root := openSameDir(filepath.Dir(receiptPath(name)))
+	if root == nil {
+		return "", nil
+	}
+	defer root.Close()
+	f, err := openLeaf(root, name, os.O_RDONLY)
+	if err != nil {
+		return "", nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	b, rerr := io.ReadAll(io.LimitReader(f, 64))
+	if err != nil || rerr != nil {
+		return "", nil
+	}
+	return string(b), st
 }
 
 // snapshotMark is the file storeSnapshot puts first in each snapshot folder and holds locked while the run lives: the
@@ -877,21 +1099,71 @@ func removeAbandonedSnapshots() {
 		if !f.IsDir() || !strings.HasPrefix(f.Name(), "backup-store-") {
 			continue
 		}
-		dir := filepath.Join(data, f.Name())
-		checked, ours := snapshotNames(dir)
-		if !ours {
-			continue
-		}
-		if lock, err := tryLock(filepath.Join(dir, snapshotMark)); err == nil && lock != nil { // nil: a live run holds it
-			removeChecked(dir, checked, lock)
-		}
+		removeAbandoned(filepath.Join(data, f.Name()), f.Name())
 	}
 }
 
-// snapshotNames lists dir and says whether it is a snapshot folder: the mark there, and only snapshotFile names, each a
-// plain file.
-func snapshotNames(dir string) ([]string, bool) {
-	entries, err := os.ReadDir(dir)
+// removeAbandoned removes the snapshot folder dir if it is TRACE's and no live run holds it: a receipt for name, the
+// folder opened once (openSameDir) and everything after through it, only snapshotFile names in it, each a plain file,
+// and its mark, opened without being made, locked, and holding the receipt's token (task 253).
+func removeAbandoned(dir, name string) {
+	token, receipt := readReceipt(name)
+	if receipt == nil {
+		return // no receipt: not shown to be TRACE's, so it stays
+	}
+	root := openSameDir(dir)
+	if root == nil {
+		return
+	}
+	names, ours := snapshotNames(root)
+	var mark *os.File
+	if ours {
+		mark = ownMark(root, token, receipt)
+	}
+	if mark == nil {
+		root.Close()
+		return
+	}
+	if cleanSnapshot(root, dir, mark, names) {
+		dropReceipt(name, receipt)
+	}
+}
+
+// ownMark is the folder's mark, opened as a plain file without being made and locked, when it holds token; nil when it
+// is missing, held by a live run, or holds anything else.
+func ownMark(root *os.Root, token string, receipt os.FileInfo) *os.File {
+	if !snapshotToken.MatchString(token) { // empty, or not one TRACE makes: proves nothing (Codex review 5530814e)
+		return nil
+	}
+	f, err := openLeaf(root, snapshotMark, os.O_RDWR)
+	if err != nil {
+		return nil
+	}
+	st, err := f.Stat()
+	// the receipt must be a file of its own, not the mark (Codex review f3697b3b); a mark not yet holding a whole token
+	// is a live run's in the making, never locked here (Codex review b4e80697)
+	if err != nil || os.SameFile(st, receipt) || st.Size() != int64(len(token)) {
+		f.Close()
+		return nil
+	}
+	if ok, _ := lockHandle(f); ok {
+		if b, err := io.ReadAll(io.LimitReader(f, int64(len(token))+1)); err == nil && string(b) == token { // bounded (Codex review fce0ca15)
+			return f
+		}
+	}
+	f.Close()
+	return nil
+}
+
+// snapshotNames lists the open folder and says whether it is a snapshot folder: the mark there, and only snapshotFile
+// names, each a plain file.
+func snapshotNames(root *os.Root) ([]string, bool) {
+	d, err := root.Open(".")
+	if err != nil {
+		return nil, false
+	}
+	entries, err := d.ReadDir(-1)
+	d.Close()
 	ours, marked := err == nil, false
 	var names []string
 	for _, e := range entries {
@@ -902,38 +1174,53 @@ func snapshotNames(dir string) ([]string, bool) {
 	return names, ours && marked
 }
 
-// removeChecked removes the named files in dir through a handle on dir opened once and checked to be the folder that
-// was there (a folder swapped for a link meanwhile is not followed), holding mark, if given, until they are gone; then
-// the mark, and dir only if nothing else is in it. A file put there after the check stays, and so does the folder;
-// a file that cannot be removed keeps the mark, so the folder stays known as a snapshot (codex-review after
-// 6f968caca, 3be929e07).
-func removeChecked(dir string, names []string, mark *os.File) {
-	defer func() {
-		if mark != nil {
-			mark.Close()
-		}
-	}()
-	root := openSameDir(dir)
-	if root == nil {
-		return
-	}
-	defer root.Close()
-	failed := removeNames(root, names)
+// cleanSnapshot removes names through the open folder root, holding mark until they are gone; then the mark, and dir,
+// as a folder only, if it is still the folder root opened and nothing else is in it. A file put there under another
+// name stays, and so does the folder; a file that cannot be removed keeps the mark, so the folder stays known as a
+// snapshot (codex-review after 6f968caca, 3be929e07). It says whether the mark went: the folder is no longer a
+// snapshot. Known limit: removal is by name, so a file another process (the same user too) puts at one of names after
+// its identity was checked is removed (advise trace-253; follow-up story).
+func cleanSnapshot(root *os.Root, dir string, mark *os.File, names []string) bool {
+	// the mark held must still be the file at its name, before anything is removed and again right before the mark is:
+	// one put there since keeps the folder as it is (Codex review fce0ca15)
+	failed := !markAtName(root, mark) || removeNames(root, names) || !markAtName(root, mark)
 	if mark != nil {
 		mark.Close()
-		mark = nil
 	}
 	if failed || root.Remove(snapshotMark) != nil {
-		return
+		root.Close()
+		return false
 	}
+	opened, err := root.Stat(".")
 	root.Close()
-	os.Remove(dir) // only if empty; a link put there meanwhile is removed itself, never what it names
+	if now, lerr := os.Lstat(dir); err == nil && lerr == nil && now.IsDir() && os.SameFile(opened, now) {
+		removeFolderOnly(dir) // a folder swapped in since, empty, is the one residual (advise trace-253)
+	}
+	return true
+}
+
+// markAtName says the mark held is the file at the mark's name in root; with none held there is nothing to compare.
+func markAtName(root *os.Root, mark *os.File) bool {
+	if mark == nil {
+		return true
+	}
+	held, err := mark.Stat()
+	now, lerr := root.Lstat(snapshotMark)
+	return err == nil && lerr == nil && os.SameFile(held, now)
 }
 
 // openSameDir opens dir as a root, or nil when it is not a folder or was swapped between the look and the open.
 func openSameDir(dir string) *os.Root {
 	before, err := os.Lstat(dir)
-	if err != nil || !before.IsDir() {
+	if err != nil {
+		return nil
+	}
+	return openAs(dir, before)
+}
+
+// openAs opens dir as a root when it is still the folder before is: nil otherwise.
+func openAs(dir string, before os.FileInfo) *os.Root {
+	if !before.IsDir() {
 		return nil
 	}
 	root, err := os.OpenRoot(dir)
@@ -960,9 +1247,18 @@ func removeNames(root *os.Root, names []string) (failed bool) {
 	return failed
 }
 
-// removeSnapshot releases the mark and removes the folder storeSnapshot made for gz.
-func removeSnapshot(gz string, mark *os.File) {
-	removeChecked(filepath.Dir(gz), []string{"store.db", "store.db.gz", "store.db-journal", "store.db-wal", "store.db-shm"}, mark)
+// removeSnapshot releases the mark and removes the folder storeSnapshot made, through the folder it opened then, and
+// its receipt once the mark is gone.
+func removeSnapshot(s *snapshot) {
+	if s.mark == nil { // the mark there is not this run's: it stays, and so does the folder (Codex advise trace-253)
+		removeNames(s.root, s.stillOurs())
+		s.root.Close()
+		dropReceipt(s.name, s.receipt)
+		return
+	}
+	if cleanSnapshot(s.root, s.dir, s.mark, s.stillOurs()) {
+		dropReceipt(s.name, s.receipt)
+	}
 }
 
 // isConfigFile says p is this home's config.json: never in the copy (SPEC V1), even from a backup_also folder holding
@@ -1001,6 +1297,9 @@ func refuseBadNames(names []string) error {
 		if strings.ContainsAny(rel, "\n\r") {
 			return fmt.Errorf("%q has a line break in its name, which a backup cannot keep: rename it", rel)
 		}
+		if !utf8.ValidString(rel) { // backup.json's JSON would keep another name, and -check look for that (task 253)
+			return fmt.Errorf("%q is not valid UTF-8, which backup.json cannot keep as it is: rename it", rel)
+		}
 		// each folder on the way too: raw/P/uno and raw/p/dos land in one folder there (task 252)
 		for i := range len(rel) + 1 {
 			if i < len(rel) && rel[i] != '/' {
@@ -1018,24 +1317,81 @@ func refuseBadNames(names []string) error {
 	return nil
 }
 
+// refuseKeptCase fails, naming both, when a name to send, or a folder on its way, is apart only in case from one of
+// the copies kept at the destination: there a destination that folds case merges them, and restore on one that folds
+// case could keep only one (task 253). The same name passes; kept copies apart only among themselves do not stop
+// this run, as nothing it sends adds to that.
+func refuseKeptCase(send, kept []string) error {
+	seen := map[string][2]string{} // case key of a name to send, or of a folder on its way -> that prefix, the name
+	for _, rel := range send {
+		eachPrefix(rel, func(p string) {
+			if _, ok := seen[caseKey(p)]; !ok {
+				seen[caseKey(p)] = [2]string{p, rel}
+			}
+		})
+	}
+	var err error
+	for _, rel := range slices.Sorted(slices.Values(kept)) {
+		eachPrefix(rel, func(p string) {
+			if s, ok := seen[caseKey(p)]; ok && s[0] != p && err == nil {
+				err = fmt.Errorf("%s and %s, already at the destination, differ only in case, and a destination may keep only one: rename %s", s[1], rel, s[1])
+			}
+		})
+	}
+	return err
+}
+
+// keptCopy says p, a path at the destination, is a raw or also copy for refuseKeptCase, its first folder told case
+// folded: RAW/p/A is the copy raw/p/a would replace where case is folded (publish review of v0.3.127).
+func keptCopy(p string) bool {
+	k := caseKey(p)
+	return (strings.HasPrefix(k, "raw/") || strings.HasPrefix(k, "also/")) && !leftover(p)
+}
+
+// eachPrefix calls f with each folder on the way to rel, then rel.
+func eachPrefix(rel string, f func(string)) {
+	for i := range len(rel) + 1 {
+		if i == len(rel) || rel[i] == '/' {
+			f(rel[:i])
+		}
+	}
+}
+
 // inSnapshotFolder says p is in a snapshot folder: a backup-store-* folder right in the data folder holding the mark as
 // a regular file. Never mirrored, a live run's or an abandoned one's; a folder elsewhere with a file of that name is
 // the user's (codex-review after c497e9cc2, 49a385eeb, 87b48f1c7).
 func inSnapshotFolder(p string) bool {
 	dir := filepath.Dir(p)
 	// only the names a snapshot holds: a user's store.db.notes there is mirrored (codex-review after 6f968caca)
-	if !snapshotFile(filepath.Base(p)) || !strings.HasPrefix(filepath.Base(dir), "backup-store-") {
+	// told case folded, as restore tells them: a link spelling BACKUP-STORE-x/STORE.DB reaches it where case is folded
+	// (advise trace-253, publish review ab1516c6)
+	if !snapshotFile(caseKey(filepath.Base(p))) || !strings.HasPrefix(caseKey(filepath.Base(dir)), "backup-store-") {
 		return false
 	}
 	parent, err1 := os.Stat(filepath.Dir(dir))
 	data, err2 := os.Stat(dataDir(activeHome, cfg))
 	mark, err3 := os.Lstat(filepath.Join(dir, snapshotMark))
-	return err1 == nil && err2 == nil && err3 == nil && os.SameFile(parent, data) && mark.Mode().IsRegular()
+	return err1 == nil && err2 == nil && err3 == nil && os.SameFile(parent, data) && mark.Mode().IsRegular() &&
+		sameAsSpelledByTRACE(p)
 }
 
-// storePut sends the snapshot gz as name and returns its size.
-func storePut(d dest, gz, name string) (int64, error) {
-	f, err := os.Open(gz)
+// sameAsSpelledByTRACE says p, in a snapshot folder, is the file at the name TRACE gives it (lower case, as MkdirTemp
+// and snapshotFile spell them): where case is told apart, a user's STORE.DB beside store.db is another file and is
+// mirrored (Codex review d508727e).
+func sameAsSpelledByTRACE(p string) bool {
+	dir := filepath.Dir(p)
+	canon := filepath.Join(filepath.Dir(dir), caseKey(filepath.Base(dir)), caseKey(filepath.Base(p)))
+	if canon == p {
+		return true
+	}
+	a, err1 := os.Stat(p)
+	b, err2 := os.Stat(canon)
+	return err1 == nil && err2 == nil && os.SameFile(a, b)
+}
+
+// storePut sends the snapshot's gz, through the folder it was made in, as name and returns its size.
+func storePut(d dest, s *snapshot, name string) (int64, error) {
+	f, err := s.openOwn("store.db.gz", true)
 	if err != nil {
 		return 0, err
 	}
@@ -1058,13 +1414,15 @@ func vacuumInto(dbPath, dst string) error {
 	return err
 }
 
-func gzipFile(src, dst string) error {
-	in, err := os.Open(src)
+// gzip compresses store.db to store.db.gz, both through the open folder; the gz must be new, so nothing there is ever
+// truncated, and it is the run's own, to remove, once made (Codex advise trace-253).
+func (s *snapshot) gzip() error {
+	in, err := s.openOwn("store.db", true)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	out, err := s.create("store.db.gz", os.O_WRONLY)
 	if err != nil {
 		return err
 	}
@@ -1118,14 +1476,30 @@ func pruneCopies(d dest, all map[string]int64, name string, keep int) error {
 }
 
 // mirrorList is every file to mirror: the raw copies under raw/, each backup_also folder under also/<n>/.
-// afterRawLooked runs once mirrorList has looked at the raw folder: tests make it there.
-var afterRawLooked = func() {}
+// rawStep runs at each step of mirrorList's look at the raw folder ("opened", "listed", "recheck"): tests change the
+// folder there.
+var rawStep = func(stage string) {}
 
 func mirrorList(raw string) (map[string]listed, error) {
-	was, werr := os.Stat(cmp.Or(raw, "\x00"))
-	list, err := listFiles(raw, "raw")
-	under := underFolder(raw)
-	afterRawLooked()
+	// the raw folder opened once, and listed and told by that: renamed away and put back meanwhile, it is still the
+	// folder listed, and its files never pass as also/ copies (task 253, publish review of v0.3.126)
+	// resolved once: the folder opened and the paths its files are sent by are the same, whatever a link on the way
+	// names later (Codex review f3697b3b)
+	folder := raw
+	if raw != "" {
+		folder = resolveFolder(raw)
+	}
+	root, was, err := openRawFolder(folder)
+	if err != nil {
+		return nil, fmt.Errorf("the raw folder %s: %w", raw, err)
+	}
+	if root != nil {
+		defer root.Close()
+	}
+	rawStep("opened")
+	list, err := listRawIn(root, folder)
+	under := underFolderID(was)
+	rawStep("listed")
 	for i, folder := range cfg.BackupAlso {
 		more, e := listFiles(folder, fmt.Sprintf("also/%d", i))
 		err = cmp.Or(err, e)
@@ -1137,10 +1511,41 @@ func mirrorList(raw string) (map[string]listed, error) {
 	}
 	// under told raw files by the folder as it was: one made, removed or swapped meanwhile would let its files through
 	// as also/ copies (review b0b45fa5, task 252)
-	if is, ierr := os.Stat(cmp.Or(raw, "\x00")); (werr == nil) != (ierr == nil) || werr == nil && !os.SameFile(was, is) {
-		err = cmp.Or(err, fmt.Errorf("the raw folder %s appeared, went or changed while the backup listed it: run it again", raw))
-	}
+	rawStep("recheck")
+	err = cmp.Or(err, rawChanged(raw, folder, was))
+	dropRawFromAlso(list, was)
 	return list, err
+}
+
+// rawChanged fails when the raw folder, by the name given and by the resolved path its files are sent by, is not the
+// folder was listed (nil: none was there): a link redirected to the folder moved away, with another at its old place,
+// passes the first look alone (publish review ab1516c6).
+func rawChanged(raw, folder string, was os.FileInfo) error {
+	is, ierr := os.Stat(cmp.Or(raw, "\x00"))
+	res, rerr := os.Stat(cmp.Or(folder, "\x00"))
+	if (was != nil) != (ierr == nil) || was != nil && (!os.SameFile(was, is) || rerr != nil || !os.SameFile(was, res)) {
+		return fmt.Errorf("the raw folder %s appeared, went or changed while the backup listed it: run it again", raw)
+	}
+	return nil
+}
+
+// dropRawFromAlso takes out of list the also/ copies whose path is in the raw folder was now, at the end of the
+// listing: another folder at its name meanwhile passed the look above (publish review a437d5cf).
+func dropRawFromAlso(list map[string]listed, was os.FileInfo) {
+	under := underFolderID(was)
+	maps.DeleteFunc(list, func(rel string, f listed) bool { // a link there to a raw file too (Codex review 8d994912)
+		return strings.HasPrefix(rel, "also/") && (under(f.path) || under(throughLink(f.path)))
+	})
+}
+
+// throughLink is what p names when p itself is a link (a backup_also link is sent as its target), else p.
+func throughLink(p string) string {
+	if st, err := os.Lstat(p); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+		if target, err := filepath.EvalSymlinks(p); err == nil {
+			return target
+		}
+	}
+	return p
 }
 
 // destInSource fails when this host's folder at a folder destination is the raw folder or a backup_also folder, or lies
@@ -1221,6 +1626,14 @@ func underFolder(folder string) func(string) bool {
 	if err != nil {
 		return func(string) bool { return false }
 	}
+	return underFolderID(target)
+}
+
+// underFolderID is underFolder for the folder whose identity is target (nil: none, so nothing is inside).
+func underFolderID(target os.FileInfo) func(string) bool {
+	if target == nil {
+		return func(string) bool { return false }
+	}
 	seen := map[string]bool{}
 	var inside func(dir string) bool
 	inside = func(dir string) bool {
@@ -1259,6 +1672,48 @@ func listFiles(folder, prefix string) (map[string]listed, error) {
 		if err == nil && info != nil {
 			r, _ := filepath.Rel(folder, p)
 			m[prefix+"/"+filepath.ToSlash(r)] = listed{p, sentStamp{info.Size(), info.ModTime().UnixNano()}}
+		}
+		return err
+	})
+	return m, err
+}
+
+// openRawFolder opens the raw folder as the system reaches it, and its identity; nil, nil when there is none.
+// Only a missing folder is none: one that cannot be opened or looked at fails the backup (Codex review 5530814e).
+func openRawFolder(raw string) (*os.Root, os.FileInfo, error) {
+	if raw == "" {
+		return nil, nil, nil
+	}
+	root, err := os.OpenRoot(raw) // already resolved by mirrorList
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := root.Stat(".")
+	if err != nil {
+		root.Close()
+		return nil, nil, err
+	}
+	return root, st, nil
+}
+
+// listRawIn lists the raw folder through root, opened at folder, as listFiles does under raw/: only plain files, a
+// link an error. No root lists nothing.
+func listRawIn(root *os.Root, folder string) (map[string]listed, error) {
+	m := map[string]listed{}
+	if root == nil {
+		return m, nil
+	}
+	err := fs.WalkDir(root.FS(), ".", func(rel string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return ignoreMissing(err)
+		}
+		p := filepath.Join(folder, filepath.FromSlash(rel))
+		info, err := listedInfo(p, e, true)
+		if err == nil && info != nil {
+			m["raw/"+rel] = listed{p, sentStamp{info.Size(), info.ModTime().UnixNano()}}
 		}
 		return err
 	})
@@ -1309,6 +1764,9 @@ func sendOrder(list map[string]listed) []string {
 // 5da48eec4).
 func markUnsent(list map[string]listed, sent map[string]sentStamp) {
 	for rel, f := range list {
+		if !utf8.ValidString(rel) { // backup.json would keep another name for it (Codex review f3697b3b); refused anyway
+			continue
+		}
 		if was, ok := sent[rel]; !ok || was != f.stamp {
 			sent[rel] = sentStamp{Size: -1}
 		}
@@ -1410,7 +1868,9 @@ func sentHere(d dest) (map[string]sentStamp, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup -check: %w", err)
 	}
-	if to := placeOf(d); len(state.Files) > 0 && state.FilesTo != to {
+	// a place recorded counts with no files too: a store-only backup's record names its destination (task 253); stamps
+	// that name no place are refused only when there are some, as before
+	if to := placeOf(d); (len(state.Files) > 0 || state.FilesTo != "") && state.FilesTo != to {
 		// the stamps are another destination's, or name none: checking this one against them says nothing (publish review)
 		hint := "run trace backup first"
 		if state.FilesTo == "" { // -adopt takes only stamps that name no place (codex-review after d2316e58b)
@@ -1527,8 +1987,12 @@ func restoreFrom(o opts) error {
 	raw := matching(all, mirroredRaw)
 	// the store, its SQLite files, and this home's own settings: a config.json from the backup would redirect the next
 	// backups (Codex review 88df5f46)
-	keep := append(storeFiles(o.dbPath), filepath.Join(o.home, "config.json"), backupStatePath())
+	data := dataDir(activeHome, cfg)
+	keep := append(storeFiles(o.dbPath), filepath.Join(o.home, "config.json"), backupStatePath(), filepath.Join(data, receiptsDir))
 	if err := rawOntoStore(raw, o.archive, keep); err != nil {
+		return err
+	}
+	if err := rawInSnapshotFolders(raw, o.archive, data); err != nil {
 		return err
 	}
 	if err := restoreRaw(d, raw, o.archive); err != nil {
@@ -1596,6 +2060,60 @@ func rawOntoStore(raw []string, archive string, keep []string) error {
 		err = fmt.Errorf("%s would be restored as or around %s: restore the raw copies elsewhere (-archive); nothing done", raw[i], keep[j])
 	}
 	return err
+}
+
+// rawInSnapshotFolders fails, before anything is written, when a raw copy would land as one of a snapshot's own names
+// (snapshotFile) right in a backup-store-* folder of the data folder: a crafted backup could plant a mark there beside
+// a user's file (task 253). A user's other file there, or one named backup-store-*, restores as it was backed up (Codex
+// review 5530814e). Told by resolved name, case folded, and by the identity of the data folder, as firstClash tells
+// paths.
+func rawInSnapshotFolders(raw []string, archive, data string) error {
+	ids := entryIDs{}
+	dataKey, dataID := caseKey(resolvedPath(data)), ids.stat(resolvedPath(data))
+	folders := snapshotFolderIDs(resolvedPath(data))
+	for _, rel := range raw {
+		dst := resolvedPath(filepath.Join(archive, filepath.FromSlash(strings.TrimPrefix(rel, "raw/"))))
+		rest, byName := strings.CutPrefix(caseKey(dst), dataKey+string(filepath.Separator))
+		if byName && snapshotEntry(rest) || dataID != nil && snapshotByID(ids.of(dst), dataID, folders) {
+			return fmt.Errorf("%s would be restored as a snapshot's own file in a backup-store-* folder of the data folder %s: restore the raw copies elsewhere (-archive); nothing done", rel, data)
+		}
+	}
+	return nil
+}
+
+// snapshotEntry says rest, a case-folded path below the data folder, is <backup-store-*>/<a snapshot's own name>.
+func snapshotEntry(rest string) bool {
+	folder, name, ok := strings.Cut(rest, string(filepath.Separator))
+	return ok && strings.HasPrefix(folder, "backup-store-") && !strings.ContainsRune(name, filepath.Separator) && snapshotFile(name)
+}
+
+// snapshotByID says one of a path's entryIDs is <backup-store-*>/<a snapshot's own name> in the folder data, or a
+// snapshot's own name in one of folders, the backup-store-* folders there, by identity.
+// Only the path's own entry: a folder named store.db above it is not a snapshot's file (advise trace-253).
+func snapshotByID(entries []entryID, data os.FileInfo, folders []os.FileInfo) bool {
+	if len(entries) == 0 || entries[0].dir == nil {
+		return false
+	}
+	e := entries[0]
+	inFolder := !strings.ContainsRune(e.name, filepath.Separator) && snapshotFile(e.name) &&
+		slices.ContainsFunc(folders, func(f os.FileInfo) bool { return os.SameFile(e.dir, f) })
+	return inFolder || os.SameFile(e.dir, data) && snapshotEntry(e.name)
+}
+
+// snapshotFolderIDs are the backup-store-* folders right in data, by identity.
+func snapshotFolderIDs(data string) []os.FileInfo {
+	found, _ := os.ReadDir(data)
+	var out []os.FileInfo
+	for _, f := range found {
+		if strings.HasPrefix(caseKey(f.Name()), "backup-store-") {
+			// a folder itself, never a link: cleanup takes none, so the folder a link names is not a snapshot's
+			// (publish review ac0eb7d0)
+			if st, err := os.Lstat(filepath.Join(data, f.Name())); err == nil && st.IsDir() {
+				out = append(out, st)
+			}
+		}
+	}
+	return out
 }
 
 // firstClash is the first of dsts that is, lies inside or holds one of keep, as indexes (-1 for none), told by

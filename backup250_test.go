@@ -897,8 +897,8 @@ func TestBackupRemovesAnAbandonedSnapshot(t *testing.T) {
 	_, home := bkHome(t, to, "")
 	q, _ := json.Marshal(home)
 	bkConfig(t, home, to, `, "backup_also": [`+string(q)+`]`)
+	genuineSnapshot(t, home, "backup-store-123") // task 253: with TRACE's receipt
 	mmWrite(t, filepath.Join(home, "backup-store-123", "store.db.gz"), "an abandoned snapshot")
-	mmWrite(t, filepath.Join(home, "backup-store-123", snapshotMark), "")
 	mmWrite(t, filepath.Join(home, "backup-store-mine", "notes.txt"), "the user's")
 	// advise trace-250-r9: one holding only store.db but no mark of TRACE's is the user's too
 	mmWrite(t, filepath.Join(home, "backup-store-manual", "store.db"), "the user's own copy")
@@ -926,7 +926,7 @@ func TestAbandonedSnapshotsInABracketedDataFolder(t *testing.T) {
 	top := t.TempDir()
 	home, other := filepath.Join(top, "trace[1]"), filepath.Join(top, "trace1")
 	for _, d := range []string{home, other} {
-		mmWrite(t, filepath.Join(d, "backup-store-9", snapshotMark), "")
+		genuineSnapshot(t, d, "backup-store-9") // task 253: with TRACE's receipt
 		mmWrite(t, filepath.Join(d, "backup-store-9", "store.db.gz"), "x")
 	}
 	oldHome := activeHome
@@ -949,15 +949,13 @@ func TestAbandonedSnapshotsLockAndJournal(t *testing.T) {
 	oldHome := activeHome
 	t.Cleanup(func() { activeHome = oldHome })
 	activeHome, cfg.Data = home, ""
-	live := filepath.Join(home, "backup-store-live")
-	os.MkdirAll(live, 0o755)
+	live := genuineSnapshot(t, home, "backup-store-live") // task 253: both with TRACE's receipt
 	held, err := tryLock(filepath.Join(live, snapshotMark))
 	if err != nil || held == nil {
 		t.Fatal("cannot hold the mark", err)
 	}
 	mmWrite(t, filepath.Join(live, "store.db"), "in the making")
-	killed := filepath.Join(home, "backup-store-killed")
-	mmWrite(t, filepath.Join(killed, snapshotMark), "")
+	killed := genuineSnapshot(t, home, "backup-store-killed")
 	mmWrite(t, filepath.Join(killed, "store.db"), "half")
 	mmWrite(t, filepath.Join(killed, "store.db-journal"), "journal")
 	removeAbandonedSnapshots()
@@ -1008,7 +1006,7 @@ func TestAbandonedSnapshotCleanupRemovesOnlyWhatItChecked(t *testing.T) {
 	mmWrite(t, filepath.Join(dir, "store.db.gz"), "x")
 	checked := []string{snapshotMark, "store.db.gz"}
 	mmWrite(t, filepath.Join(dir, "late.txt"), "put there after the check")
-	removeChecked(dir, checked, nil)
+	cleanSnapshot(openSameDir(dir), dir, nil, checked)
 	if _, err := os.Stat(filepath.Join(dir, "late.txt")); err != nil {
 		t.Errorf("a file put there after the check was removed: %v", err)
 	}
@@ -1023,7 +1021,7 @@ func TestAbandonedSnapshotKeepsItsMarkWhenAFileStays(t *testing.T) {
 	dir := t.TempDir()
 	mmWrite(t, filepath.Join(dir, snapshotMark), "")
 	mmWrite(t, filepath.Join(dir, "store.db.gz", "inside"), "a folder where a file was: it cannot be removed as one")
-	removeChecked(dir, []string{snapshotMark, "store.db.gz"}, nil)
+	cleanSnapshot(openSameDir(dir), dir, nil, []string{snapshotMark, "store.db.gz"})
 	if _, err := os.Stat(filepath.Join(dir, snapshotMark)); err != nil {
 		t.Errorf("the mark went though a checked file stayed: %v", err)
 	}

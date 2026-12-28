@@ -185,9 +185,13 @@ func TestBackupStopsWhenRawAppearsMidRun(t *testing.T) {
 	q, _ := json.Marshal(also)
 	_, home := bkHome(t, to, `, "backup_also": [`+string(q)+`]`)
 	raw := filepath.Join(also, "raw")
-	old := afterRawLooked
-	t.Cleanup(func() { afterRawLooked = old })
-	afterRawLooked = func() { mmWrite(t, filepath.Join(raw, "p", "s"), "abc") }
+	old := rawStep
+	t.Cleanup(func() { rawStep = old })
+	rawStep = func(stage string) {
+		if stage == "listed" {
+			mmWrite(t, filepath.Join(raw, "p", "s"), "abc")
+		}
+	}
 	if _, err := icRun(t, false, "", "backup", "-home", home, "-archive", raw); err == nil || !strings.Contains(err.Error(), "raw folder") {
 		t.Errorf("raw made mid-run: %v", err)
 	}
