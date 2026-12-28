@@ -418,7 +418,7 @@ TRACE's home is `-home`, else `$TRACE_HOME`, else `~/.trace`. Settings are read 
 | `reinject` | turns on the rule card: `{}`, or `{"factor": 7, "budget": 8000}` (new context, in card sizes, before it comes again; most characters of the card) | off |
 | `not_typed_by_user` | periods when someone or something else typed in your terminal, so those prompts are not shown as yours: `[{"from": "2026-09-29", "to": "2026-10-08", "note": "a script drove the console"}]` (UTC dates, both included) | none |
 | `backup_to` | where the daily copy goes: a folder or `host:path` (ssh); `none` is a no (see [Backups and restore](#backups-and-restore)) | asked at install |
-| `backup_also` | more folders mirrored in each daily copy, under `also/<n>/` | none |
+| `backup_also` | more folders mirrored in each daily copy, under `also/<n>/`; a file link inside one is copied as the file it points to, even one outside the folder | none |
 | `backup_keep` | store copies kept at the destination | 7 |
 | `keep` | absolute folders inside the system temp folder whose sessions are recalled all the same (`trace keep` adds one); an absolute `scope` entry exempts its folder too | none |
 

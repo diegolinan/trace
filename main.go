@@ -96,7 +96,7 @@ type opts struct {
 	text, at, zone, level, under, kind, points, quote, replaces, about, evidence, folder, user, extras            string
 	backupTo, from, every, session                                                                                string
 	n                                                                                                             int
-	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, ready, oneline               bool
+	all, migrate, stop, final, self, decision, machine, allProjects, verbose, check, adopt, ready, oneline        bool
 	waits, then                                                                                                   listFlag // waits: -after and -needs, "after:"/"needs:" + value, in the order given (SPEC T5)
 	given                                                                                                         map[string]bool
 	args                                                                                                          []string
@@ -217,6 +217,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.extras, "extras", "", "install -host claude-code: the optional parts, comma-separated: "+extraWords()+", or none; replaces the saved answers, and a part left out is turned off (SPEC W5)")
 	fs.StringVar(&o.backupTo, "backup-to", "", "install: where the daily copy of the memory goes, a folder or host:path (ssh), or none; asked when not answered (SPEC V6)")
 	fs.BoolVar(&o.check, "check", false, "backup: check the newest copy instead of making one (SPEC V5)")
+	fs.BoolVar(&o.adopt, "adopt", false, "backup: take the copies backup.json records as sent to the current destination, without sending them again (SPEC V3)")
 	fs.StringVar(&o.from, "from", "", "restore: rebuild this home from a daily copy, <dest>/<host> (SPEC R2)")
 	fs.BoolVar(&o.migrate, "migrate", false, "install, uninstall: take over TRACE hooks that name no home (installed before -home existed)")
 	fs.BoolVar(&o.verbose, "v", false, "check-ignore: say why (git's form; the answer always says why, SPEC I20)")

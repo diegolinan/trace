@@ -198,10 +198,11 @@ func bkNoTemp(t *testing.T, home string) {
 	}
 }
 
-func bkNoPart(t *testing.T, dir string) {
+// bkNoStaging fails when a file is left in dir's staging folder (task 250).
+func bkNoStaging(t *testing.T, dir string) {
 	t.Helper()
 	for p := range bkTree(t, dir) {
-		if strings.HasSuffix(p, ".part") {
+		if strings.HasPrefix(p, stagingDir+"/") {
 			t.Errorf("%s left in %s", p, dir)
 		}
 	}
@@ -275,16 +276,17 @@ func TestBackupContents(t *testing.T) {
 	}
 
 	// only what changed is sent again
-	mmWrite(t, filepath.Join(hostDir, "also", "0", "memory", "a.md"), "tampered")
+	// a copy changed at the destination at the same size is not sent again (one of another size is: task 250)
+	mmWrite(t, filepath.Join(hostDir, "also", "0", "memory", "a.md"), "tampered"[:2])
 	f, _ := os.OpenFile(filepath.Join(also, "memory", "b.md"), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString("more\n")
 	f.Close()
 	bkBackup(t, home)
-	if m := bkTree(t, filepath.Join(hostDir, "also", "0")); m["memory/a.md"] != "tampered" || m["memory/b.md"] != "b\nmore\n" {
+	if m := bkTree(t, filepath.Join(hostDir, "also", "0")); m["memory/a.md"] != "ta" || m["memory/b.md"] != "b\nmore\n" {
 		t.Errorf("second run: %v", m)
 	}
 
-	// a file that grows after it is listed is sent up to its listed size
+	// a file that grows after it is listed is sent as the handle opened to send it has it, with that stamp (task 250)
 	src := t.TempDir()
 	mmWrite(t, filepath.Join(src, "s.jsonl.gz"), "first")
 	list, err := listFiles(src, "raw")
@@ -299,24 +301,29 @@ func TestBackupContents(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := map[string]sentStamp{}
-	if n, err := sendChanged(d, list, sent); err != nil || n != 5 || sent["raw/s.jsonl.gz"].Size != 5 {
+	if n, err := sendChanged(d, list, sent); err != nil || n != 11 || sent["raw/s.jsonl.gz"].Size != 11 {
 		t.Fatalf("sendChanged: %d bytes, %v, recorded %v", n, err, sent)
 	}
-	if b, _ := os.ReadFile(filepath.Join(hostDir, "raw", "s.jsonl.gz")); string(b) != "first" {
-		t.Errorf("sent %q, want the listed 5 bytes", b)
+	if b, _ := os.ReadFile(filepath.Join(hostDir, "raw", "s.jsonl.gz")); string(b) != "firstsecond" {
+		t.Errorf("sent %q, want the file as opened", b)
 	}
 }
 
-// SPEC V2: a folder (leftover .part files go, a missing folder fails with nothing left behind) and host:path through
-// ssh with BatchMode, ConnectTimeout and --, every path single-quoted, every file through .part.
+// SPEC V2: a folder (leftover staging files go, a file of the user's ending in .part stays, a missing folder fails
+// with nothing left behind) and host:path through ssh with BatchMode, ConnectTimeout and --, every path single-quoted,
+// every file through the staging folder.
 func TestBackupDestinations(t *testing.T) {
 	bkNoSSH(t)
 	to := t.TempDir()
 	_, home := bkHome(t, to, "")
 	hostDir := filepath.Join(to, backupHost())
-	mmWrite(t, filepath.Join(hostDir, "raw", "old.part"), "half")
+	mmWrite(t, filepath.Join(hostDir, stagingDir, "0123456789abcdef.tmp"), "half")
+	mmWrite(t, filepath.Join(hostDir, "also", "9", "output.part"), "a file of the user's")
 	bkBackup(t, home)
-	bkNoPart(t, hostDir)
+	bkNoStaging(t, hostDir)
+	if b, _ := os.ReadFile(filepath.Join(hostDir, "also", "9", "output.part")); string(b) != "a file of the user's" {
+		t.Errorf("a file ending in .part was removed: %q", b)
+	}
 	if len(bkCopies(hostDir)) != 1 {
 		t.Fatalf("no store copy in %s: %v", hostDir, bkTree(t, hostDir))
 	}
@@ -355,9 +362,9 @@ func TestBackupDestinations(t *testing.T) {
 	remote, log := bkFake(t)
 	_, home = bkHome(t, "backup.invalid:~/my copies/it's", "")
 	hostDir = filepath.Join(remote, "my copies", "it's", backupHost())
-	mmWrite(t, filepath.Join(hostDir, "raw", "old.part"), "half")
+	mmWrite(t, filepath.Join(hostDir, stagingDir, "0123456789abcdef.tmp"), "half")
 	bkBackup(t, home)
-	bkNoPart(t, hostDir)
+	bkNoStaging(t, hostDir)
 	if len(bkCopies(hostDir)) != 1 || !maps.Equal(bkTree(t, filepath.Join(home, "raw")), bkTree(t, filepath.Join(hostDir, "raw"))) {
 		t.Fatalf("over ssh: %v", bkTree(t, hostDir))
 	}
@@ -369,8 +376,10 @@ func TestBackupDestinations(t *testing.T) {
 		}
 		if cmd := c[len(c)-1]; strings.Contains(cmd, "cat >") {
 			puts++
-			if !strings.Contains(cmd, ".part' && [") || !strings.Contains(cmd, "&& mv '") {
-				t.Errorf("a file not written through .part and a checked rename: %s", cmd)
+			ln, mv := strings.Index(cmd, "then ln '"), strings.Index(cmd, "&& mv '")
+			if !strings.Contains(cmd, "/"+stagingDir+"/") || !strings.Contains(cmd, ".tmp' && [") || ln < 0 || mv < ln ||
+				!strings.Contains(cmd, "else ln '") {
+				t.Errorf("a file not written through the staging folder and a checked rename: %s", cmd)
 			}
 		}
 	}
@@ -597,7 +606,7 @@ func TestInstallBackup(t *testing.T) {
 	if out := exInstall(t, home, proj); icConfig(t, home)["backup_to"] != nil || !strings.Contains(out, "-backup-to") {
 		t.Errorf("no terminal, no flag: %v\n%s", icConfig(t, home)["backup_to"], out)
 	}
-	to := t.TempDir()
+	to := localDir(t.TempDir()) // saved resolved, as tested (macOS /var is a link)
 	out := exInstall(t, home, proj, "-backup-to", to)
 	if icConfig(t, home)["backup_to"] != to || !strings.Contains(out, "whole memory") || !strings.Contains(out, "only you control") {
 		t.Errorf("-backup-to: %v\n%s", icConfig(t, home)["backup_to"], out)
@@ -608,7 +617,7 @@ func TestInstallBackup(t *testing.T) {
 	if out := exInstall(t, home, proj, "-extras", "none"); icConfig(t, home)["backup_to"] != to || strings.Contains(out, "-backup-to") {
 		t.Errorf("-extras touched the answer: %v\n%s", icConfig(t, home)["backup_to"], out)
 	}
-	to2 := t.TempDir()
+	to2 := localDir(t.TempDir())
 	if exInstall(t, home, proj, "-backup-to", to2); icConfig(t, home)["backup_to"] != to2 {
 		t.Errorf("-backup-to did not replace the answer: %v", icConfig(t, home)["backup_to"])
 	}

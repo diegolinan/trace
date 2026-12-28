@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -44,9 +42,7 @@ func writeWholeIn(root *os.Root, rel string, r io.Reader) error {
 		return err
 	}
 	beforeRawWrite(rel)
-	b := make([]byte, 8)
-	rand.Read(b)
-	tmp := filepath.Join(dir, ".trace-"+hex.EncodeToString(b)+".tmp") // 64 random bits: a name taken fails O_EXCL, never written through
+	tmp := filepath.Join(dir, ".trace-"+randomName()+".tmp") // 64 random bits: a name taken fails O_EXCL, never written through
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // private, as os.CreateTemp made it (review 165f8474)
 	if err != nil {
 		return err

@@ -252,8 +252,9 @@ func TestImportRawFolderNotAFolder(t *testing.T) {
 	}
 }
 
-// Review 7bf21e67: backup lists only plain files; a link in the raw folder is not sent, so its target never leaves.
-func TestBackupSkipsALinkInRaw(t *testing.T) {
+// Review 7bf21e67: a link in the raw folder is never sent, so its target never leaves; since advise trace-250-r7 the
+// listing fails naming it, as for a hard link, rather than dropping it from the copy unnoticed.
+func TestBackupRefusesALinkInRaw(t *testing.T) {
 	dir := t.TempDir()
 	raw := filepath.Join(dir, "raw")
 	os.MkdirAll(raw, 0o755)
@@ -264,11 +265,33 @@ func TestBackupSkipsALinkInRaw(t *testing.T) {
 		t.Skip("no file symlinks here:", err)
 	}
 	m, err := listFiles(raw, "raw")
-	if err != nil {
+	if !errors.Is(err, errLink) || !strings.Contains(err.Error(), "s2.jsonl.gz") {
+		t.Errorf("listing a link in raw: %v, want it refused by name", err)
+	}
+	if _, ok := m["raw/s2.jsonl.gz"]; ok {
+		t.Errorf("listed the link: %v", m)
+	}
+}
+
+// Advise trace-250-r7: a raw file sent before and unchanged since is still opened as it would be sent, so a hard
+// link made to it later fails the backup instead of passing on its old stamp.
+func TestBackupUnchangedRawFileGainsAHardLink(t *testing.T) {
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "raw")
+	os.MkdirAll(raw, 0o755)
+	os.WriteFile(filepath.Join(raw, "s1.jsonl.gz"), []byte("a copy"), 0o600)
+	to := t.TempDir()
+	sent := map[string]sentStamp{}
+	list, _ := listFiles(raw, "raw")
+	if _, err := sendChanged(folderDest{to, "h"}, list, sent); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m["raw/s1.jsonl.gz"]; !ok || len(m) != 1 {
-		t.Errorf("listed %v, want only the plain copy", m)
+	if err := os.Link(filepath.Join(raw, "s1.jsonl.gz"), filepath.Join(dir, "other")); err != nil {
+		t.Skip("no hard links here:", err)
+	}
+	list, _ = listFiles(raw, "raw")
+	if _, err := sendChanged(folderDest{to, "h"}, list, sent); !errors.Is(err, errLink) {
+		t.Errorf("an unchanged raw file with a new hard link: %v, want it refused", err)
 	}
 }
 
@@ -294,7 +317,8 @@ func TestBackupRawFolderLinkAndSwapBelow(t *testing.T) {
 	os.Rename(filepath.Join(real, "p"), filepath.Join(real, "p-moved"))
 	folderLink(t, out, filepath.Join(real, "p"))
 	to := filepath.Join(dir, "backup")
-	if err := folderDest(to).put("raw/p/s1.jsonl.gz", f.path, f.stamp.Size); err == nil {
+	os.MkdirAll(to, 0o755)
+	if _, err := sendFile(folderDest{dir: to}, "raw/p/s1.jsonl.gz", f.path); err == nil {
 		t.Error("a folder swapped for a link out of the raw folder was read")
 	}
 	if b, _ := os.ReadFile(filepath.Join(to, "raw", "p", "s1.jsonl.gz")); len(b) != 0 {
@@ -308,7 +332,7 @@ func TestNoRawFolderBackupAndRestore(t *testing.T) {
 	if m, err := listFiles("", "raw"); err != nil || len(m) != 0 {
 		t.Errorf("listed %d files, %v; want none", len(m), err)
 	}
-	if err := restoreRaw(folderDest(t.TempDir()), nil, ""); err != nil {
+	if err := restoreRaw(folderDest{dir: t.TempDir()}, nil, ""); err != nil {
 		t.Errorf("a store-only restore: %v", err)
 	}
 }
@@ -327,11 +351,36 @@ func TestBackupRawFolderIsTheCurrentOne(t *testing.T) {
 	if !ok {
 		t.Fatalf("listed %v", m)
 	}
-	to := filepath.Join(t.TempDir(), "backup")
-	if err := folderDest(to).put("raw/p/s.jsonl.gz", f.path, f.stamp.Size); err != nil {
+	to := t.TempDir()
+	if _, err := sendFile(folderDest{dir: to}, "raw/p/s.jsonl.gz", f.path); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(to, "raw", "p", "s.jsonl.gz")); string(b) != "a copy" {
 		t.Errorf("sent %q", b)
+	}
+}
+
+// Publish review of v0.3.124 (fifth pass): a backup_also folder holding the raw folder does not list the raw files a
+// second time, so they go only by raw/, opened with its checks (a hard link there refused before any byte is sent).
+func TestBackupAlsoLeavesTheRawFolderOut(t *testing.T) {
+	smKeepCfg(t)
+	home := t.TempDir()
+	raw := filepath.Join(home, "raw")
+	os.MkdirAll(filepath.Join(raw, "p"), 0o755)
+	os.WriteFile(filepath.Join(raw, "p", "s"), []byte("a copy"), 0o600)
+	os.WriteFile(filepath.Join(home, "notes.md"), []byte("mine"), 0o600)
+	cfg.BackupAlso = []string{home}
+	list, err := mirrorList(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := list["raw/p/s"]; !ok {
+		t.Errorf("raw/p/s not listed: %v", list)
+	}
+	if _, ok := list["also/0/notes.md"]; !ok {
+		t.Errorf("also/0/notes.md not listed: %v", list)
+	}
+	if _, ok := list["also/0/raw/p/s"]; ok {
+		t.Error("the raw file is listed again under backup_also, where its checks do not apply")
 	}
 }

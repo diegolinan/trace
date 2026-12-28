@@ -61,3 +61,7 @@ func plainFile(fd int, rel string) error {
 	}
 	return unix.SetNonblock(fd, false)
 }
+
+// openNoWait makes an open of a FIFO return at once instead of waiting for a writer; it changes nothing for a
+// regular file (codex-review after e64c1cfe5).
+const openNoWait = unix.O_NONBLOCK

@@ -45,3 +45,6 @@ func plainFile(f *os.File, rel string) error {
 	}
 	return nil
 }
+
+// openNoWait is nothing here: Windows has no FIFO a plain open would wait on.
+const openNoWait = 0

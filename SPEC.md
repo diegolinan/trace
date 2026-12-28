@@ -552,8 +552,10 @@ the project folder; nothing ran, and nothing said so.
   never writes through it, so the other name keeps its bytes (agreed with Codex, review 7bf21e67); a symlink or
   junction there is still refused. `backup` sends a raw copy only as a plain file with one link, opened the same way:
   a link or a hard link in the raw folder is never sent, since what it names may be a file never meant to leave; the
-  backup fails naming it (tests `TestBackupSkipsALinkInRaw`, `TestBackupRefusesAHardLinkInRaw`); `backup_also`
-  folders, the user's own, are mirrored as they are. A tool result is read the same way through a root at the projects
+  backup fails naming it, a file sent before and unchanged since included (tests `TestBackupRefusesALinkInRaw`,
+  `TestBackupRefusesAHardLinkInRaw`, `TestBackupUnchangedRawFileGainsAHardLink`); `backup_also`
+  folders, the user's own, are mirrored as they are: a file link inside one is followed and the file it points to is
+  sent, even one outside the folder, whoever made the link (advise trace-250-r5). A tool result is read the same way through a root at the projects
   folder: one under a `tool-results` folder linked outside it is not read (test `TestResultSourceFolderLinkedOutside`).
   A raw folder not there yet is made (test `TestRawFolderMadeWhenMissing`); `restore -from` that meets a link stops
   before it writes the store, so no store says the restore is done (test `TestRestoreStopsBeforeTheStore`). Known
@@ -2006,29 +2008,95 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   `store/trace-<YYYY-MM-DD>-<HHMM>.db.gz`, a consistent copy of the store made with SQLite `VACUUM INTO` into the data
   folder, gzipped by Go's `compress/gzip`, the temporary files deleted afterwards and on any failure (UTC in the name);
   `raw/`, a mirror of the raw copies folder (`-archive`, default `<data>/raw`) where only files whose size or
-  modification time changed since the last success are sent, each up to the size it had when listed (raw files grow
-  by appended gzip members); `also/<n>/`, the same mirror for the n-th folder (from 0) in config.json `"backup_also"`
+  modification time changed since the last success are sent, each opened once and sent as that handle has it: its
+  size and time are taken from the handle and recorded, so a file replaced by a rewrite since it was listed goes whole,
+  never cut at the listed size (task 250, agreed with Codex). Known limit: a raw copy caught in the middle of an
+  append is sent with part of its last gzip member; the next backup sends it again whole, since its size and time
+  changed, and until then that copy's last member is unreadable at the destination. A file the destination lacks, or
+  holds at another size than recorded, is sent again whatever its stamp (one an older TRACE removed as a `.part`
+  leftover, or one lost there; test `TestBackupResendsWhatTheDestinationLacks`); `also/<n>/`, the same mirror for the n-th folder (from 0) in config.json `"backup_also"`
   (for example Claude Code's memory folder). The newest `"backup_keep"` store copies (default 7) stay; older
-  `store/trace-*.db.gz` of this host are deleted by name order, nothing else ever. config.json is not in the copy.
-  Test: `TestBackupContents` (with a writer running during the copy).
+  `store/trace-<YYYY-MM-DD>-<HHMM>.db.gz` of this host are deleted by name order, nothing else ever (another file
+  there, such as a `store/trace-manual.db.gz` of the user's, is neither deleted nor restored), and only once the mirrors are
+  sent, and the new store copy, taken before them (so it never says more of a transcript was read than the mirror
+  holds), is written after them too: a run that fails halfway neither replaces nor prunes the
+  last complete store copy, nor leaves one more copy per failed run (test `TestBackupFailedRunKeepsTheOldStore`).
+  The mirror itself is one generation, updated file by file (each file whole): a transcript's set-aside
+  `.replaced-<time>.gz` copy is sent before the live one that replaced it, so a run failing between them never loses
+  the old transcript at the destination (test `TestBackupSendsReplacedCopiesFirst`); known limit: a run that fails
+  halfway, or a transcript rewritten while a backup runs, can leave mirrored files newer than the newest store copy,
+  which restore pairs as they are (advise trace-250-r8); and a transcript rewritten between the listing and its send
+  can leave the destination without the previous version until a later successful run sends its `.replaced-` copy,
+  so losing this machine before then loses that version (advise trace-250-r9).
+  config.json is not in the copy: kept out by its place, by its identity when the run starts and by its identity when
+  each file is opened to be sent, under any name a link to it has. Known limit: config.json replaced more than once
+  during a run, with an intermediate version kept under another name in a `backup_also` folder (by an editor or
+  anyone), can be sent under that name (advise trace-250-r13). A copy of config.json that a version before v0.3.124
+  sent from a `backup_also` folder holding the home stays at the destination: TRACE no longer tracks it and does not
+  remove it, since a path alone does not prove the file is TRACE's; remove it by hand (advise trace-250-r15).
+  Known limit: the newest store copy is the one whose name, this machine's clock at the run, sorts last. After the
+  clock is set back, a later copy can have an earlier name, and with `backup_keep` of 2 or more `restore -from` (which
+  takes a host folder and picks the store copy itself, never one named) and `backup -check` take the older one. That
+  copy is a complete, consistent store, but restore joins it to the newer mirrors, so it is not the memory as of one
+  moment (advise trace-250-r17). A `backup_also` folder that holds the raw folder does not copy the raw files again:
+  they go only as `raw/`, with its checks. Two names to send with the same key under `ToLower(ToUpper(name))` fail the
+  backup, naming both, whatever the destination, since one that folds case would keep only one; a destination that
+  tells them apart is refused too. Known limits: that key is not a full Unicode folding, and no other equivalence a
+  destination may apply (such as Unicode normalization) is checked; a file deleted from the source, whose copy the
+  mirror keeps, is replaced at a destination that folds case by a later file of the same name but for case (advise
+  trace-250-r20, r21). A name to send with a line break fails the backup, naming it, before any byte is sent: an ssh
+  destination's listing could no longer be read. `restore -from` of a backup holding two raw names the raw folder takes
+  as one file (apart only in case or in Unicode normalization, from a host that tells them apart or left by a rename)
+  restores both into a folder that tells them apart; into one that takes them as one it fails, naming both, before the
+  second replaces the first, and before the store, so the restore is not done (told by the file the folder holds, not
+  by the names). A folder destination whose host folder overlaps the raw folder or a `backup_also` folder (is it,
+  lies inside it, or holds it, there yet or not) fails the backup before anything is written there, since each run
+  would copy the ones before (advise trace-250-r24, r25).
+  Test: `TestBackupContents` (with a writer running during the copy), `TestBackupRefusesANewlineName`,
+  `TestRestoreEquivalentNames`, `TestBackupRefusesADestinationInsideWhatItCopies`.
 - **V2. Where it goes.** config.json `"backup_to"` is a folder (a second disk, a mounted share), which must exist, or
   `host:path` sent with the system's OpenSSH `ssh` (present on Windows 10+, macOS and Linux), always with `-o
   BatchMode=yes -o ConnectTimeout=15` and `--` before the host, never disabling host-key checks, under a hard timeout
   of 10 minutes per call. A path with a drive letter or a leading separator is a folder; a folder typed relative is
   saved absolute. A remote path starting `~/` is taken from the remote home folder, where ssh starts (it is quoted,
-  so the shell would not expand `~`). Every file is written as
-  `<name>.part` and renamed when complete, on both kinds of destination; over ssh the file goes in on the
-  connection's stdin (`cat > '<name>.part'`), and the rename runs only when the `.part` holds exactly the bytes sent.
+  so the shell would not expand `~`). Every file is written to a new file of a random name in `<host>/.staging/`,
+  outside `raw/`, `also/` and `store/`, and renamed into place only when it holds exactly the bytes sent, on both kinds
+  of destination; a transfer cut halfway leaves the copy already there as it was (task 250). Over ssh the file goes in
+  on the connection's stdin (`cat > '<host>/.staging/<random>.tmp'`) and one that fails is removed; when a copy is
+  already at the final name, a hard link from it into `.staging/` (`ln`, removed at once) proves both are one file
+  system before `mv`, which across two would copy and delete and could leave part of a file over the complete copy, so
+  such a put fails with nothing moved (a remote that keeps no hard links fails too); a new copy is made by `ln` from
+  the staged file, whole at once and refused across two file systems, never by `mv` (review 61602bec). The listing names a link in the remote backup, as at a folder. At a folder every
+  write, removal and read goes through one `os.Root` opened at the configured folder: a link where a copy goes is
+  refused and named, never written through, and a folder there swapped for a link out of it is not followed out; a
+  copy is written private (0600). `restore -from` and `backup -check` read a folder backup through `openLeaf` (I8a): a
+  link or a hard link in it is refused and named, before the store is placed. Leftover temporary files in `.staging/`
+  (a direct child named `<16 hex digits>.tmp`, the format TRACE makes) are deleted on the next run, and never restored
+  or checked as copies; TRACE leaves nothing of its own among the copies, and nothing else is deleted: a file of the user's whose name ends in `.part` stays, and so do the
+  `<name>.part` leftovers of TRACE before v0.3.124, which cannot be told from one. The remote side's links are task 251.
   scp is not used: OpenSSH 9+ scp talks SFTP and reads a remote path literally, older scp passes it to the remote
-  shell, so no one quoting fits both, and scp cannot send a growing file up to its listed size. Leftover `.part`
-  files of this host are deleted on the next run. Remote commands are plain POSIX (`mkdir -p`, `cat`, `wc -c`, `mv`,
-  `rm -f`, `find`) with each path single-quoted. Test: `TestBackupDestinations` (folder; host:path with a fake ssh
-  checking its arguments, quoting and the `.part` renames).
+  shell, so no one quoting fits both. Remote commands are plain POSIX (`mkdir -p`, `cat`, `wc -c`, `mv`, `rm -f`,
+  `find`) with each path single-quoted. Tests: `TestBackupDestinations` (folder; host:path with a fake ssh checking
+  its arguments, quoting and the staged renames), `TestBackupDestLinkAtTheCopy`, `TestBackupDestFolderLinkedOut`,
+  `TestBackupCutTransferKeepsTheCopy`, `TestBackupReplacedAfterListing`, `TestBackupKeepsAFileEndingInPart`,
+  `TestRestoreRefusesALinkInTheBackup`.
 - **V3. When it runs.** At SessionStart and at Stop, when a destination is set and the last success is older than 24
   hours, the hook starts `trace backup` as a detached process, once (a lock file next to the store; a run in progress
   or a lock younger than 2 hours means none starts). It never runs inside the alarm or the hook itself.
   `<data>/backup.json` records the last attempt, last success, sizes, time taken, the last error, and the size and
-  modification time of each mirrored file as it is sent, so a run that fails halfway does not send those again. A
+  modification time of each mirrored file as it is sent, so a run that fails halfway does not send those again, and
+  where they were sent: at another destination, back at an earlier one, or with no place recorded (a backup.json from
+  before v0.3.124), nothing is taken as sent and the mirror goes again whole, once (test
+  `TestBackupStampsBelongToTheirDestination`). `trace backup -adopt` binds the recorded copies to the current
+  destination without sending them, for a mirror known to have been sent there (only stamps that name no place, or
+  this one; those of another known destination are refused, so a move takes a normal backup); a copy missing there or of another
+  size is still sent again, and `backup -check` refuses stamps of another place or none until one of the two ran
+  (test `TestBackupLegacyStampsAndAdopt`). A file listed but not sent yet, or changed since it was, is recorded as unsent before any is sent,
+  so a run that fails halfway, the first one included, leaves `-check` naming it (test
+  `TestBackupFirstRunFailureNamesUnsentFiles`). A backup.json that cannot be read is set aside as
+  `backup.json.unreadable` (one kept) before a run rewrites it, the run sends everything again, and its last error says
+  so even when the copy succeeds; if it cannot be set aside, nothing is written and the start block says backup.json
+  cannot be read (test `TestBackupUnreadableStateSetAside`). A
   backup that cannot be started is recorded as a failed attempt. `trace backup` run by hand does the same in the
   foreground. Test: `TestBackupTrigger`.
 - **V4. A failing backup is visible.** When a destination is set and the last success is older than 48 hours, or the
@@ -2036,14 +2104,22 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   no step cuts, inside B's 9,500 limit (as S7); before the first run, nothing is said. `trace stats` shows the last
   success. Test: `TestBackupVisible` (clip and block size).
 - **V5. Check and restore.** `trace backup -check` runs `PRAGMA integrity_check` on the newest store copy (fetched to
-  the temp folder, from either kind of destination) and checks the mirror's file sizes against backup.json. `trace
+  the temp folder, from either kind of destination) and checks the mirror's file sizes against backup.json; at a
+  folder it also opens each mirrored file as restore would (`openLeaf`), so a link or a hard link put there since is
+  named (test `TestBackupCheckNamesAHardLinkAtTheDestination`; the ssh side is task 251). Known limit: the backup
+  folder, like the raw folder and the data folder (where trace.db and the backup's own snapshot folders live; a
+  snapshot folder renamed and replaced meanwhile can lose what is put in its place, advise trace-250-r11), needs TRACE
+  as its only writer, and its path (parents included) must stay as it is
+  while a backup runs: a folder renamed and replaced by a link meanwhile is followed (advise trace-250-r6); a file there changed at the same size by someone else
+  passes both the check and a restore unnoticed, and a link put there in place of a copy at the same size is named by
+  `-check` and refused by restore but not replaced by backup, which still reports success (advise trace-250-r3). `trace
   restore -from <dest>/<host>` (R2) rebuilds a home on a new machine, whose own host name differs, so the copy's host
   folder is named: it refuses if the target store exists, fetches the newest store copy and the raw mirror, places
   them, and prints what to install next (the name and scope are asked again; `also/` is left where it is, named).
   Test: `TestBackupRestore` (a full round trip into a temp home, then search and rule list match).
 - **V6. Install asks**, after the name and the every-project yes, on Claude Code and Codex installs alike: whether to
   copy the memory every day to another disk or machine and, on a yes, where; a no is saved as `"none"` and not asked
-  again, and a blank answer saves nothing. It tests the destination with a small `.part` write and rename, then deletes it; a refused ssh login or a
+  again, and a blank answer saves nothing. It tests the destination with a small staged write and rename, then deletes it; a refused ssh login or a
   missing folder says so and the install stops with nothing written. `-backup-to <dest>` answers without a terminal
   and replaces a saved answer, as `-user` (U4); `-backup-to none` is a no and is saved. With no person and no flag,
   install prints how to add it. `-extras` does not touch it. install.sh and install.ps1 pass `TRACE_BACKUP_TO`.

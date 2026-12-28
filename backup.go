@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +36,8 @@ type backupState struct {
 	StoreBytes  int64                `json:"store_bytes"`
 	SentBytes   int64                `json:"sent_bytes"` // mirror bytes the last run sent
 	Seconds     float64              `json:"seconds"`
-	Files       map[string]sentStamp `json:"files"` // each mirrored file as last sent, by its path in the host folder
+	Files       map[string]sentStamp `json:"files"`              // each mirrored file as last sent, by its path in the host folder
+	FilesTo     string               `json:"files_to,omitempty"` // where Files were sent (backup_to/host): another place starts over
 }
 
 // sentStamp is a mirrored file's size and modification time when it was listed.
@@ -50,8 +54,8 @@ type listed struct {
 
 // dest is a backup destination's host folder (SPEC V2). Paths are slash paths inside it.
 type dest interface {
-	put(rel, local string, size int64) error    // the first size bytes of local, through rel.part
-	files(rel string) (map[string]int64, error) // every file under rel, with its size
+	put(rel string, r io.Reader, size int64) error // exactly size bytes of r into rel, through the staging folder
+	files(rel string) (map[string]int64, error)    // every file under rel, with its size
 	remove(rels []string) error
 	get(rel string, w io.Writer) error
 }
@@ -62,19 +66,82 @@ func backupStatePath() string { return filepath.Join(dataDir(activeHome, cfg), "
 
 // readBackupState is backup.json, empty when there is none or it cannot be read.
 func readBackupState() backupState {
-	s := backupState{Files: map[string]sentStamp{}}
-	if b, err := os.ReadFile(backupStatePath()); err == nil {
-		json.Unmarshal(b, &s)
-	}
+	s, _ := loadBackupState()
 	return s
 }
 
-func writeBackupState(s backupState) error {
-	b, _ := json.MarshalIndent(s, "", "  ")
-	return os.WriteFile(backupStatePath(), b, 0o644)
+// loadBackupState is backup.json, empty when there is none; one it cannot read or decode is an error (review
+// bb399a74: -check and -adopt must not take it as empty). Files is never nil, even for "files": null.
+func loadBackupState() (backupState, error) {
+	var s backupState
+	b, err := os.ReadFile(backupStatePath())
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	} else if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		s = backupState{}
+	}
+	if s.Files == nil {
+		s.Files = map[string]sentStamp{}
+	}
+	return s, err
 }
 
+// writeBackupState replaces backup.json whole, so a write cut halfway leaves the old one (review 8d0f52dc).
+func writeBackupState(s backupState) error { return writeBeat(backupStatePath(), s) }
+
 var notHostChar = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// backupPlace is where this machine's copies go, as backup.json's files_to records it: placeOf the destination
+// openDest would open, for -adopt, which opens none.
+func backupPlace() string {
+	if remoteDest(cfg.BackupTo) {
+		host, p, _ := strings.Cut(cfg.BackupTo, ":")
+		return placeOf(sshDest{host, path.Join(homeRelative(p), backupHost())})
+	}
+	return placeOf(folderDest{localDir(cfg.BackupTo), backupHost()})
+}
+
+// placeOf is an opened destination's place, the one recorded and printed: a run and a check name the folder they
+// opened, even if backup_to's link moves meanwhile (codex-review after a06f31f61). Over ssh host: gives host:<host> in
+// the remote home, the text restore -from takes back to the same folder (review 33cdb189).
+func placeOf(d dest) string {
+	switch d := d.(type) {
+	case sshDest:
+		return d.host + ":" + d.base
+	case folderDest:
+		return d.dir + "/" + d.sub
+	}
+	return ""
+}
+
+// localDir is the folder a local backup_to reaches, resolved once: absolute (a relative one names another folder from
+// each folder backup runs in, review eace2114) and through its links, so .. after a link means what the system means
+// for writing, listing and the recorded place alike (codex-review after 7d8d73987). Unresolvable, it is kept as given.
+func localDir(to string) string {
+	to = resolveFolder(to)
+	if a, err := filepath.Abs(to); err == nil {
+		return a
+	}
+	return to
+}
+
+// resolveFolder is the folder p names as the system reaches it, unchanged when that cannot be told. Unix follows a
+// link before a .. after it; Windows takes .. off the path first and only then follows junctions and links, so there
+// the path is cleaned before it is resolved (codex-review after dabaa1eea).
+func resolveFolder(p string) string {
+	if runtime.GOOS == "windows" {
+		if a, err := filepath.Abs(p); err == nil {
+			p = a
+		}
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
 
 // backupHost is this machine's folder name at the destination.
 func backupHost() string {
@@ -90,14 +157,45 @@ func openDest(to string) (dest, error) {
 // openDestAt is the folder sub at to: host:path over ssh, else a folder, which must exist. A path with a drive
 // letter or a leading separator is a folder.
 func openDestAt(to, sub string) (dest, error) {
-	host, p, remote := strings.Cut(to, ":")
-	if remote && host != "" && filepath.VolumeName(to) == "" && !filepath.IsAbs(to) && !strings.ContainsAny(host, `/\`) {
+	if remoteDest(to) {
+		host, p, _ := strings.Cut(to, ":")
 		return sshDest{host, path.Join(homeRelative(p), sub)}, nil
 	}
 	if st, err := os.Stat(to); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("the backup folder %s is not there", to)
 	}
-	return folderDest(filepath.Join(to, sub)), nil
+	return folderDest{localDir(to), sub}, nil
+}
+
+// stagingDir is the folder, in this host's folder at the destination, where a file is written before it is renamed
+// into place: outside raw/, also/ and store/, so a transfer cut halfway is never taken for a copy, and only what is
+// there is cleaned (task 250: a file of the user's ending in .part is not a leftover).
+const stagingDir = ".staging"
+
+// stagedName is a temporary file TRACE made in the staging folder, the only kind cleaned there: a direct child of
+// that name format, never a nested path or another file someone keeps there (reviews 48f6527c, 0f126810).
+var stagedName = regexp.MustCompile(`^\.staging/[0-9a-f]{16}\.tmp$`)
+
+// leftover says p is one of TRACE's own temporary files, in the staging folder: cleaned, never restored or checked as
+// a copy. Nothing TRACE makes is left among the copies (review 8d714db2: a name reserved there could be a real copy's).
+func leftover(p string) bool { return stagedName.MatchString(p) }
+
+// mirroredRaw says p, a path in a backup, is a raw copy restore takes and -check opens.
+func mirroredRaw(p string) bool { return strings.HasPrefix(p, "raw/") && !leftover(p) }
+
+// rawNotAFolder names a backup whose raw folder is a file: restore would bring no copies, and -check must say so too
+// (review 0f126810).
+func rawNotAFolder(all map[string]int64, from string) error {
+	if _, ok := all["raw"]; ok {
+		return fmt.Errorf("%s/raw is a file, not the raw copies' folder", from)
+	}
+	return nil
+}
+
+// remoteDest says to is host:path, reached over ssh, and not a local folder.
+func remoteDest(to string) bool {
+	host, _, remote := strings.Cut(to, ":")
+	return remote && host != "" && filepath.VolumeName(to) == "" && !filepath.IsAbs(to) && !strings.ContainsAny(host, `/\`)
 }
 
 // homeRelative drops a leading ~ or ~/ from a remote path: it is quoted, so the shell would not expand it, and ssh
@@ -113,8 +211,43 @@ func homeRelative(p string) string {
 // never sent, since what it names may be a file never meant to leave (review 7bf21e67); the store copy and a
 // backup_also folder, the user's own, open as they are.
 func openSent(rel, local string) (*os.File, error) {
+	// config.json's identity just before the open as well as after it: a link to its place opens whatever version is
+	// there then, which an editor may replace before the check after (codex-review after 87fe64d30)
+	before, err := configIdentity()
+	if err != nil {
+		return nil, err
+	}
+	f, err := openSentFile(rel, local)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if before != nil && os.SameFile(st, before) {
+		f.Close()
+		return nil, fmt.Errorf("%s: this home's config.json, never in the copy", local)
+	}
+	return refuseConfig(f, st, local)
+}
+
+// openSentFile opens local as openSent sends it, before the config.json checks.
+func openSentFile(rel, local string) (*os.File, error) {
 	if !strings.HasPrefix(rel, "raw/") {
-		return os.Open(local)
+		// never waiting, and only a regular file: one swapped for a FIFO since listing is refused (codex-review after
+		// e64c1cfe5)
+		f, err := os.OpenFile(local, os.O_RDONLY|openNoWait, 0)
+		if err != nil {
+			return nil, err
+		}
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			f.Close()
+			return nil, cmp.Or(err, fmt.Errorf("%s: not a regular file", local))
+		}
+		return f, nil
 	}
 	sub := filepath.FromSlash(strings.TrimPrefix(rel, "raw/"))
 	// the raw folder as listed: a folder below it swapped for a link out of it is not opened as a root (review
@@ -127,42 +260,165 @@ func openSent(rel, local string) (*os.File, error) {
 	return openLeaf(root, sub, os.O_RDONLY)
 }
 
-// folderDest is a host folder on a disk this machine sees.
-type folderDest string
+// sentConfig is this home's config.json as a run found it when it started (takeConfigIdentity), nil when there is
+// none; every file opened to be sent is checked against it (codex-review after 8a69b92e6, 082f60335).
+var sentConfig os.FileInfo
 
-func (d folderDest) put(rel, local string, size int64) error {
-	dst := filepath.Join(string(d), filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	in, err := openSent(rel, local)
+// takeConfigIdentity sets sentConfig for this run; config.json there but unreadable stops the run, never let through.
+func takeConfigIdentity() error {
+	f, st, err := openConfigIdentity()
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	out, err := os.Create(dst + ".part")
+	sentConfig = st
+	// on Unix the very handle its identity was read from is held for the run, so its inode cannot be given to another
+	// file meanwhile and that one taken for config.json (codex-review after 186128b63, a9ad0e2c5); on Windows an open
+	// file could stop install rewriting it
+	if f != nil && runtime.GOOS != "windows" {
+		heldConfig = f
+	} else if f != nil {
+		f.Close()
+	}
+	return nil
+}
+
+// heldConfig keeps config.json's inode in use while a run lives (Unix only); releaseConfigIdentity closes it.
+var heldConfig *os.File
+
+// releaseConfigIdentity ends what takeConfigIdentity began.
+func releaseConfigIdentity() {
+	if heldConfig != nil {
+		heldConfig.Close()
+		heldConfig = nil
+	}
+	sentConfig = nil
+}
+
+// configIdentity is config.json's identity read now, through an open handle: on Windows os.Stat loads it only when
+// compared, so a config replaced meanwhile would be the one compared (codex-review after 27bbd1730). nil when there is
+// none; an error when it is there but cannot be read.
+func configIdentity() (os.FileInfo, error) {
+	f, st, err := openConfigIdentity()
+	if f != nil {
+		f.Close()
+	}
+	return st, err
+}
+
+// openConfigIdentity opens config.json and reads its identity from that handle, which it returns open (nil, nil, nil
+// when there is none).
+func openConfigIdentity() (*os.File, os.FileInfo, error) {
+	// never waiting: a config.json swapped for a FIFO is refused at once (codex-review after 317fff457)
+	f, err := os.OpenFile(filepath.Join(activeHome, "config.json"), os.O_RDONLY|openNoWait, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("config.json: %w", err)
+	}
+	st, err := f.Stat()
+	if err == nil && !st.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, fmt.Errorf("config.json: %w", err)
+	}
+	return f, st, nil
+}
+
+// refuseConfig closes f and refuses it when it is this home's config.json, under whatever name: never in the copy
+// (SPEC V1), even through a link swapped in after the listing.
+// Checked against the one the run started with and the one there now, so one replaced whole meanwhile (an editor's
+// atomic save) is refused too; config.json there but unreadable now refuses, never lets through (codex-review after
+// 88b72c90f).
+func refuseConfig(f *os.File, st os.FileInfo, local string) (*os.File, error) {
+	if atConfigPlace(local) {
+		f.Close()
+		return nil, fmt.Errorf("%s: this home's config.json, never in the copy", local)
+	}
+	now, err := configIdentity()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	for _, conf := range []os.FileInfo{sentConfig, now} {
+		if conf != nil && os.SameFile(st, conf) {
+			f.Close()
+			return nil, fmt.Errorf("%s: this home's config.json, never in the copy", local)
+		}
+	}
+	return f, nil
+}
+
+// folderDest is a host folder, sub, in the folder dir on a disk this machine sees. Every write, removal and restore
+// read goes through one os.Root opened at dir, the configured destination (task 250): a folder below it swapped for a
+// link out of it is not followed out.
+type folderDest struct{ dir, sub string }
+
+// at is rel's place under the root.
+func (d folderDest) at(rel string) string { return filepath.Join(d.sub, filepath.FromSlash(rel)) }
+
+// put writes exactly size bytes of r into rel: to a new file in the staging folder, then renamed into place, so a link
+// at rel is refused and never written through, and a transfer cut halfway leaves rel as it was (task 250).
+func (d folderDest) put(rel string, r io.Reader, size int64) error {
+	root, err := os.OpenRoot(d.dir)
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(out, io.LimitReader(in, size))
-	if err = cmp.Or(err, out.Close()); err == nil && n != size {
-		err = fmt.Errorf("%s: %d bytes of %d", local, n, size)
+	defer root.Close()
+	dst := d.at(rel)
+	if st, err := root.Lstat(dst); err == nil && !st.Mode().IsRegular() {
+		return fmt.Errorf("%s: %w", filepath.Join(d.dir, dst), errLink)
+	}
+	tmp, err := stage(root, filepath.Join(d.sub, stagingDir), r, size)
+	if err != nil {
+		return fmt.Errorf("%s: %w", rel, err)
+	}
+	if err = root.MkdirAll(filepath.Dir(dst), 0o755); err == nil {
+		err = root.Rename(tmp, dst) // replaces a hard link's name, never writes through it
 	}
 	if err != nil {
-		return err
+		root.Remove(tmp)
 	}
-	return os.Rename(dst+".part", dst)
+	return err
+}
+
+// stage writes exactly size bytes of r to a new file of a random name, made exclusively, in the folder dir under root,
+// and returns its name; a failure, a short read included, leaves nothing.
+func stage(root *os.Root, dir string, r io.Reader, size int64) (string, error) {
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(dir, randomName()+".tmp")
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(f, io.LimitReader(r, size))
+	if err = cmp.Or(err, f.Close()); err == nil && n != size {
+		err = fmt.Errorf("%d bytes of %d", n, size)
+	}
+	if err != nil {
+		root.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
 }
 
 func (d folderDest) files(rel string) (map[string]int64, error) {
 	m := map[string]int64{}
-	err := filepath.WalkDir(filepath.Join(string(d), filepath.FromSlash(rel)), func(p string, e fs.DirEntry, err error) error {
+	base := filepath.Join(d.dir, d.sub)
+	err := filepath.WalkDir(filepath.Join(base, filepath.FromSlash(rel)), func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return ignoreMissing(err)
 		}
+		if !e.Type().IsRegular() { // a link in the backup is named, not skipped: a restore must not end with its copies
+			return fmt.Errorf("%s: %w", p, errLink) // left out (review 2d03f0d4)
+		}
 		info, err := e.Info()
 		if err == nil {
-			r, _ := filepath.Rel(string(d), p)
+			r, _ := filepath.Rel(base, p)
 			m[filepath.ToSlash(r)] = info.Size()
 		}
 		return err
@@ -179,15 +435,30 @@ func ignoreMissing(err error) error {
 }
 
 func (d folderDest) remove(rels []string) error {
+	if len(rels) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(d.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	var errs []error
 	for _, r := range rels {
-		errs = append(errs, os.Remove(filepath.Join(string(d), filepath.FromSlash(r))))
+		errs = append(errs, root.Remove(d.at(r)))
 	}
 	return errors.Join(errs...)
 }
 
+// get reads rel through openLeaf: a link or a hard link in the backup folder is refused, not read, since what it names
+// may be a file never meant to come into this home (task 250).
 func (d folderDest) get(rel string, w io.Writer) error {
-	f, err := os.Open(filepath.Join(string(d), filepath.FromSlash(rel)))
+	root, err := os.OpenRoot(d.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	f, err := openLeaf(root, d.at(rel), os.O_RDONLY)
 	if err != nil {
 		return err
 	}
@@ -219,24 +490,54 @@ func (d sshDest) run(command string, in io.Reader, out io.Writer) error {
 
 func (d sshDest) at(rel string) string { return path.Join(d.base, rel) }
 
-// put sends the file on stdin into rel.part and renames it only when it holds exactly size bytes.
+// put sends size bytes of r on stdin into a new file in the staging folder and renames it into rel only when it holds
+// exactly size bytes; one that does not is removed (task 250). The remote side's links are task 251.
 // shortcut: one connection per file, slow on a first run over many raw files; batch them if that bites.
-func (d sshDest) put(rel, local string, size int64) error {
-	f, err := openSent(rel, local)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	p, part := d.at(rel), shq(d.at(rel)+".part")
-	return d.run(fmt.Sprintf("mkdir -p %s && cat > %s && [ $(($(wc -c < %s))) -eq %d ] && mv %s %s",
-		shq(path.Dir(p)), part, part, size, part, shq(p)), io.LimitReader(f, size), io.Discard)
+func (d sshDest) put(rel string, r io.Reader, size int64) error {
+	p, tmp := d.at(rel), shq(path.Join(d.base, stagingDir, randomName()+".tmp"))
+	// umask 077: the copies are private there too; a folder at rel would take the file inside it, so it is refused
+	// (review 2d03f0d4). mv across two file systems copies and deletes, so a cut could leave part of a file over the
+	// complete copy at rel: when rel is there, a hard link from it into the staging folder proves both are one file
+	// system first (ln fails across two, and the put fails with nothing moved); the probe is a staged name, cleaned if a
+	// cut leaves it. A new rel has no copy to lose: a cut leaves it unrecorded, sent again next run (reviews 0f126810,
+	// 8d714db2; advise trace-250-xdev).
+	probe := shq(path.Join(d.base, stagingDir, randomName()+".tmp"))
+	// A new rel is made by ln from the staged file: whole at once, and refused across two file systems too (review
+	// 61602bec: a cut mv there would leave part of a file that restore takes).
+	return d.run(fmt.Sprintf("umask 077 && mkdir -p %s %s && cat > %s && [ $(($(wc -c < %s))) -eq %d ] && [ ! -d %s ] && "+
+		"{ if [ -e %s ]; then ln %s %s && rm -f %s && mv %s %s; else ln %s %s && rm -f %s; fi; } || { rm -f %s %s; exit 1; }",
+		shq(path.Join(d.base, stagingDir)), shq(path.Dir(p)), tmp, tmp, size, shq(p),
+		shq(p), shq(p), probe, probe, tmp, shq(p), tmp, shq(p), tmp, tmp, probe), io.LimitReader(r, size), io.Discard)
+}
+
+// randomName is 16 hex digits: a name no other file has, for a temporary one.
+func randomName() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func (d sshDest) files(rel string) (map[string]int64, error) {
 	var out bytes.Buffer
 	p := shq(d.at(rel))
-	if err := d.run(fmt.Sprintf("if [ -d %s ]; then find %s -type f -exec wc -c {} +; fi", p, p), nil, &out); err != nil {
+	// links are listed too, and named: a raw/ that is a link would else list no copies and a restore end without them
+	// (review 8d714db2)
+	// anything neither a folder nor a plain file (a link, a FIFO) is named too (review 8ea862b8)
+	if err := d.run(fmt.Sprintf("if [ -d %s ]; then find %s ! -type d ! -type f -exec printf 'LINK %%s\\n' {} + && find %s -type f -exec wc -c {} +; fi",
+		p, p, p), nil, &out); err != nil {
 		return nil, err
+	}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if link, ok := strings.CutPrefix(line, "LINK "); ok {
+			return nil, fmt.Errorf("%s:%s is not a plain file or folder: %w", d.host, link, errLink)
+		}
+		// a line that is not "<size> <name>": a name with a newline split it; refused rather than a copy left out
+		// (review 146eb81f; such names are task 251's)
+		if n, _, _ := strings.Cut(strings.TrimLeft(line, " \t"), " "); line != "" {
+			if _, err := strconv.ParseInt(n, 10, 64); err != nil {
+				return nil, fmt.Errorf("%s: a file name in the backup cannot be read (%q)", d.host, line)
+			}
+		}
 	}
 	return wcFiles(out.String(), d.base), nil
 }
@@ -246,8 +547,10 @@ func (d sshDest) files(rel string) (map[string]int64, error) {
 func wcFiles(out, base string) map[string]int64 {
 	m := map[string]int64{}
 	for _, line := range strings.Split(out, "\n") {
-		n, name, _ := strings.Cut(strings.TrimSpace(line), " ")
-		rel, inside := strings.CutPrefix(strings.TrimLeft(name, " "), base+"/")
+		// only the size's padding is trimmed: a name's own spaces stay (review 8ea862b8); a name with a newline is
+		// task 251's (NUL framing)
+		n, name, _ := strings.Cut(strings.TrimLeft(line, " \t"), " ")
+		rel, inside := strings.CutPrefix(name, base+"/")
 		if size, err := strconv.ParseInt(n, 10, 64); err == nil && inside {
 			m[rel] = size
 		}
@@ -287,58 +590,160 @@ func cmdBackup(o opts) error {
 		return nil
 	}
 	defer lock.Close()
+	if o.adopt {
+		st, err := loadBackupState() // an unreadable backup.json is refused, not overwritten (review 0bc905bb)
+		if err != nil {
+			return fmt.Errorf("backup -adopt: %w", err)
+		}
+		place := backupPlace()
+		if st.FilesTo != "" && st.FilesTo != place { // only stamps from before (no place) or this one's (codex-review after ef57f6967)
+			return fmt.Errorf("backup -adopt: backup.json records copies sent to another destination, %s: run trace backup to send them to %s", st.FilesTo, place)
+		}
+		st.FilesTo = place
+		if err := writeBackupState(st); err != nil {
+			return err
+		}
+		fmt.Printf("adopted %d recorded copies as sent to %s; a copy missing there or of another size is sent again\n", len(st.Files), st.FilesTo)
+		return nil
+	}
 	st, err := runBackup(o, time.Now().UTC())
 	if err == nil {
-		fmt.Printf("copied to %s/%s: the store (%d bytes gzipped), %d bytes of new or changed files, in %.0f s\n",
-			cfg.BackupTo, backupHost(), st.StoreBytes, st.SentBytes, st.Seconds)
+		fmt.Printf("copied to %s: the store (%d bytes gzipped), %d bytes of new or changed files, in %.0f s\n",
+			st.FilesTo, st.StoreBytes, st.SentBytes, st.Seconds)
 	}
 	return err
 }
 
 // runBackup makes one copy and records it in backup.json, success or not (SPEC V1, V3).
 func runBackup(o opts, now time.Time) (backupState, error) {
-	st := readBackupState()
+	st, warn, err := stateForWrite()
+	if err != nil {
+		return st, err
+	}
 	st.LastAttempt = now.Format(time.RFC3339)
-	err := copyAll(o, &st, now)
+	err = copyAll(o, &st, now)
 	st.Seconds = time.Since(now).Seconds()
 	st.LastError = ""
-	if err != nil {
-		st.LastError = err.Error()
-	} else {
+	if e := errors.Join(warn, err); e != nil { // the set-aside warning stays even when the copy succeeds
+		st.LastError = e.Error()
+	}
+	if err == nil {
 		st.LastSuccess = st.LastAttempt
+	}
+	if warn != nil {
+		fmt.Fprintln(os.Stderr, "trace:", warn)
 	}
 	return st, errors.Join(err, writeBackupState(st))
 }
 
-// copyAll sends what a copy holds, in order: leftover .part files out, the store, the old store copies out, then the
-// mirrors. st.Files changes only when every file was sent.
+// stateForWrite is backup.json for a run about to rewrite it. One that cannot be read is first set aside as
+// backup.json.unreadable (one kept), and warn says so; the run starts from empty stamps, so all is sent again. If it
+// cannot be set aside, err stops the run before anything is written (advise trace-250-r3).
+func stateForWrite() (st backupState, warn, err error) {
+	st, lerr := loadBackupState()
+	if lerr == nil {
+		return st, nil, nil
+	}
+	p := backupStatePath()
+	if err := os.Rename(p, p+".unreadable"); err != nil {
+		return st, nil, fmt.Errorf("backup.json cannot be read (%v) nor set aside: %w", lerr, err)
+	}
+	return st, fmt.Errorf("backup.json could not be read (%v): kept as backup.json.unreadable; every file is sent again", lerr), nil
+}
+
+// copyAll sends what a copy holds, in order: leftover staging files out, a snapshot of the store taken, the mirrors,
+// then that snapshot published and the old store copies out, so a run that fails leaves the last complete copy as it
+// was, and the store never says more was read than the mirror holds. A file is recorded in st.Files as it is sent; the files gone from the source drop out only when every file
+// was sent. A <name>.part an older TRACE left is not removed: it cannot be told from a file of the user's (task 250).
 func copyAll(o opts, st *backupState, now time.Time) error {
+	// config.json's identity first, before the destination is opened or listed, so it is the one this run started with
+	// (publish review of v0.3.124, sixth pass; advise trace-250-r23)
+	if err := takeConfigIdentity(); err != nil {
+		return err
+	}
+	defer releaseConfigIdentity()
 	d, err := openDest(cfg.BackupTo)
 	if err != nil {
+		return err
+	}
+	if err := destInSource(d, o.archive); err != nil {
 		return err
 	}
 	all, err := d.files("")
 	if err != nil {
 		return err
 	}
-	if err := d.remove(matching(all, func(p string) bool { return strings.HasSuffix(p, ".part") })); err != nil {
+	if err := rawNotAFolder(all, cfg.BackupTo); err != nil { // a backup restore would refuse is no success (review 146eb81f)
 		return err
 	}
-	name := "store/trace-" + now.Format("2006-01-02-1504") + ".db.gz"
-	if st.StoreBytes, err = storeCopy(d, o.dbPath, name); err != nil {
+	// the stamps say what was sent to one place: at another, back at an earlier one, or with no place kept (a backup.json
+	// from before), nothing is taken as sent (publish review of v0.3.124; advise trace-250-legacy, option B); backup -adopt binds
+	// them to this place instead. They are marked unsent, not dropped, so a run that fails first leaves backup -check
+	// naming them (review 0bc905bb)
+	if to := placeOf(d); st.FilesTo != to {
+		for rel := range st.Files {
+			st.Files[rel] = sentStamp{Size: -1}
+		}
+		st.FilesTo = to
+	}
+	// a file the destination lacks, or holds at another size, is sent again whatever its stamp says: one an older TRACE
+	// removed as a .part leftover, or one lost there (review e0571e8e). Its stamp is marked, not dropped, and at once, so
+	// a run that fails before sending it leaves backup -check still naming it (review c07483d3).
+	for rel, s := range st.Files {
+		if size, ok := all[rel]; !ok || size != s.Size {
+			st.Files[rel] = sentStamp{Size: -1}
+		}
+	}
+	if err := d.remove(matching(all, leftover)); err != nil {
 		return err
 	}
-	if err := pruneCopies(d, all, name, cmp.Or(cfg.BackupKeep, 7)); err != nil {
+	removeAbandonedSnapshots()
+	gz, mark, err := storeSnapshot(o.dbPath) // before the mirrors, published after them
+	if err != nil {
 		return err
 	}
+	defer removeSnapshot(gz, mark)
 	list, err := mirrorList(o.archive)
+	// nothing of a snapshot folder, this run's or an abandoned one's, from a raw or backup_also folder holding the data
+	// folder (codex-review after 87b48f1c7: -archive may point there too)
+	// config.json as the run started and as it is after listing: a link to one saved since is left out, not a failure
+	// later when opened (codex-review after aa8e635c3)
+	confNow, cerr := configIdentity()
+	if cerr != nil {
+		return cerr
+	}
+	maps.DeleteFunc(list, func(_ string, f listed) bool {
+		return inSnapshotFolder(f.path) || isConfigFile(f.path, sentConfig) || isConfigFile(f.path, confNow)
+	})
+	if err == nil {
+		err = refuseBadNames(slices.Collect(maps.Keys(list))) // before any byte is sent
+	}
+	markUnsent(list, st.Files) // what was listed, even by a listing that failed
+	// on disk before any mirror is replaced: a run killed halfway sends those again (publish review of v0.3.124, fourth
+	// pass)
+	// saying this attempt has not finished: the run's last write replaces it with how it ended, and a run killed before
+	// that leaves this, not an older run's error (codex-review after ec7aefdf8)
+	if err == nil {
+		mid := *st
+		mid.LastError = "the backup started at " + st.LastAttempt + " is running or did not finish" // seen by a start mid-run
+		err = writeBackupState(mid)
+	}
 	if err == nil {
 		st.SentBytes, err = sendChanged(d, list, st.Files)
 	}
-	if err == nil {
-		st.Files = stamps(list) // files gone from the source drop out
+	if err != nil {
+		return err
 	}
-	return err
+	// files gone from the source drop out; the others keep the stamp they were sent with
+	maps.DeleteFunc(st.Files, func(rel string, _ sentStamp) bool { _, ok := list[rel]; return !ok })
+	// the store copy, taken before the mirrors, is published, and old ones pruned, last, once the mirrors are sent: a
+	// run failing halfway neither replaces nor prunes the last complete copy, nor leaves one more per failed run (publish
+	// review of v0.3.124, second pass; codex-review after a9913488a)
+	name := "store/trace-" + now.Format("2006-01-02-1504") + ".db.gz"
+	if st.StoreBytes, err = storePut(d, gz, name); err != nil {
+		return err
+	}
+	return pruneCopies(d, all, name, cmp.Or(cfg.BackupKeep, 7))
 }
 
 // matching are the paths of m that keep accepts, sorted.
@@ -355,20 +760,198 @@ func matching(m map[string]int64, keep func(string) bool) []string {
 
 // storeCopy sends a consistent copy of the store, made with VACUUM INTO in the data folder and gzipped there; both
 // temporary files are deleted whatever happens. It returns the gzipped size.
-func storeCopy(d dest, dbPath, name string) (int64, error) {
-	tmp := filepath.Join(dataDir(activeHome, cfg), "backup-store.db")
-	defer os.Remove(tmp)
-	defer os.Remove(tmp + ".gz")
-	os.Remove(tmp) // VACUUM INTO refuses a file that exists
-	err := vacuumInto(dbPath, tmp)
+// storeSnapshot writes a consistent gzipped copy of the store to a temporary file next to it and returns its path, to
+// be removed by the caller. It is taken before the mirrors are sent: what the store says was read from a transcript is
+// then never more than the copy holds (codex-review after 107ee3681).
+// It is made in a folder of its own, made new for this run, so no file of the user's is overwritten or removed; the
+// caller removes that folder with removeSnapshot (codex-review after 53e6e0039). Its mark is held locked until then,
+// so no other run takes it for abandoned (codex-review after 49a385eeb).
+func storeSnapshot(dbPath string) (string, *os.File, error) {
+	dir, err := os.MkdirTemp(dataDir(activeHome, cfg), "backup-store-*")
+	if err != nil {
+		return "", nil, err
+	}
+	tmp := filepath.Join(dir, "store.db")
+	mark, err := tryLock(filepath.Join(dir, snapshotMark))
+	if err == nil && mark == nil {
+		err = errors.New("the new snapshot folder's mark is held")
+	}
+	if err == nil {
+		err = vacuumInto(dbPath, tmp)
+	}
 	if err == nil {
 		err = gzipFile(tmp, tmp+".gz")
 	}
-	info, statErr := os.Stat(tmp + ".gz")
-	if err = cmp.Or(err, statErr); err != nil {
+	os.Remove(tmp)
+	if err != nil {
+		removeSnapshot(tmp+".gz", mark)
+		return "", nil, err
+	}
+	return tmp + ".gz", mark, nil
+}
+
+// snapshotMark is the file storeSnapshot puts first in each snapshot folder and holds locked while the run lives: the
+// only proof a folder is TRACE's.
+const snapshotMark = ".trace-backup-snapshot"
+
+// snapshotFile says name may be in a snapshot folder: the mark, the store copy, its gzip, or SQLite's own files beside
+// it (a run killed mid-VACUUM leaves store.db-journal; codex-review after 49a385eeb).
+func snapshotFile(name string) bool {
+	switch name { // exactly these: a user's store.db.notes is not one (codex-review after 87b48f1c7)
+	case snapshotMark, "store.db", "store.db.gz", "store.db-journal", "store.db-wal", "store.db-shm":
+		return true
+	}
+	return false
+}
+
+// removeAbandonedSnapshots removes the snapshot folders a killed run left in the data folder: a backup-store-* folder
+// holding snapshotMark, otherwise only snapshotFile names, whose mark no live run holds locked; any other is left
+// (codex-review after f9fee9aad, 49a385eeb; advise trace-250-r9).
+func removeAbandonedSnapshots() {
+	data := dataDir(activeHome, cfg)
+	found, _ := os.ReadDir(data) // read, not globbed: a data folder named with [ ] is no pattern (codex-review after dcc9890b7)
+	for _, f := range found {
+		if !f.IsDir() || !strings.HasPrefix(f.Name(), "backup-store-") {
+			continue
+		}
+		dir := filepath.Join(data, f.Name())
+		entries, err := os.ReadDir(dir)
+		ours, marked := err == nil, false
+		var checked []string
+		for _, e := range entries {
+			marked = marked || e.Name() == snapshotMark
+			ours = ours && e.Type().IsRegular() && snapshotFile(e.Name())
+			checked = append(checked, e.Name())
+		}
+		if !ours || !marked {
+			continue
+		}
+		if lock, err := tryLock(filepath.Join(dir, snapshotMark)); err == nil && lock != nil { // nil: a live run holds it
+			removeChecked(dir, checked, lock)
+		}
+	}
+}
+
+// removeChecked removes the named files in dir through a handle on dir opened once and checked to be the folder that
+// was there (a folder swapped for a link meanwhile is not followed), holding mark, if given, until they are gone; then
+// the mark, and dir only if nothing else is in it. A file put there after the check stays, and so does the folder;
+// a file that cannot be removed keeps the mark, so the folder stays known as a snapshot (codex-review after
+// 6f968caca, 3be929e07).
+func removeChecked(dir string, names []string, mark *os.File) {
+	defer func() {
+		if mark != nil {
+			mark.Close()
+		}
+	}()
+	before, err := os.Lstat(dir)
+	if err != nil || !before.IsDir() {
+		return
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if now, err := root.Stat("."); err != nil || !os.SameFile(now, before) {
+		return
+	}
+	failed := false
+	for _, n := range names {
+		if n == snapshotMark {
+			continue
+		}
+		if err := root.Remove(n); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = true
+		}
+	}
+	if mark != nil {
+		mark.Close()
+		mark = nil
+	}
+	if failed || root.Remove(snapshotMark) != nil {
+		return
+	}
+	root.Close()
+	os.Remove(dir) // only if empty; a link put there meanwhile is removed itself, never what it names
+}
+
+// removeSnapshot releases the mark and removes the folder storeSnapshot made for gz.
+func removeSnapshot(gz string, mark *os.File) {
+	removeChecked(filepath.Dir(gz), []string{"store.db", "store.db.gz", "store.db-journal", "store.db-wal", "store.db-shm"}, mark)
+}
+
+// isConfigFile says p is this home's config.json: never in the copy (SPEC V1), even from a backup_also folder holding
+// the home, and under any name a link to it has there (publish review of v0.3.124, third pass; codex-review after
+// 742ad5e95). conf is config.json's own stat, nil when there is none.
+func isConfigFile(p string, conf os.FileInfo) bool {
+	if atConfigPlace(p) {
+		return true
+	}
+	if conf == nil {
+		return false
+	}
+	a, err := os.Stat(p)
+	return err == nil && os.SameFile(a, conf)
+}
+
+// atConfigPlace says p is the home's config.json by its place, whatever file is there now: an editor saving it again
+// and again during a run never slips between two identities (codex-review after 317fff457).
+func atConfigPlace(p string) bool {
+	if filepath.Base(p) != "config.json" {
+		return false
+	}
+	dir, err1 := os.Stat(filepath.Dir(p))
+	home, err2 := os.Stat(activeHome)
+	return err1 == nil && err2 == nil && os.SameFile(dir, home)
+}
+
+// refuseBadNames fails on a name with a line break, and when two names have the same key under ToLower(ToUpper(name)), naming both, on every
+// destination: one that folds case would keep only one of them. Not a full Unicode folding, and no other equivalence a
+// destination may apply (publish review of v0.3.124, fifth pass; advise trace-250-r20, r21).
+func refuseBadNames(names []string) error {
+	seen := map[string]string{}
+	for _, rel := range slices.Sorted(slices.Values(names)) {
+		// a newline would split the ssh listing's line, so no later run nor restore could read the destination (advise
+		// trace-250-r24); NUL framing there is task 251
+		if strings.ContainsAny(rel, "\n\r") {
+			return fmt.Errorf("%q has a line break in its name, which a backup cannot keep: rename it", rel)
+		}
+		k := caseKey(rel)
+		if other, ok := seen[k]; ok {
+			return fmt.Errorf("%s and %s differ only in case, and a destination may keep only one: rename one", other, rel)
+		}
+		seen[k] = rel
+	}
+	return nil
+}
+
+// inSnapshotFolder says p is in a snapshot folder: a backup-store-* folder right in the data folder holding the mark as
+// a regular file. Never mirrored, a live run's or an abandoned one's; a folder elsewhere with a file of that name is
+// the user's (codex-review after c497e9cc2, 49a385eeb, 87b48f1c7).
+func inSnapshotFolder(p string) bool {
+	dir := filepath.Dir(p)
+	// only the names a snapshot holds: a user's store.db.notes there is mirrored (codex-review after 6f968caca)
+	if !snapshotFile(filepath.Base(p)) || !strings.HasPrefix(filepath.Base(dir), "backup-store-") {
+		return false
+	}
+	parent, err1 := os.Stat(filepath.Dir(dir))
+	data, err2 := os.Stat(dataDir(activeHome, cfg))
+	mark, err3 := os.Lstat(filepath.Join(dir, snapshotMark))
+	return err1 == nil && err2 == nil && err3 == nil && os.SameFile(parent, data) && mark.Mode().IsRegular()
+}
+
+// storePut sends the snapshot gz as name and returns its size.
+func storePut(d dest, gz, name string) (int64, error) {
+	f, err := os.Open(gz)
+	if err != nil {
 		return 0, err
 	}
-	return info.Size(), d.put(name, tmp+".gz", info.Size())
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), d.put(name, f, info.Size())
 }
 
 // vacuumInto writes a consistent copy of the store at dbPath to dst, through a read-only connection.
@@ -397,26 +980,113 @@ func gzipFile(src, dst string) error {
 	return cmp.Or(err, zw.Close(), out.Close())
 }
 
-var storeCopyName = regexp.MustCompile(`^store/trace-[^/]*\.db\.gz$`)
+// only the names TRACE gives them: a user's own store/trace-manual.db.gz is neither pruned nor restored (publish review
+// of v0.3.124, fourth pass)
+var storeCopyName = regexp.MustCompile(`^store/trace-(\d{4}-\d{2}-\d{2}-\d{4})\.db\.gz$`)
+
+// isStoreCopy says p is a store copy TRACE named: its shape and a time that exists (codex-review after be53c0984).
+func isStoreCopy(p string) bool {
+	m := storeCopyName.FindStringSubmatch(p)
+	if m == nil {
+		return false
+	}
+	_, err := time.Parse("2006-01-02-1504", m[1])
+	return err == nil
+}
 
 // pruneCopies deletes this host's store copies older than the newest keep, by name order, and nothing else; all is the
 // listing from before this run's copy, made as name, which is the newest.
 func pruneCopies(d dest, all map[string]int64, name string, keep int) error {
-	old := matching(all, func(p string) bool { return p != name && storeCopyName.MatchString(p) })
+	if keep < 1 { // a negative backup_keep is the default, not a crash (publish review of v0.3.124, third pass)
+		keep = 7
+	}
+	old := matching(all, func(p string) bool { return p != name && isStoreCopy(p) })
 	return d.remove(old[:max(0, len(old)-keep+1)])
 }
 
 // mirrorList is every file to mirror: the raw copies under raw/, each backup_also folder under also/<n>/.
 func mirrorList(raw string) (map[string]listed, error) {
 	list, err := listFiles(raw, "raw")
+	under := underFolder(raw)
 	for i, folder := range cfg.BackupAlso {
 		more, e := listFiles(folder, fmt.Sprintf("also/%d", i))
 		err = cmp.Or(err, e)
 		for k, v := range more {
-			list[k] = v
+			if !under(v.path) { // raw files go only as raw/, with its checks (publish review of v0.3.124, fifth pass)
+				list[k] = v
+			}
 		}
 	}
 	return list, err
+}
+
+// destInSource fails when this host's folder at a folder destination is the raw folder or a backup_also folder, or lies
+// inside one: each run would copy the copies before it (publish review of v0.3.124, seventh pass; advise trace-250-r24).
+func destInSource(d dest, raw string) error {
+	f, ok := d.(folderDest)
+	if !ok {
+		return nil
+	}
+	host := filepath.Join(f.dir, f.sub)
+	for _, folder := range append([]string{raw}, cfg.BackupAlso...) {
+		if folder != "" && overlap(host, folder) {
+			return fmt.Errorf("the backup folder %s and %s, which the backup copies, overlap: pick folders apart", host, folder)
+		}
+	}
+	return nil
+}
+
+// overlap says whether folder a is b, or lies inside it, or holds it: by name, resolved through what exists of each,
+// as either may not be there yet (codex-review after 0cf2d1259), and by identity where they are. underFolder looks
+// from a path's folder up, so a folder itself counts through a name below it.
+func overlap(a, b string) bool {
+	ra, rb := resolvedPath(a), resolvedPath(b)
+	return within(ra, rb) || within(rb, ra) || underFolder(b)(filepath.Join(a, "x")) || underFolder(a)(filepath.Join(b, "x"))
+}
+
+// within says p is dir or below it, by name (filepath.Rel folds case on Windows).
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// resolvedPath is p as localDir resolves it, through its longest part that exists, the rest appended: a folder not
+// made yet under a link is told by where the link leads (advise trace-250-r25).
+func resolvedPath(p string) string {
+	missing := ""
+	for d := p; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			return filepath.Join(localDir(d), missing)
+		}
+		if filepath.Dir(d) == d {
+			return localDir(p)
+		}
+		missing = filepath.Join(filepath.Base(d), missing)
+	}
+}
+
+// underFolder says whether a listed path lies inside folder, told by the folders' identity, not their names: a
+// case-sensitive RAW beside raw is not raw (codex-review after 757115848). Each folder is looked at once.
+func underFolder(folder string) func(string) bool {
+	target, err := os.Stat(cmp.Or(folder, "\x00"))
+	if err != nil {
+		return func(string) bool { return false }
+	}
+	seen := map[string]bool{}
+	var inside func(dir string) bool
+	inside = func(dir string) bool {
+		if v, ok := seen[dir]; ok {
+			return v
+		}
+		st, err := os.Stat(dir)
+		v := err == nil && os.SameFile(st, target)
+		if parent := filepath.Dir(dir); !v && parent != dir {
+			v = inside(parent)
+		}
+		seen[dir] = v
+		return v
+	}
+	return func(p string) bool { return inside(filepath.Dir(p)) }
 }
 
 // listFiles lists the files under folder by their path under prefix, with their size and time now. A missing folder
@@ -427,16 +1097,28 @@ func listFiles(folder, prefix string) (map[string]listed, error) {
 	if folder == "" { // no raw copies (-archive ""): never the filesystem's root (review d2161504)
 		return m, nil
 	}
+	// resolved once: .. after a link means the folder the system reaches, for the walk and every path it lists alike
+	// (publish review of v0.3.124, third pass); a folder not there keeps its name, and lists nothing
+	folder = resolveFolder(folder)
 	// the folder itself may be a link (a junction too), on purpose: a trailing separator walks through it, while links
 	// below it are not followed (review f2ebcce7)
 	err := filepath.WalkDir(folder+string(filepath.Separator), func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return ignoreMissing(err)
 		}
+		if prefix == "raw" && e.Type()&fs.ModeSymlink != 0 { // never sent, and named: dropped unnoticed it would leave
+			return fmt.Errorf("%s: %w", p, errLink) // the copy without it (advise trace-250-r7)
+		}
 		if prefix == "raw" && !e.Type().IsRegular() {
 			return nil
 		}
 		info, err := e.Info()
+		if e.Type()&fs.ModeSymlink != 0 { // a backup_also link is sent as its target: listed so, or it goes every run
+			info, err = os.Stat(p) // (review 48f6527c)
+		}
+		if err == nil && !info.Mode().IsRegular() { // a FIFO, or a link to one, would hold the backup open waiting for
+			return nil // a writer (publish review of v0.3.124)
+		}
 		if err == nil {
 			r, _ := filepath.Rel(folder, p)
 			m[prefix+"/"+filepath.ToSlash(r)] = listed{p, sentStamp{info.Size(), info.ModTime().UnixNano()}}
@@ -446,30 +1128,77 @@ func listFiles(folder, prefix string) (map[string]listed, error) {
 	return m, err
 }
 
+// sendOrder is the order files are sent in: a transcript's set-aside copy (told by its file name, as rawCopy names it)
+// before the live one that replaced it, so a run failing between the two never leaves the destination without the old
+// transcript (advise trace-250-r8; codex-review after 53e6e0039); then by path.
+func sendOrder(list map[string]listed) []string {
+	setAside := func(rel string) bool {
+		m := rawCopy.FindStringSubmatch(path.Base(rel))
+		return m != nil && m[1] != ""
+	}
+	return slices.SortedFunc(maps.Keys(list), func(a, b string) int {
+		if ra, rb := setAside(a), setAside(b); ra != rb {
+			if ra {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+}
+
+// markUnsent marks each listed file not sent yet, or changed since it was, before any is sent, so a run that fails
+// halfway, or whose listing fails, leaves -check naming it (publish review of v0.3.124; codex-review after 1ee0c06cd,
+// 5da48eec4).
+func markUnsent(list map[string]listed, sent map[string]sentStamp) {
+	for rel, f := range list {
+		if was, ok := sent[rel]; !ok || was != f.stamp {
+			sent[rel] = sentStamp{Size: -1}
+		}
+	}
+}
+
 // sendChanged sends each listed file whose stamp differs from the one last sent, up to its listed size, recording
 // each in sent as it goes (a run that fails halfway does not send those again), and returns the bytes sent.
 func sendChanged(d dest, list map[string]listed, sent map[string]sentStamp) (int64, error) {
 	var n int64
-	for _, rel := range slices.Sorted(maps.Keys(list)) {
+	markUnsent(list, sent)
+	for _, rel := range sendOrder(list) {
 		f := list[rel]
-		if sent[rel] == f.stamp {
+		if was, ok := sent[rel]; ok && was == f.stamp { // ok: an empty file of 1970 is no zero stamp (review eebed089)
+			if strings.HasPrefix(rel, "raw/") { // opened as it would be sent: a hard link made to it since is refused
+				h, err := openSent(rel, f.path) // (advise trace-250-r7)
+				if err != nil {
+					return n, err
+				}
+				h.Close()
+			}
 			continue
 		}
-		if err := d.put(rel, f.path, f.stamp.Size); err != nil {
+		stamp, err := sendFile(d, rel, f.path)
+		if err != nil {
 			return n, err
 		}
-		sent[rel] = f.stamp
-		n += f.stamp.Size
+		sent[rel] = stamp
+		n += stamp.Size
 	}
 	return n, nil
 }
 
-func stamps(list map[string]listed) map[string]sentStamp {
-	m := make(map[string]sentStamp, len(list))
-	for k, v := range list {
-		m[k] = v.stamp
+// sendFile opens local once and sends it as rel as that handle has it: its size and time come from the handle, so a
+// file replaced since it was listed goes whole, with its own stamp, never cut at the listed size (task 250).
+func sendFile(d dest, rel, local string) (sentStamp, error) {
+	f, err := openSent(rel, local)
+	if err != nil {
+		return sentStamp{}, err
 	}
-	return m
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return sentStamp{}, err
+	}
+	stamp := sentStamp{st.Size(), st.ModTime().UnixNano()}
+	return stamp, d.put(rel, f, stamp.Size)
 }
 
 // checkBackup checks the newest store copy with integrity_check, fetched to the temp folder, and each mirrored
@@ -492,16 +1221,58 @@ func checkBackup(o opts) error {
 	if err == nil {
 		err = integrity(filepath.Join(tmp, "trace.db"))
 	}
-	if err = errors.Join(err, mirrorSizes(all, readBackupState().Files)); err != nil {
+	state, serr := loadBackupState()
+	if serr != nil {
+		return fmt.Errorf("backup -check: %w", serr)
+	}
+	if to := placeOf(d); len(state.Files) > 0 && state.FilesTo != to {
+		// the stamps are another destination's, or name none: checking this one against them says nothing (publish review)
+		hint := "run trace backup first"
+		if state.FilesTo == "" { // -adopt takes only stamps that name no place (codex-review after d2316e58b)
+			hint += ", or trace backup -adopt if they were sent here"
+		}
+		return fmt.Errorf("backup.json records copies sent to %q, not %s: %s", state.FilesTo, to, hint)
+	}
+	sent := state.Files
+	err = errors.Join(err, mirrorSizes(all, sent), rawNotAFolder(all, cfg.BackupTo))
+	if f, ok := d.(folderDest); ok {
+		// every raw copy there, recorded or not: restore takes them all (review c07483d3); and each recorded also/ copy
+		// (publish review of v0.3.124)
+		err = errors.Join(err, f.plain(matching(all, func(p string) bool {
+			_, recorded := sent[p]
+			return mirroredRaw(p) || recorded && strings.HasPrefix(p, "also/")
+		})))
+	}
+	if err != nil {
 		return err
 	}
-	fmt.Printf("%s: integrity ok; %d mirrored files ok\n", newest, len(readBackupState().Files))
+	fmt.Printf("%s: integrity ok; %d mirrored files ok\n", newest, len(sent))
 	return nil
+}
+
+// plain names each of rels that is not a plain file with one link at the folder destination, opened as restore would
+// open it (openLeaf): a backup -check that passes is one a restore can read (review eebed089). The ssh side is task 251.
+func (d folderDest) plain(rels []string) error {
+	root, err := os.OpenRoot(d.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var errs []error
+	for _, rel := range rels {
+		f, err := openLeaf(root, d.at(rel), os.O_RDONLY)
+		if err != nil { // gone since the listing too: restore would miss it (review 223d2f0d)
+			errs = append(errs, err)
+			continue
+		}
+		f.Close()
+	}
+	return errors.Join(errs...)
 }
 
 // fetchStore gunzips the newest store copy of the listing all into dst and returns its name.
 func fetchStore(d dest, all map[string]int64, dst string) (string, error) {
-	copies := matching(all, storeCopyName.MatchString)
+	copies := matching(all, isStoreCopy)
 	if len(copies) == 0 {
 		return "", errors.New("no store copy there")
 	}
@@ -568,7 +1339,15 @@ func restoreFrom(o opts) error {
 	if _, err := os.Stat(o.dbPath); err == nil {
 		return fmt.Errorf("%s exists; restore -from fills a home with no store; nothing done", o.dbPath)
 	}
+	if _, p, _ := strings.Cut(o.from, ":"); remoteDest(o.from) && strings.Trim(path.Clean(homeRelative(p)), "/.") == "" {
+		// host:, host:/, host:~, host:. and the like name no host folder: the remote home or root is not a backup
+		// (advise trace-250-close2, review 10ac9d08)
+		return fmt.Errorf("restore -from %s names no host folder; give <dest>/<host>", o.from)
+	}
 	dir, sub := splitFrom(o.from)
+	if sub == "." || sub == ".." { // <host>/. would make a linked host folder the root itself (codex-review after 34908b6d0)
+		return fmt.Errorf("restore -from %s names no host folder; give <dest>/<host>", o.from)
+	}
 	d, err := openDestAt(dir, sub)
 	if err != nil {
 		return err
@@ -577,7 +1356,10 @@ func restoreFrom(o opts) error {
 	if err != nil {
 		return err
 	}
-	raw := matching(all, func(p string) bool { return strings.HasPrefix(p, "raw/") })
+	if err := rawNotAFolder(all, o.from); err != nil { // no copies would come, so no store either (review 48f6527c)
+		return fmt.Errorf("%w; nothing restored", err)
+	}
+	raw := matching(all, mirroredRaw)
 	if err := restoreRaw(d, raw, o.archive); err != nil {
 		return err
 	}
@@ -601,24 +1383,88 @@ func restoreRaw(d dest, raw []string, archive string) error {
 		return err
 	}
 	defer root.Close()
+	var written []wroteFile // every copy this run wrote, as the raw folder holds it
 	for _, rel := range raw {
 		dst := filepath.Join(archive, filepath.FromSlash(strings.TrimPrefix(rel, "raw/")))
 		if err := linkBelow(archive, dst); err != nil { // also refuses a name that climbs out; names a link already there
 			return err
 		}
 		in, _ := rawRel(archive, dst) // below archive: linkBelow checked it
+		if err := wroteAlready(root, archive, rel, in, written); err != nil {
+			return err
+		}
 		if err := fetchFile(d, rel, root, in); err != nil {
 			return err
+		}
+		st, err := root.Lstat(in)
+		if err != nil {
+			return err
+		}
+		written = append(written, wroteFile{rel, st})
+	}
+	return nil
+}
+
+// wroteFile is a copy restore wrote: its name in the backup and the file the raw folder holds for it.
+type wroteFile struct {
+	rel string
+	st  os.FileInfo
+}
+
+// wroteAlready fails, naming both, when the file the raw folder holds at in is one this run wrote under another name:
+// the folder takes the two names as one (apart only in case, or in Unicode normalization, or any other equivalence it
+// applies) and would keep only one. Where it tells them apart, both are restored (advise trace-250-r25, r26). The store
+// comes after the copies, so a restore stopped here is not done.
+func wroteAlready(root *os.Root, archive, rel, in string, written []wroteFile) error {
+	st, err := root.Lstat(in)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, w := range written {
+		if os.SameFile(st, w.st) {
+			return fmt.Errorf("%s and %s are one file in %s, which keeps only one: restore into a folder that tells them apart", w.rel, rel, archive)
 		}
 	}
 	return nil
 }
 
+// caseKey is the key two names apart only in case share: Σ, σ and ς alike, as ToLower alone does not tell.
+func caseKey(s string) string { return strings.ToLower(strings.ToUpper(s)) }
+
 // splitFrom splits -from into the destination and its host folder, at its last separator.
 func splitFrom(from string) (string, string) {
+	// a trailing separator does not make the host folder the root: a host that is a link is then refused as one, with
+	// or without it (advise trace-250-close); a local path keeps its file system root (/host/, C:\host\: review
+	// 61602bec)
+	if !remoteDest(from) {
+		// cut at the last separator without cleaning: .. after a link means what the system means once openDestAt
+		// resolves the folder (codex-review after a06f31f61); ./server:copies keeps its ./ and stays a folder (review
+		// 146eb81f)
+		t := strings.TrimRightFunc(from, func(r rune) bool { return r < 128 && os.IsPathSeparator(uint8(r)) })
+		if t == "" || t == filepath.VolumeName(from) {
+			t = from
+		}
+		i := strings.LastIndexFunc(t, func(r rune) bool { return r < 128 && os.IsPathSeparator(uint8(r)) })
+		switch {
+		case i < 0:
+			return ".", t
+		case i == len(filepath.VolumeName(t)): // the file system root, / or C:\
+			return t[:i+1], t[i+1:]
+		}
+		return t[:i], t[i+1:]
+	}
+	if trimmed := strings.TrimRight(from, `/`); trimmed != "" {
+		from = trimmed
+	}
 	i := strings.LastIndexAny(from, `/\`)
 	if i < 0 {
 		return from, ""
+	}
+	if strings.HasSuffix(from[:i], ":") { // host:/<host>: the remote root stays, not the remote home (review 8ea862b8)
+		return from[:i+1], from[i+1:]
 	}
 	return from[:i], from[i+1:]
 }
@@ -662,14 +1508,49 @@ func wakeBackup(dbPath string, flags []string, now time.Time) error {
 	if err != nil || lock == nil {
 		return err
 	}
+	// again under the lock: a backup may have just finished (codex-review after a44113515)
+	if !olderThan(readBackupState().LastSuccess, now, 24*time.Hour) {
+		lock.Close()
+		return nil
+	}
+	before, berr := readStateFile() // as this hook found it, under the lock
+	os.Chtimes(lockPath, now, now)  // before letting go: a hook right after sees the cooldown (codex-review after ec7aefdf8)
 	lock.Close()
-	os.Chtimes(lockPath, now, now)
 	if err := spawnBackup(flags); err != nil { // recorded, so the start block says so (V4)
-		st := readBackupState()
-		st.LastAttempt, st.LastError = now.UTC().Format(time.RFC3339), "the backup did not start: "+err.Error()
+		// only with the lock again: a backup that took it in between owns backup.json (review 33cdb189)
+		relock, lerr := tryLock(lockPath)
+		if lerr != nil || relock == nil {
+			return lerr
+		}
+		defer relock.Close()
+		// a backup that ran meanwhile changed it: its record stands (publish review of v0.3.124, fourth pass); the whole
+		// file compared as found, not a time, so neither a clock set back nor a run of the same second fools it
+		// (codex-review after be53c0984, 2f5052095)
+		found, ferr := readStateFile()
+		if ferr != nil || berr != nil {
+			return errors.Join(berr, ferr) // unreadable, not told apart from changed (codex-review after f7c5315b7)
+		}
+		if !bytes.Equal(found, before) {
+			return nil
+		}
+		st, warn, serr := stateForWrite()
+		if serr != nil {
+			return serr
+		}
+		st.LastAttempt = now.UTC().Format(time.RFC3339)
+		st.LastError = errors.Join(warn, fmt.Errorf("the backup did not start: %w", err)).Error()
 		return writeBackupState(st)
 	}
 	return nil
+}
+
+// readStateFile is backup.json's bytes, nil when there is none; any other failure to read it is an error.
+func readStateFile() ([]byte, error) {
+	b, err := os.ReadFile(backupStatePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
 }
 
 // olderThan says whether the RFC 3339 time ts is more than d before now; an empty or unreadable one is.
@@ -683,7 +1564,11 @@ func backupWarning(now time.Time) string {
 	if !backupOn() {
 		return ""
 	}
-	st := readBackupState()
+	st, err := loadBackupState()
+	if err != nil { // the next copy sets it aside; only if it cannot does the copy stop (advise trace-250-r3, review eace2114)
+		return clip("trace: backup.json cannot be read: the next daily copy keeps it as backup.json.unreadable and sends everything again, or, if it cannot, stops until it is fixed or removed: "+
+			strings.Join(strings.Fields(err.Error()), " "), 196) + "\n"
+	}
 	if st.LastAttempt == "" || (st.LastError == "" && !olderThan(st.LastSuccess, now, 48*time.Hour)) {
 		return ""
 	}
@@ -761,32 +1646,26 @@ func (o opts) addBackupAnswer(saved config, set map[string]any) error {
 	return err
 }
 
-// checkedDest is to as saved, after a test write there: a folder made absolute, since the hooks' backups run from
-// other folders.
+// checkedDest is to as saved, after a test write there: a folder as the one tested, absolute and resolved, since the
+// hooks' backups run from other folders and .. after a link must keep naming it (codex-review after 9240bebd9).
 func checkedDest(to string) (string, error) {
 	d, err := openDest(to)
 	if err != nil {
 		return to, err
 	}
-	if _, folder := d.(folderDest); folder {
-		to, _ = filepath.Abs(to)
+	if f, folder := d.(folderDest); folder {
+		to = f.dir
 	}
 	return to, probeDest(d)
 }
 
-// probeDest writes a small file to the destination through .part and a rename, then deletes it.
+// probeDest writes a small file to the destination through the staging folder and a rename, then deletes it.
 func probeDest(d dest) error {
-	f, err := os.CreateTemp("", "trace-probe-")
-	if err != nil {
+	probe := stagingDir + "/" + randomName() + ".tmp" // a name of its own: a file "probe" there is not touched (review 2d03f0d4)
+	if err := d.put(probe, strings.NewReader("trace\n"), 6); err != nil {
 		return err
 	}
-	f.WriteString("trace\n")
-	f.Close()
-	defer os.Remove(f.Name())
-	if err := d.put("probe", f.Name(), 6); err != nil {
-		return err
-	}
-	return d.remove([]string{"probe"})
+	return d.remove([]string{probe})
 }
 
 // saveBackupTo writes the answer into config.json, for a Codex install, after the integration is written.

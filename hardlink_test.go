@@ -42,7 +42,8 @@ func TestBackupRefusesAHardLinkInRaw(t *testing.T) {
 		t.Skip("no hard links here:", err)
 	}
 	to := filepath.Join(dir, "backup")
-	if err := folderDest(to).put("raw/s.jsonl.gz", local, 10); !errors.Is(err, errLink) {
+	os.MkdirAll(to, 0o755)
+	if _, err := sendFile(folderDest{dir: to}, "raw/s.jsonl.gz", local); !errors.Is(err, errLink) {
 		t.Errorf("%v, want the hard link refused", err)
 	}
 	if _, err := os.Stat(filepath.Join(to, "raw", "s.jsonl.gz")); !os.IsNotExist(err) {
