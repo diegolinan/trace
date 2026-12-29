@@ -36,14 +36,25 @@ var recordCmds = map[string]struct {
 		`lesson needs add -text "<the lesson>" -evidence "<words of a tool result>" [-machine] [-about "<regexp>"] [-replaces <id>], drop <id> or list [-all]`},
 }
 
+// recordWait is how long rule add and lesson add wait for another process's import (SPEC D1).
+var recordWait = time.Minute
+
+// notFound is add's refusal when nothing in the session holds the quoted words.
+type notFound struct{ error }
+
 // cmdRecords runs the subcommand of rule or lesson (o.cmd) named first in o.args. It reads what is new first, as task
-// does, so the message or tool result quoted is in the store.
+// does, so the message or tool result quoted is in the store; add waits for another process's import (SPEC D1).
 func cmdRecords(o opts) error {
 	run := recordCmds[o.cmd].subs[first(o.args)]
 	if run == nil {
 		return usageError{errors.New(recordCmds[o.cmd].usage)}
 	}
-	if err := importNow(o.dbPath, o.importFn(o.cmd)); err != nil {
+	wait := time.Duration(0)
+	if first(o.args) == "add" {
+		wait = recordWait
+	}
+	imported := importLocked(o.dbPath, waitFor(wait), o.importFn(o.cmd))
+	if err := quietSkip(imported); err != nil {
 		fmt.Fprintf(os.Stderr, "trace: import before %s failed, using what is stored: %s\n", o.cmd, shown(err))
 	}
 	db, err := openDB(o.dbPath)
@@ -51,7 +62,11 @@ func cmdRecords(o opts) error {
 		return err
 	}
 	defer db.Close()
-	return run(db, o, os.Stdout)
+	err = run(db, o, os.Stdout)
+	if errors.Is(imported, errSkipped) && errors.As(err, new(notFound)) {
+		return fmt.Errorf("%w\nanother TRACE import was still running after a minute, so the newest messages may not be read yet; retry in a minute", err)
+	}
+	return err
 }
 
 func first(args []string) string {
@@ -78,17 +93,18 @@ func ruleAdd(db *sql.DB, o opts, w io.Writer) error {
 	if kind == "suggestion" { // the record says the user sent it by accepting the model's words (SPEC D1, I12)
 		o.text = strings.TrimSpace(o.text + " (sent by accepting a suggestion)")
 	}
-	if o.replaces != "" && !inForce(db, "rule", o.replaces) {
-		return fmt.Errorf("rule %s is not in force; nothing stored", o.replaces)
-	}
-	if id, err := overlapping(db, ev, quote, o.replaces); err != nil || id != 0 {
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("those words are already recorded in force as #%d (trace rule list); nothing stored", id)
-	}
 	now := clockNow().UTC().Format(time.RFC3339)
 	return writeTx(db, w, func(w io.Writer) error {
+		// both under the write lock, so two adds at once cannot both pass them (publish review 6f16371a0766), as lessonAdd
+		if o.replaces != "" && !inForce(db, "rule", o.replaces) {
+			return fmt.Errorf("rule %s is not in force; nothing stored", o.replaces)
+		}
+		if id, err := overlapping(db, ev, quote, o.replaces); err != nil || id != 0 {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("those words are already recorded in force as #%d (trace rule list); nothing stored", id)
+		}
 		res, err := db.Exec(`insert into rule(event_id, quote, decision, session_id, added_at, about, reading)
 		values (?, ?, ?, nullif(?, ''), ?, coalesce(nullif(?, ''), (select about from rule where id = ?)), nullif(?, ''))`, ev, said, o.decision, session, now, o.about, o.replaces, redacted(o.text))
 		return recorded(db, "rule", res, err, said, session, now, o.replaces, w)
@@ -155,7 +171,7 @@ func ruleMessage(db *sql.DB, session string, quote []string, whole, decision boo
 		return 0, "", oldAnswer
 	}
 	if said == "" {
-		return 0, "", fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))
+		return 0, "", notFound{fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))}
 	}
 	var text, kind string
 	var mended, formatted bool
@@ -317,12 +333,14 @@ func quoteAt(text string, quote []string) int {
 // overlapping is the id of a record in force of message ev, other than replaces, whose words overlap quote's words
 // in the message, or 0: one message can hold two rules, but not the same words twice (SPEC D1a).
 func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, error) {
-	var text string
-	if err := db.QueryRow(`select text from event where id = ?`, ev).Scan(&text); err != nil {
+	var text, kind string
+	var formatted bool
+	if err := db.QueryRow(`select text, kind, (kind != 'answer' or answer_format is not null) from event where id = ?`, ev).Scan(&text, &kind, &formatted); err != nil {
 		return 0, err
 	}
-	// Older quotes were found in the stored message, newer ones in the redacted one: words overlap if they do in either.
-	texts := []string{text, redacted(text)}
+	// Older quotes were found in the stored message, newer ones in the redacted one: words overlap if they do in either,
+	// in the user's words only, where the quote is looked for (an answer's question is not; publish review 52e6f8a4ad70).
+	texts := [][]string{userParts(kind, text, formatted), userParts(kind, redacted(text), formatted)}
 	rows, err := db.Query(`select id, quote from rule where event_id = ? and out_at is null and id != ?`, ev, replaces)
 	if err != nil {
 		return 0, err
@@ -335,13 +353,36 @@ func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, 
 			return 0, err
 		}
 		w := ruleWords(said)
-		for _, t := range texts {
-			if at, s := quoteAt(t, quote), quoteAt(t, w); at >= 0 && s >= 0 && s < at+len(quote) && at < s+len(w) {
+		for _, parts := range texts {
+			// each quote in the field it was or would be taken from (quotedPart): two fields are two messages (D1b)
+			i, j := quotedField(parts, quote), quotedField(parts, w)
+			if i < 0 || i != j {
+				continue
+			}
+			if at, s := quoteAt(parts[i], quote), quoteAt(parts[i], w); at >= 0 && s >= 0 && s < at+len(quote) && at < s+len(w) {
 				return id, nil
 			}
 		}
 	}
 	return 0, rows.Err()
+}
+
+// quotedField is the index of the part quotedPart takes quote from, or -1: a quote of 1 or 2 words from the part
+// that is all of it, if one is (D1b), any other from the first part that holds it.
+func quotedField(parts []string, quote []string) int {
+	first := -1
+	for i, p := range parts {
+		if quoteIn(p, quote) == "" {
+			continue
+		}
+		if len(quote) >= 3 || len(ruleWords(p)) == len(quote) {
+			return i
+		}
+		if first < 0 {
+			first = i
+		}
+	}
+	return first
 }
 
 // jsonSpaced is s with JSON's punctuation as spaces, so that compact JSON has words (SPEC L1).

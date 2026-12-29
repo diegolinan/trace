@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -36,7 +37,7 @@ func lessonAdd(db *sql.DB, o opts, w io.Writer) error {
 	}
 	said = clip(redacted(said), 300) // what is stored is what is shown
 	if said == "" {
-		return fmt.Errorf("no tool result of this session holds those words; nothing stored. No test run in the session, no lesson")
+		return notFound{fmt.Errorf("no tool result of this session holds those words; nothing stored. No test run in the session, no lesson")}
 	}
 	now := clockNow().UTC().Format(time.RFC3339)
 	return writeTx(db, w, func(w io.Writer) error {
@@ -73,8 +74,11 @@ func lessonFromFlags(o opts) (lesson, error) {
 // lessonCaller fills the lesson's folder and role from the calling session, which must be known, have a folder and
 // have a folder (the cap is lessonCap's, in the write).
 func lessonCaller(db *sql.DB, session string, l *lesson) error {
-	if db.QueryRow(`select coalesce(cwd, ''), coalesce(role, '') from session where id = ?`, session).Scan(&l.cwd, &l.role) != nil {
-		return fmt.Errorf("the calling session %q is unknown; nothing stored", known(session, storedID(session)))
+	if err := db.QueryRow(`select coalesce(cwd, ''), coalesce(role, '') from session where id = ?`, session).Scan(&l.cwd, &l.role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) { // an import that could not run may be why (SPEC D1; Codex review of 85cfde541)
+			return notFound{fmt.Errorf("the calling session %q is unknown; nothing stored", known(session, storedID(session)))}
+		}
+		return err
 	}
 	if l.cwd == "" {
 		return fmt.Errorf("the folder of session %s is unknown; nothing stored", known(session, storedID(session)))

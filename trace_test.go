@@ -84,6 +84,12 @@ func TestMain(m *testing.M) {
 	codexRun = func(string, ...string) (io.ReadWriteCloser, error) {
 		return nil, errors.New("tests start no real Codex")
 	}
+	if w, err := time.ParseDuration(os.Getenv("TRACE_TEST_RECORD_WAIT")); err == nil { // a minute is too long for a test
+		recordWait = w
+	}
+	if p := os.Getenv("TRACE_TEST_LOCK_HELD"); p != "" { // the child says it found the lock held (recordwait_test.go)
+		lockHeld = func() { os.WriteFile(p, nil, 0o644) }
+	}
 	if args, ok := testMainArgs(); ok { // runTrace: this binary runs trace's main, in the profile runTrace made
 		os.Args = append([]string{"trace"}, args...)
 		main()

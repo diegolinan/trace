@@ -1359,10 +1359,20 @@ The agent, which understands what the user meant, records each rule or decision 
   - **It refuses and stores nothing when:**
     - the quote is missing or too short;
     - no message matches;
-    - the quote overlaps the words of a record in force from the same message. The error names that record's id;
+    - the quote overlaps the words of a record in force from the same message, in the user's words of it (an
+      answer's question is not looked in: test `TestOverlapInTheAnswerNotTheQuestion`). The error names that record's id;
     - `-replaces` names an id that is not in force.
 
     When no message matches, it prints the start of the user's last 3 messages.
+  - **It reads what is new first, waiting for an import that is running.** `rule add` and `lesson add` import before
+    they look for the message or the tool result, and when another TRACE process holds the import lock they wait for
+    it up to a minute, as `trace import` does, so a message the user just sent is there. When the minute passes and
+    nothing matches, the refusal adds `another TRACE import was still running after a minute, so the newest messages
+    may not be read yet; retry in a minute`. The other commands keep their own: `task`, `search`, `show` and `rule
+    list` try the lock once and go on with what is stored (`resume` waits 5 seconds, `import` a minute). Why: in December 2026 agents on one of the
+    author's stores could not record four of the user's messages, said minutes earlier: its imports then took
+    minutes, and `rule add` skipped its own import in silence and searched what was stored (task 257). Tests: `TestRecordAddWaitsForARunningImport`, `TestRecordAddSaysAnImportIsRunning`,
+    `TestOtherCommandsDoNotWaitForAnImport`.
   - **A quote from an accepted suggestion.** When no message the user typed matches but a suggestion he accepted in
     the session does (I12), the refusal says so and lists no other messages: `those words are from a suggestion the
     model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the
@@ -1632,6 +1642,11 @@ took only a day and a hit could not be opened (Diego: "hagalas!!!").
   - What it says: search finds what is asked in the words that were said, and nothing asked in other words or in the
     other language. Agents also rarely search on their own. Q5 tells them to try other words; search by meaning is
     task 241, measured against this baseline.
+  - Search by meaning, measured offline (task 241a, 2026-12-29) and not built: an embedding model (Harrier 0.6B)
+    over Q8's pieces, hybrid by RRF with the words search. Other words 1 of 40 in the first 5 (it asked 12), so it
+    failed; real searches on two of the author's stores, MRR 0.240 to 0.279 pooled, 9 to 12 of 20 on one and 26 to
+    26 of 81 on the other; controls 40 to 39. The user's rule message was embedded in all 40 and meaning ranked it in
+    the first 10 for 2.
 
 - **Q5.** A search in other words than the ones said finds nothing (search matches words, not meaning), so search says
   what to do then: with no hit, its line ends "try other words, synonyms or another language"; with hits, the line

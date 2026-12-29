@@ -690,6 +690,9 @@ func waitFor(wait time.Duration) func(string) (*os.File, error) {
 	return func(path string) (*os.File, error) { return waitLock(path, wait) }
 }
 
+// lockHeld runs each time waitLock finds the lock held; a test replaces it to know a wait has begun.
+var lockHeld = func() {}
+
 // waitLock tries the lock every half second until wait has passed; nil when another still holds it.
 func waitLock(path string, wait time.Duration) (*os.File, error) {
 	deadline := time.Now().Add(wait)
@@ -698,6 +701,7 @@ func waitLock(path string, wait time.Duration) (*os.File, error) {
 		if err != nil || lock != nil {
 			return lock, err
 		}
+		lockHeld()
 		if time.Now().After(deadline) {
 			return nil, nil
 		}
