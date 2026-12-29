@@ -82,7 +82,7 @@ func (o opts) agreeEveryProject() error {
 func onDisk(projects, codexDir string) (n int, size int64) {
 	files, results, _ := transcriptFiles(projects, "")
 	n = len(files)
-	for _, r := range results {
+	for r := range results {
 		files = append(files, filepath.Join(projects, r))
 	}
 	if codexDir != "" {

@@ -30,6 +30,12 @@ create table if not exists source_file (
   archived_as text,
   last_error text
 );
+create table if not exists kept_result (
+  archive text not null,
+  path text not null,
+  size integer not null,
+  primary key (archive, path)
+);
 create table if not exists ingest_run (
   id integer primary key,
   started_at text not null,

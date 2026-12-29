@@ -81,7 +81,7 @@ func TestRawFolderMadeWhenMissing(t *testing.T) {
 	rel := filepath.Join("p", "s1", "tool-results", "a.txt")
 	os.MkdirAll(filepath.Dir(filepath.Join(projects, rel)), 0o755)
 	os.WriteFile(filepath.Join(projects, rel), []byte("output of a"), 0o644)
-	if err := keepResults(projects, archiveDir, []string{rel}); err != nil {
+	if _, err := keepResults(projects, archiveDir, []string{rel}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(archiveDir, rel)); string(b) != "output of a" {
@@ -100,7 +100,7 @@ func TestResultSourceFolderLinkedOutside(t *testing.T) {
 	os.MkdirAll(filepath.Dir(filepath.Join(projects, good)), 0o755)
 	os.WriteFile(filepath.Join(projects, good), []byte("output of b"), 0o644)
 	a := filepath.Join("p", "s1", "tool-results", "a.txt")
-	if err := keepResults(projects, archiveDir, []string{a, good}); err == nil {
+	if _, err := keepResults(projects, archiveDir, []string{a, good}); err == nil {
 		t.Error("a result read through a folder linked outside")
 	}
 	if _, err := os.Lstat(filepath.Join(archiveDir, a)); !os.IsNotExist(err) {
@@ -125,7 +125,7 @@ func TestResultCopyNotSkippedForAHardLinkOfItsSize(t *testing.T) {
 	if err := os.Link(other, filepath.Join(archiveDir, rel)); err != nil {
 		t.Skip("no hard links across these folders:", err)
 	}
-	if err := keepResults(projects, archiveDir, []string{rel}); err != nil {
+	if _, err := keepResults(projects, archiveDir, []string{rel}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(archiveDir, rel)); string(b) != "the result" {
@@ -146,7 +146,7 @@ func TestResultCopyKeptAndPlaceBelowRaw(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(projects, rel), []byte("the result"), 0o644)
 	os.WriteFile(filepath.Join(archiveDir, rel), []byte("kept as is"), 0o644) // the result's size
-	if err := keepResults(projects, archiveDir, []string{rel}); err != nil {
+	if _, err := keepResults(projects, archiveDir, []string{rel}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(archiveDir, rel)); string(b) != "kept as is" {

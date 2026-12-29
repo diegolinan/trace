@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -52,19 +54,33 @@ func (im *importer) closeRaw() {
 // transcriptFiles lists every session and subagent transcript in scope: project folders whose name
 // contains scope.
 // It also returns the files under <session>/tool-results, relative to projectsDir: the full output the
-// transcript keeps only as a 2 KB preview, which Claude Code's cleanup deletes with the session.
-func transcriptFiles(projectsDir, scope string) (out, results []string, err error) {
+// transcript keeps only as a 2 KB preview, which Claude Code's cleanup deletes with the session. Each comes with its
+// size as the folder lists it, -1 for anything but a plain file (task 260).
+func transcriptFiles(projectsDir, scope string) (out []string, results map[string]int64, err error) {
 	dirs, err := projectDirs(projectsDir)
 	if err != nil {
 		return nil, nil, err
 	}
+	results = map[string]int64{}
 	for _, d := range dirs {
 		if d.IsDir() && inScope(d.Name(), scope) {
-			o, r := projectFiles(projectsDir, d.Name())
-			out, results = append(out, o...), append(results, r...)
+			out = append(out, projectFiles(projectsDir, d.Name(), results)...)
 		}
 	}
 	return out, results, nil
+}
+
+// listedSize is a folder entry's size as the listing gives it, read without opening the file on Windows; -1 for a
+// link or anything else but a plain file.
+func listedSize(e fs.DirEntry) int64 {
+	if !e.Type().IsRegular() {
+		return -1
+	}
+	st, err := e.Info()
+	if err != nil || !st.Mode().IsRegular() || listedUnfit(st) { // type again from the snapshot the size comes from (review 023d313837e50277)
+		return -1
+	}
+	return st.Size()
 }
 
 // projectDirs lists the projects folder: nothing when it does not exist, an error when it is a file.
@@ -79,8 +95,9 @@ func projectDirs(projectsDir string) ([]os.DirEntry, error) {
 	return dirs, err
 }
 
-// projectFiles walks one project folder: its transcripts, and its tool-results files relative to projectsDir.
-func projectFiles(projectsDir, name string) (out, results []string) {
+// projectFiles walks one project folder: its transcripts, and into results its tool-results files relative to
+// projectsDir, with their listed size.
+func projectFiles(projectsDir, name string, results map[string]int64) (out []string) {
 	root := filepath.Join(projectsDir, name)
 	filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
@@ -89,13 +106,13 @@ func projectFiles(projectsDir, name string) (out, results []string) {
 		rel, _ := filepath.Rel(root, p)
 		switch fileKind(rel) {
 		case "result":
-			results = append(results, filepath.Join(name, rel))
+			results[filepath.Join(name, rel)] = listedSize(e)
 		case "transcript":
 			out = append(out, p)
 		}
 		return nil
 	})
-	return out, results
+	return out
 }
 
 // fileKind is what a file is, by its path relative to its project folder: a "result" under <session>/tool-results,
@@ -117,54 +134,143 @@ func fileKind(rel string) string {
 // inSessionDir says the path, split at its slashes, lies in the named folder of a session: <session>/<dir>/...
 func inSessionDir(parts []string, dir string) bool { return len(parts) >= 3 && parts[1] == dir }
 
+// resultChecked runs before a tool result is opened to be kept: tests count the opens there (task 260).
+var resultChecked = func(rel string) {}
+
 // keepResults copies tool-results files into the raw folder once; they are written once and never change. A file
-// that fails does not stop the others (task 227): the errors come back joined, one per file.
-func keepResults(projectsDir, archive string, results []string) error {
+// that fails does not stop the others (task 227): the errors come back joined, one per file. It returns the size of
+// each one now kept whole.
+func keepResults(projectsDir, archive string, results []string) (map[string]int64, error) {
 	if archive == "" || len(results) == 0 {
-		return nil
+		return nil, nil
 	}
 	raw, err := openRaw(archive)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer raw.Close()
 	src, err := os.OpenRoot(projectsDir) // a tool-results folder swapped for a link out of it is not read (task 237)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer src.Close()
+	kept := map[string]int64{}
 	var errs []error
 	for _, rel := range results {
+		resultChecked(rel)
+		size := int64(-1)
 		err := linkBelow(archive, filepath.Join(archive, rel))
 		if err == nil {
-			err = keepResult(src, raw, rel)
+			size, err = keepResult(src, raw, rel)
 		}
 		if err != nil {
 			errs = append(errs, err)
+		} else if size >= 0 {
+			kept[rel] = size
 		}
 	}
-	return errors.Join(errs...)
+	return kept, errors.Join(errs...)
+}
+
+// unkept are the tool results an import must open to keep them: all but those this raw folder holds as the import
+// that copied them left them, by the store's memory (kept_result) and by the raw folder's listing, both at the size
+// the projects folder lists now (task 260: 4,395 opens of the source and of its copy cost minutes on one store).
+// No store, no memory: every one is opened, as before.
+// A memory that cannot be read is returned as the error, with every result to open (Codex review 45ab584ca901e595).
+func (im *importer) unkept(archive string, results map[string]int64) ([]string, error) {
+	kept, err := im.keptSizes(archive)
+	listed := map[string]map[string]int64{} // a raw folder's plain files, listed once through its root
+	var out []string
+	for rel, size := range results {
+		if n, ok := kept[filepath.ToSlash(rel)]; !ok || n != size || im.rawListed(archive, listed, rel) != size {
+			out = append(out, rel)
+		}
+	}
+	slices.Sort(out)
+	return out, err
+}
+
+// keptSizes is the store's memory of the results kept whole in archive: path to size; none without a store.
+func (im *importer) keptSizes(archive string) (map[string]int64, error) {
+	if im.db == nil || archive == "" {
+		return nil, nil
+	}
+	rows, err := im.db.Query("select path, size from kept_result where archive = ?", archive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	kept := map[string]int64{}
+	for rows.Next() {
+		var p string
+		var n int64
+		if err := rows.Scan(&p, &n); err != nil {
+			return nil, err
+		}
+		kept[p] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err // a memory read in part is not trusted (Codex review 65e0a133a1ec7336)
+	}
+	return kept, nil
+}
+
+// rawListed is the listed size of rel's copy in the raw folder, -1 when it is not a plain file there. Its folders
+// are checked as a copy's are (linkBelow) and listed through the raw root, so a folder that is a link, or linked out
+// of the raw folder, lists nothing and its results are opened, and refused (Codex review 45ab584ca901e595).
+func (im *importer) rawListed(archive string, listed map[string]map[string]int64, rel string) int64 {
+	dir := filepath.Dir(rel)
+	if _, ok := listed[dir]; !ok {
+		listed[dir] = map[string]int64{}
+		if raw, err := im.rawRoot(); err == nil && linkBelow(archive, filepath.Join(archive, rel)) == nil {
+			entries, _ := fs.ReadDir(raw.FS(), filepath.ToSlash(dir))
+			for _, e := range entries {
+				listed[dir][e.Name()] = listedSize(e)
+			}
+		}
+	}
+	if n, ok := listed[dir][filepath.Base(rel)]; ok {
+		return n
+	}
+	return -1
+}
+
+// rememberKept records the results just kept whole in archive, in one transaction.
+func (im *importer) rememberKept(archive string, kept map[string]int64) error {
+	if im.db == nil || len(kept) == 0 {
+		return nil
+	}
+	return writeTx(im.db, io.Discard, func(io.Writer) error {
+		for rel, size := range kept {
+			if _, err := im.db.Exec("insert into kept_result(archive, path, size) values (?, ?, ?) on conflict(archive, path) do update set size = excluded.size",
+				archive, filepath.ToSlash(rel), size); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // keepResult copies rel from the projects folder src to the raw folder raw, unless it is gone or the copy is already
 // there whole. The source opens through openLeaf and is read from that handle: a link, a hard link or a FIFO is refused,
 // since its target may be a file the user never meant to keep (Codex reviews of task 227; task 237).
-func keepResult(src, raw *os.Root, rel string) error {
+// It returns the size kept, -1 when the source is gone.
+func keepResult(src, raw *os.Root, rel string) (int64, error) {
 	f, err := openLeaf(src, rel, os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil // deleted since the walk
+		return -1, nil // deleted since the walk
 	} else if err != nil {
-		return err
+		return -1, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return err
+		return -1, err
 	}
 	if sameCopy(raw, rel, st.Size()) {
-		return nil
+		return st.Size(), nil
 	}
-	return writeWholeIn(raw, rel, f)
+	return st.Size(), writeWholeIn(raw, rel, f)
 }
 
 // errLink is a copy's place held by a link (on Windows any reparse point): never written through (task 173).

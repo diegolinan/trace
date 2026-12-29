@@ -5,9 +5,18 @@ package main
 import (
 	"fmt"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+// listedUnfit says a listing must not vouch for a plain file openLeaf would refuse: on Windows a reparse point of any
+// kind, which Go may report as a regular file (a deduplicated or cloud file; Codex review 0f1abcff9f39cb07). A
+// Windows listing has no link count: a hard link is the limit SPEC I8a names (#186).
+func listedUnfit(fi os.FileInfo) bool {
+	a, ok := fi.Sys().(*syscall.Win32FileAttributeData)
+	return !ok || a.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
 
 // openLeaf opens rel under root with flag (os.O_RDONLY, os.O_WRONLY, os.O_WRONLY|os.O_CREATE), never through a reparse
 // point at rel itself (a symlink, a junction): os.Root passes FILE_FLAG_OPEN_REPARSE_POINT on, so the point itself opens

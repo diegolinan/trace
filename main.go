@@ -791,7 +791,15 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 		return files, []string{shown(err)}
 	}
 	var errs []string
-	if err := keepResults(projects, archive, results); err != nil {
+	todo, err := im.unkept(archive, results)
+	if err != nil {
+		errs = append(errs, shown(err))
+	}
+	kept, err := keepResults(projects, archive, todo)
+	if rerr := im.rememberKept(archive, kept); rerr != nil {
+		errs = append(errs, shown(rerr))
+	}
+	if err != nil {
 		if joined, ok := err.(interface{ Unwrap() []error }); ok { // errors.Join: one failure per file
 			for _, e := range joined.Unwrap() {
 				errs = append(errs, shown(e))

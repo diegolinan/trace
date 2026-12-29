@@ -7,9 +7,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+// listedUnfit says a listing must not vouch for a plain file openLeaf would refuse or could not read: on Unix the
+// listing is an lstat, so a hard link (more than one link) and a file its owner cannot read are seen without opening
+// it (publish review trace-34dff85ff619-25e4434f1aa6, advise trace-260-approach).
+func listedUnfit(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return !ok || uint64(st.Nlink) != 1 || fi.Mode().Perm()&0o400 == 0 || int(st.Uid) != os.Geteuid() // another owner's: its read bit is not ours (review 715c9e58bb78e295)
+}
 
 // openLeaf opens rel under root with flag (os.O_RDONLY, os.O_WRONLY, os.O_WRONLY|os.O_CREATE), never through a link at rel itself and never
 // waiting (task 237): the folder through the root, then the name from that folder's handle with O_NOFOLLOW and

@@ -184,7 +184,7 @@ func TestTranscriptFilesListsOnlyTranscriptsInScope(t *testing.T) {
 	if fmt.Sprint(out) != fmt.Sprint(want) {
 		t.Errorf("transcripts = %v, want %v", out, want)
 	}
-	if wantR := []string{filepath.Join(proj, "s1", "tool-results", "sub", "r.txt")}; fmt.Sprint(results) != fmt.Sprint(wantR) {
+	if wantR := map[string]int64{filepath.Join(proj, "s1", "tool-results", "sub", "r.txt"): 3}; fmt.Sprint(results) != fmt.Sprint(wantR) {
 		t.Errorf("tool results = %v, want %v (files only, no folders)", results, wantR)
 	}
 }
@@ -199,7 +199,7 @@ func TestKeepResultsCopiesEveryResultAndReplacesAStaleCopy(t *testing.T) {
 	}
 	os.MkdirAll(filepath.Dir(filepath.Join(archive, a)), 0o755)
 	os.WriteFile(filepath.Join(archive, a), []byte("short"), 0o644)
-	if err := keepResults(projects, archive, []string{a, b}); err != nil {
+	if _, err := keepResults(projects, archive, []string{a, b}); err != nil {
 		t.Fatal(err)
 	}
 	for rel, want := range map[string]string{a: "full output of a", b: "output of b"} {

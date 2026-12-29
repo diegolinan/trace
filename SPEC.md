@@ -557,6 +557,29 @@ the project folder; nothing ran, and nothing said so.
   folders, the user's own, are mirrored as they are: a file link inside one is followed and the file it points to is
   sent, even one outside the folder, whoever made the link (advise trace-250-r5). A tool result is read the same way through a root at the projects
   folder: one under a `tool-results` folder linked outside it is not read (test `TestResultSourceFolderLinkedOutside`).
+  Since task 260 (2026-12-29) an import opens a tool result and its copy only when the store does not remember that
+  this raw folder got it whole at the size the projects folder lists now (table `kept_result`, by raw folder and
+  path), or when the raw folder's listing has no plain file of that size in its place. A listing gives the sizes
+  without opening each file, and each raw folder is listed once, through the raw root. Why: on one of the author's
+  stores every import opened 4,395 tool results and their copies, which took from 2 seconds to 4 minutes (measured
+  2026-12-29). A new result, one whose size changed, one whose copy failed, was deleted or cut, and every result in
+  another raw folder are opened and checked as above (tests `TestKeptResultNotOpenedAgain`,
+  `TestNewAndResizedResultsCopied`, `TestFailedResultCopyTriedAgain`, `TestLostOrCutCopyMadeAgain`,
+  `TestOtherRawFolderGetsEveryResult`; a raw folder that became a link, an unreadable memory and, on Windows, a reparse
+  point listed as a plain file are opened as before: `TestRawFolderLinkedAfterTheCopyNotTrusted`,
+  `TestUnreadableMemoryOpensEveryResult`). Measured on a copy of that store: 1.5 to 1.9 seconds an import before, 0.5
+  to 0.9 after, with and without new events. Known limit (agreed with Codex, advise trace-260-approach; accepted by
+  the author, #186): those checks run
+  when a copy is made or found again. On Unix the listing shows each file's link count and mode, so a copy that
+  became a hard link or one its owner cannot read is opened and made again, as before (tests
+  `TestHardLinkSwappedInAfterTheCopy`, `TestUnreadableCopyMadeAgain`). A Windows listing has no link count: there a
+  hard link swapped in later over a copy already checked, at its size, is not seen by an import. A backup refuses it,
+  naming it, as long as the file has another name (test `TestHardLinkSwappedInAfterTheCopy`); with no backup it stays
+  unseen, and the result's source may be deleted meanwhile; and if the file's other name is deleted, the backup sends
+  it as a copy, so a file someone who can write in the raw folder linked there, even one that person cannot read,
+  goes to the user's backup (accepted by the author, #187). Nor does a Windows import see a copy whose read its ACL
+  denies after it was checked: it is not made again, and only a backup, which opens every copy, fails naming it
+  (publish review trace-34dff85ff619-e94ca048e212; within #186).
   A raw folder not there yet is made (test `TestRawFolderMadeWhenMissing`); `restore -from` that meets a link stops
   before it writes the store, so no store says the restore is done (test `TestRestoreStopsBeforeTheStore`). Known
   limit (Diego, #169, option A): inside the raw folder, a link from one of its folders to another of its folders is

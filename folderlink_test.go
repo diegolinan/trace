@@ -75,7 +75,7 @@ func TestResultCopyNotSkippedForALinkOfItsSize(t *testing.T) {
 	}
 	srcRoot, rel := rawAt(t, src)
 	raw, _ := rawAt(t, dst)
-	if err := keepResult(srcRoot, raw, rel); err != nil {
+	if _, err := keepResult(srcRoot, raw, rel); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := os.Lstat(dst); err != nil || !st.Mode().IsRegular() {
@@ -101,7 +101,7 @@ func TestResultSourceLinkRefused(t *testing.T) {
 		t.Skip("no file symlinks here:", err)
 	}
 	os.WriteFile(filepath.Join(projects, b), []byte("output of b"), 0o644)
-	if err := keepResults(projects, archive, []string{a, b}); !errors.Is(err, errLink) {
+	if _, err := keepResults(projects, archive, []string{a, b}); !errors.Is(err, errLink) {
 		t.Errorf("%v, want the linked result refused", err)
 	}
 	if _, err := os.Lstat(filepath.Join(archive, a)); !os.IsNotExist(err) {
