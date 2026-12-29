@@ -399,9 +399,19 @@ func ruleWords(s string) []string {
 	return out
 }
 
-// ruleFold is a word lower-cased, without accents, trimmed of punctuation at its ends.
+// ruleFold is a word lower-cased, without accents, trimmed of punctuation at its ends. Then an ending ª or º glued
+// after "!" or "?" goes too, with the signs before it: Unicode counts ª and º as letters, so "tenemos!ª!!!" (a Shift
+// slip on a Spanish keyboard, where Shift gives ! ? and ª) kept "!ª" (task 261). Every other word folds as before:
+// "1ª", "1.ª", "N.º", "ºC", "1º/ª", a lone "º" (Codex reviews 41af47dcf4cde3e9 to 235b49460abf03d1).
 func ruleFold(w string) string {
-	return strings.TrimFunc(fold.Replace(strings.ToLower(w)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	sign := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	s := []rune(strings.TrimFunc(fold.Replace(strings.ToLower(w)), sign))
+	n := len(s) // one pass, in place: a long run of "!ª" stays linear (review d5f844d5dd690dff)
+	for n > 2 && (s[n-1] == 'ª' || s[n-1] == 'º') && (s[n-2] == '!' || s[n-2] == '?') {
+		for n--; n > 0 && sign(s[n-1]); n-- {
+		}
+	}
+	return string(s[:n])
 }
 
 // inForce says whether a rule or a lesson (table) with this id is in force.

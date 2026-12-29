@@ -1377,6 +1377,14 @@ The agent, which understands what the user meant, records each rule or decision 
     - Nor does a word of punctuation only, such as `¡`, `¿.` or `—`, on either side; the quote as matched keeps it
       (2026-12-08: TIMESHIFT could not quote Diego's "ya no usamos ni ¡ ni ¿", because the quote dropped those words
       and the message kept them). Test: `TestQuoteSkipsPunctuationOnlyWords`.
+    - Nor do signs at a word's ends, an `ª` or `º` among them, though Unicode counts those two as letters (task 261,
+      2026-12-29: a Relay session could not quote "...YA TENEMOS!" from a message ending "TENEMOS!ª!!!!!!!!!!", a
+      Shift slip on a Spanish keyboard, where Shift gives `!`, `?` and `ª`). Only an ending `ª` or `º` glued after `!`
+      or `?` goes, with the signs before it; every other word folds as before: "1ª", "1.ª", "N.º", "ºC", "1º/ª" and a
+      lone "º" keep them (Codex reviews 41af47dcf4cde3e9 to 235b49460abf03d1). Tests:
+      `TestQuoteMatchesAWordWithOrdinalSignsGlued`, `TestQuoteMatchesOrdinals`, `TestQuoteTellsAnOrdinalFromItsNumber`,
+      `TestQuoteTellsADottedOrdinalFromItsNumber`, `TestQuoteTellsAnAbbreviationFromItsLetter`,
+      `TestQuoteTellsADegreeUnitFromItsLetter`, `TestQuoteKeepsALoneOrdinalSign`, `TestQuoteKeepsAnOrdinalPair`.
   - **What is stored:** the message's event id, the quote as matched in the message, the kind, the session and the time.
   - **What is shown** is always the user's text, never the agent's: the quote as matched in the message, clipped to 250 characters. The rest of the message is not shown; the context is the end of the reply it answered (D4).
   - **It refuses and stores nothing when:**
