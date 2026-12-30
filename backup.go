@@ -507,30 +507,54 @@ func (d sshDest) run(command string, in io.Reader, out io.Writer) error {
 	var errOut bytes.Buffer
 	c.Stdin, c.Stdout, c.Stderr = in, out, &errOut
 	if err := c.Run(); err != nil {
-		return fmt.Errorf("ssh %s: %v: %s", d.host, err, strings.Join(strings.Fields(errOut.String()), " "))
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 3 { // linkChk found a link (task 268)
+			err = errLink
+		}
+		return fmt.Errorf("ssh %s: %w: %s", d.host, err, strings.Join(strings.Fields(errOut.String()), " "))
 	}
 	return nil
 }
 
-func (d sshDest) at(rel string) string { return path.Join(d.base, rel) }
+// at is rel's path at the destination; one starting with - gets ./ before it, so find, mkdir, mv, rm and cat never
+// take it for an option (task 268).
+func (d sshDest) at(rel string) string { return dashSafe(path.Join(d.base, rel)) }
+
+func dashSafe(p string) string {
+	if strings.HasPrefix(p, "-") {
+		return "./" + p
+	}
+	return p
+}
+
+// linkChk is a shell function: linkChk <base> <path>... exits 3 naming the first link among base itself and every
+// folder or file from base down to each path, so no put, get, remove or listing goes through a link planted at the
+// destination (task 268). Each path is cut at / by parameter expansion, not field splitting, so it runs the same in
+// sh, bash and zsh (a login shell on macOS, review 03217283d6f4355b) and any name is taken as it is. Known limit: a
+// link swapped in after the check, while the command runs, is not caught.
+const linkChk = `linkChk() { b=$1; shift; [ -L "$b" ] && { printf 'LINK %s\n' "$b" >&2; exit 3; }; ` +
+	`for t; do d=$b; r=${t#"$b"}; r=${r#/}; while [ -n "$r" ]; do d=$d/${r%%/*}; ` +
+	`[ -L "$d" ] && { printf 'LINK %s\n' "$d" >&2; exit 3; }; case $r in */*) r=${r#*/};; *) r=;; esac; done; done; }; `
 
 // put sends size bytes of r on stdin into a new file in the staging folder and renames it into rel only when it holds
-// exactly size bytes; one that does not is removed (task 250). The remote side's links are task 251.
+// exactly size bytes; one that does not is removed (task 250). No link at the destination is gone through (task 268).
 // shortcut: one connection per file, slow on a first run over many raw files; batch them if that bites.
 func (d sshDest) put(rel string, r io.Reader, size int64) error {
-	p, tmp := d.at(rel), shq(path.Join(d.base, stagingDir, randomName()+".tmp"))
+	p, tmp := d.at(rel), shq(d.at(stagingDir+"/"+randomName()+".tmp"))
 	// umask 077: the copies are private there too; a folder at rel would take the file inside it, so it is refused
 	// (review 2d03f0d4). mv across two file systems copies and deletes, so a cut could leave part of a file over the
 	// complete copy at rel: when rel is there, a hard link from it into the staging folder proves both are one file
 	// system first (ln fails across two, and the put fails with nothing moved); the probe is a staged name, cleaned if a
 	// cut leaves it. A new rel has no copy to lose: a cut leaves it unrecorded, sent again next run (reviews 0f126810,
 	// 8d714db2; advise trace-250-xdev).
-	probe := shq(path.Join(d.base, stagingDir, randomName()+".tmp"))
+	probe := shq(d.at(stagingDir + "/" + randomName() + ".tmp"))
 	// A new rel is made by ln from the staged file: whole at once, and refused across two file systems too (review
-	// 61602bec: a cut mv there would leave part of a file that restore takes).
-	return d.run(fmt.Sprintf("umask 077 && mkdir -p %s %s && cat > %s && [ $(($(wc -c < %s))) -eq %d ] && [ ! -d %s ] && "+
+	// 61602bec: a cut mv there would leave part of a file that restore takes). linkChk first, over the staging folder,
+	// the copy's folders and the copy itself; set -C: the staged file is new, never written through a link (task 268).
+	return d.run(fmt.Sprintf("%slinkChk %s %s %s %s && set -C && umask 077 && mkdir -p %s %s && cat > %s && [ $(($(wc -c < %s))) -eq %d ] && [ ! -d %s ] && "+
 		"{ if [ -e %s ]; then ln %s %s && rm -f %s && mv %s %s; else ln %s %s && rm -f %s; fi; } || { rm -f %s %s; exit 1; }",
-		shq(path.Join(d.base, stagingDir)), shq(path.Dir(p)), tmp, tmp, size, shq(p),
+		linkChk, shq(d.at("")), tmp, probe, shq(p),
+		shq(d.at(stagingDir)), shq(dashSafe(path.Dir(p))), tmp, tmp, size, shq(p),
 		shq(p), shq(p), probe, probe, tmp, shq(p), tmp, shq(p), tmp, tmp, probe), io.LimitReader(r, size), io.Discard)
 }
 
@@ -549,13 +573,15 @@ func (d sshDest) files(rel string) (map[string]int64, error) {
 	// a link would else list no copies, review 8d714db2). The name is printed by the shell, never quoted by wc, and a
 	// file whose wc or printf fails fails the listing instead of dropping out (advise trace-251).
 	// shortcut: one wc per file, 25 s for 10,000 files on the Mac mini; a stat per platform if the raw folder grows ten times.
-	if err := d.run(fmt.Sprintf("LC_ALL=C; export LC_ALL; if [ -d %s ]; then find %s "+
+	// linkChk first: a host folder, or one on the way, that is a link (dangling too) is errLink, not an empty listing
+	// (task 268; advise trace-251-p3)
+	if err := d.run(fmt.Sprintf("%sLC_ALL=C; export LC_ALL; linkChk %s %s; if [ -d %s ]; then find %s "+
 		`\( ! -type d ! -type f -exec sh -c 'for f; do printf "L\n%%s\000" "$f" || exit 1; done' sh {} + \) -o `+
 		`\( -type f -exec sh -c 'for f; do wc -c < "$f" && printf "%%s\000" "$f" || exit 1; done' sh {} + \); fi`,
-		p, p), nil, &out); err != nil {
+		linkChk, shq(d.at("")), p, p, p), nil, &out); err != nil {
 		return nil, err
 	}
-	m, err := nulFiles(out.String(), d.base)
+	m, err := nulFiles(out.String(), d.at(""))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", d.host, err)
 	}
@@ -599,11 +625,23 @@ func (d sshDest) remove(rels []string) error {
 	for i, r := range rels {
 		quoted[i] = shq(d.at(r))
 	}
-	return d.run("rm -f "+strings.Join(quoted, " "), nil, io.Discard)
+	// the paths once, as arguments: a cleanup batch stays within the command's length (review 03217283d6f4355b)
+	return d.run(linkChk+"set -- "+strings.Join(quoted, " ")+` && linkChk `+shq(d.at(""))+` "$@" && rm -f "$@"`, nil, io.Discard)
 }
 
+// get reads rel when it, and every folder from the host folder down to it, is no link, and it is a plain file with
+// no second hard link but those in the staging folder, which a put cut between its ln and its rm leaves (review
+// e8422ab425310a62): read-only, nothing is removed (task 268, as folderDest.get's openLeaf).
 func (d sshDest) get(rel string, w io.Writer) error {
-	return d.run("cat "+shq(d.at(rel)), nil, w)
+	p, staging := shq(d.at(rel)), shq(d.at(stagingDir))
+	return d.run(fmt.Sprintf(`%slinkChk %s %s; [ -e %s ] || { printf 'no such file\n' >&2; exit 1; }; [ -f %s ] || exit 3; `+
+		// one x per name, a name's newline counts nothing (review of 8f6323a31); find's own status, not a pipe's
+		// (review b9a877d513575204); test -ef compares device and inode, where macOS find -samefile reads only the
+		// inode (review 24cfd64fc372cc4f); the copy's path goes in T, since GNU find replaces {} inside any argument
+		// (review 60eb90534a2005bd)
+		`s=0; if [ -d %s ]; then T=%s; export T; x=$(find %s -type f -exec sh -c 'test "$1" -ef "$T"' sh {} \; -exec printf x \;) || exit 1; s=${#x}; fi; `+
+		`n=$(find %s -prune -links +$((s+1)) -print) || exit 1; [ -z "$n" ] || { printf 'HARD LINK %%s\n' %s >&2; exit 3; }; cat %s`,
+		linkChk, shq(d.at("")), p, p, p, staging, p, staging, p, p, p), nil, w)
 }
 
 // cmdBackup makes a copy now, one at a time (the lock next to the store), or with -check checks the newest.

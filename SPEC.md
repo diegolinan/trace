@@ -2251,7 +2251,18 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   link or a hard link in it is refused and named, before the store is placed. Leftover temporary files in `.staging/`
   (a direct child named `<16 hex digits>.tmp`, the format TRACE makes) are deleted on the next run, and never restored
   or checked as copies; TRACE leaves nothing of its own among the copies, and nothing else is deleted: a file of the user's whose name ends in `.part` stays, and so do the
-  `<name>.part` leftovers of TRACE before v0.3.124, which cannot be told from one. The remote side's links are task 268.
+  `<name>.part` leftovers of TRACE before v0.3.124, which cannot be told from one. Over ssh (since task 268,
+  2026-12-30) every put, get, removal and listing first checks the host folder and each folder or file from it down to
+  the path (`linkChk`, cut at `/` by parameter expansion so sh, bash and zsh run it alike): a link there, dangling or
+  not, fails it naming the link (`errLink`) before anything is written, read or removed, and a host folder that is a
+  link fails the listing instead of reading as empty; a get also refuses a file that is not plain or has another hard
+  link outside `.staging/` (a put cut between its `ln` and its `rm` leaves one there, matched by device and inode with
+  `test -ef`, so that copy still restores); the staged file is made new (`set -C`). Known limit: these checks assume a
+  stable destination. A link swapped in while a command runs, or a concurrent change such as staging cleanup during a
+  restore, can leave an existing outside link or hard link undetected: do not run a backup and a restore to one
+  destination at once (advise trace-268c, trace-268d). A remote path starting with `-` gets `./` before it, so no
+  command takes it for an option. Tests: `TestSSHDestNeverGoesThroughALink`, `TestSSHDestPathStartingWithADash`,
+  `TestLinkChkInEveryShell`, `TestSSHGetTakesACopyWithAStagedName`.
   The ssh listing (task 251) ends every record with a NUL, which no name holds: `<wc -c's size>\n<path>` for a plain
   file, `L\n<path>` for anything else but a folder; the shell prints each name, never wc, so a name with a line break,
   or one GNU wc would quote, is listed as it is. A file whose `wc` or `printf` fails, a record cut short or of no size
