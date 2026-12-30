@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,7 +11,7 @@ import (
 // SPEC I7a: a raw copy whose length the store does not know (recorded 0, as the archive_bytes backfill leaves a copy
 // that was missing then, on a drive not plugged in) is set aside whole when a later read appends: neither cut nor
 // appended to, so its history stays and a killed append cannot damage it; a new copy takes the new lines. A copy
-// never recorded is cut back as before.
+// never recorded is set aside too (task 265).
 func TestCopyOfUnknownLengthKeepsItsHistory(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "s1.jsonl")
@@ -32,7 +34,8 @@ func TestCopyOfUnknownLengthKeepsItsHistory(t *testing.T) {
 	if len(olds) != 1 || gunzipAll(t, olds[0]) != "{\"a\":1}\n" {
 		t.Fatalf("the copy of unknown length was not set aside whole: %v", olds)
 	}
-	// a copy never recorded (archiving turned on later) and left half-written by a killed run is still cut back
+	// a copy never recorded (archiving turned on later, or another row's) is set aside too, the new copy only the new
+	// line (task 265)
 	if err := os.WriteFile(dst, []byte("half a gzip member"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +77,12 @@ func TestSetAsideTwiceInOneSecondKeepsBoth(t *testing.T) {
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "s1.jsonl.gz")
 	raw, rel := rawAt(t, dst)
-	for _, b := range []string{"first", "second"} {
-		if err := os.WriteFile(dst, []byte(b), 0o644); err != nil {
+	for _, b := range []string{"first", "second"} { // gzip copies: a remnant that does not open goes elsewhere (task 265)
+		var z bytes.Buffer
+		zw := gzip.NewWriter(&z)
+		zw.Write([]byte(b))
+		zw.Close()
+		if err := os.WriteFile(dst, z.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := keepReplaced(raw, rel); err != nil {
@@ -85,8 +92,7 @@ func TestSetAsideTwiceInOneSecondKeepsBoth(t *testing.T) {
 	olds, _ := filepath.Glob(filepath.Join(dir, "s1.jsonl.replaced-*.gz"))
 	kept := map[string]bool{}
 	for _, o := range olds {
-		b, _ := os.ReadFile(o)
-		kept[string(b)] = true
+		kept[gunzipAll(t, o)] = true
 		if !rawCopy.MatchString(filepath.Base(o)) {
 			t.Errorf("%s is not read back as a raw copy", filepath.Base(o))
 		}

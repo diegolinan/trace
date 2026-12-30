@@ -115,6 +115,11 @@ func TestTwinPathsRepaired(t *testing.T) {
 	addPrompt(t, dir, "segundo")
 	run()
 	oldImport(t, db, dir) // the copy is now one member, shorter than the clean row's archive_bytes
+	// the code before task 265 wrote over the clean row's copy; today's sets it aside: drop that, as a store hit then
+	early, _ := filepath.Glob(filepath.Join(dir, "raw", ".claude", "history.jsonl.replaced-*.gz"))
+	for _, p := range early {
+		os.Remove(p)
+	}
 	log := filepath.Join(dir, "history.jsonl")
 	addPrompt(t, dir, "tercero")
 	reopen(t, db)

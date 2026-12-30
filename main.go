@@ -734,7 +734,9 @@ func importLocked(dbPath string, lockFn func(string) (*os.File, error), run func
 	if err := run(db); err != nil {
 		return err
 	}
-	_, err = db.Exec("pragma wal_checkpoint(TRUNCATE)") // keep the WAL small between imports
+	// keep the WAL small between imports without waiting for readers: a truncating checkpoint holds the write lock
+	// while it waits, and every other process's write waits with it (SPEC E4, task 266)
+	_, err = db.Exec("pragma wal_checkpoint(PASSIVE)")
 	return err
 }
 

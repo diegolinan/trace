@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"crypto/sha256"
 	"database/sql"
@@ -435,6 +436,8 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 		if archBytes, err = im.copyRaw(archived, f, c, archBytes); err != nil {
 			return err
 		}
+	} else if s.restart && (archBytes != 0 || row.archived) { // a rewrite not copied: the copy no longer matches the file
+		archBytes = -1 // so the next import that copies sets it aside, not over (task 265)
 	}
 	_, err := tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = bad_lines + ?, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null where id = ?",
 		st.Size(), st.ModTime().UTC().Format(time.RFC3339), s.end, tailHash(f, s.end), bad, archived, archBytes, row.id)
@@ -877,14 +880,23 @@ func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, 
 	if err := raw.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return 0, err
 	}
-	// A rewrite's copy, and one of unknown length (-1, SPEC I7a: neither cut nor appended to, so its history stays,
-	// also from byte 0, advise trace-258-c), is set aside whole, once (advise trace-258-f), and a new one started.
-	if s.restart || size < 0 {
+	// A rewrite's copy, one of unknown length (-1, SPEC I7a: neither cut nor appended to, so its history stays, also
+	// from byte 0, advise trace-258-c) and a copy found where a new one starts from nothing (another row's, task 265)
+	// are set aside whole, once (advise trace-258-f), and a new one started.
+	if s.restart || size <= 0 {
 		if err := keepReplaced(raw, dst); err != nil {
 			return 0, err
 		}
 		size = 0
-	} else if s.from == 0 { // a read from the start, as every rewrite is, starts the copy over
+	} else if s.from == 0 { // read from byte 0 again: a copy holding no line (a rewrite caught mid-line) starts over;
+		// one holding lines (an import before task 265 recorded a rewrite without copying) is set aside first
+		if n, ok, err := gzipOpens(raw, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return 0, err
+		} else if err == nil && (n > 0 || !ok) {
+			if err := keepReplaced(raw, dst); err != nil {
+				return 0, err
+			}
+		}
 		size = 0
 	}
 	beforeRawWrite(dst)
@@ -916,20 +928,50 @@ func keepReplaced(raw *os.Root, dst string) error {
 		return nil
 	} else if err != nil { // unknown, not absent: never cut a copy that may be there
 		return err
+	} else if st.Mode()&os.ModeSymlink != 0 || st.Mode()&os.ModeIrregular != 0 { // a link (a junction reads as irregular) is refused as one (task 173)
+		return fmt.Errorf("%s: %w", dst, errLink)
 	} else if !st.Mode().IsRegular() { // a folder or device where the copy goes is not moved; the import fails (I8)
 		return fmt.Errorf("%s is not a raw copy file", dst)
 	}
-	name := strings.TrimSuffix(dst, ".gz") + ".replaced-" + time.Now().UTC().Format("20060102T150405")
-	aside := name + ".gz"
+	kind, ext := ".replaced-", ".gz"
+	if _, ok, err := gzipOpens(raw, dst); err != nil {
+		return err
+	} else if !ok { // a remnant restore could not open is kept under a name it does not read (task 265)
+		kind, ext = ".invalid-", ""
+	}
+	name := strings.TrimSuffix(dst, ".gz") + kind + time.Now().UTC().Format("20060102T150405")
+	aside := name + ext
 	for n := 2; ; n++ { // never over a copy set aside before in the same second: a rename would replace it
 		if _, err := raw.Lstat(aside); os.IsNotExist(err) { // a broken link there takes the name too
 			break
 		} else if err != nil {
 			return err
 		}
-		aside = fmt.Sprintf("%s-%d.gz", name, n)
+		aside = fmt.Sprintf("%s-%d%s", name, n, ext)
 	}
 	return raw.Rename(dst, aside)
+}
+
+// gzipOpens says restore reads the file dst to its end, as readerAt does: a member cut short is read to its cut; a
+// header cut short or wrong, a damaged stream or checksum is no copy restore can read (branch review 39bdf32d98137c05).
+// It also gives how many bytes it holds.
+func gzipOpens(raw *os.Root, dst string) (int64, bool, error) {
+	f, err := openLeaf(raw, dst, os.O_RDONLY)
+	if err != nil {
+		return 0, false, err
+	}
+	defer f.Close() // closed before the rename: Windows does not rename an open file
+	var n int64
+	zr, err := gzip.NewReader(f)
+	if err == nil {
+		n, err = io.Copy(io.Discard, cutTail{zr})
+	}
+	var corrupt flate.CorruptInputError
+	if errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.As(err, &corrupt) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) { // EOF here: a header cut short
+		return n, false, nil
+	}
+	return n, err == nil, err
 }
 
 // appendMember cuts dst (relative to the raw folder raw) back to size, then appends path's bytes from from to end as

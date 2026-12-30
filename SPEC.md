@@ -543,12 +543,21 @@ the project folder; nothing ran, and nothing said so.
   line only the lost copy held is in the new one too (advise trace-258-d); the lines read before are not read again, and
   imports without copies leave the length unknown for it. The old copy is neither cut nor appended to, so a copy that comes back keeps its history and a killed append cannot damage it. A copy whose presence cannot
   be checked (an error other than not found) fails that file's import (I8) instead of being cut. A copy never
-  recorded (raw copies turned on later) is still cut back to 0, so a member half-written by a killed run is dropped as
-  before. Copies set aside in the same second get `-2`, `-3` after the time, never one over another. Why: cutting to
+  recorded (raw copies turned on later, or another row's copy at a new row's place) is set aside whole too, never
+  written over (task 265). A copy set aside is first read to its end, as restore reads it: one whose header, stream or
+  checksum is damaged is kept, bytes intact, as `.invalid-<time>`, which `trace restore` does not read, so it cannot
+  fail a restore; a member cut short keeps `.replaced` and is read to its cut. Limit: a damaged later member also keeps
+  the good members before it out of restore (their bytes are kept). A rewrite recorded by an import that does not copy leaves the copy's length unknown, so the
+  next import that copies sets the old copy aside instead of starting over on it (task 265: a prompt log rewritten
+  empty with copies off, then appended to with them on, lost its old copy). A store an older import already left so,
+  at offset 0 with the length known, is covered too: a copy read from byte 0 again is set aside if it yields any
+  decompressed byte or does not open, and started over only when it is an empty gzip (a rewrite caught mid-line, I7). Copies set aside in the same second get `-2`, `-3` after the time, never one over another. Why: cutting to
   the recorded 0 erased the whole archived history of a copy that was only out of reach during the backfill.
   `trace restore` reads a prompt log's set-aside copies as prompt logs too (R1; task 172, done with task 258).
   Tests: `TestCopyOfUnknownLengthKeepsItsHistory`, `TestImportKeepsACopyTheBackfillFoundMissing`,
-  `TestSetAsideTwiceInOneSecondKeepsBoth`.
+  `TestSetAsideTwiceInOneSecondKeepsBoth`, `TestPromptLogRewrittenWithCopyingOffKeepsItsCopy`,
+  `TestNewCopyNeverWritesOverAnother`, `TestRemnantWhereACopyStartsIsKeptOutOfRestore`,
+  `TestStoreLeftAtZeroBeforeTheFixKeepsItsCopy`.
 - **I7b.** A path spelled with other separators or with `.` and `..` in it is the same row (task 258, 2026-12-29):
   every import cleans the paths it is given (`filepath.Clean`: on Windows `C:/x/./history.jsonl` is
   `C:\x\history.jsonl`, the spelling the walks write), but not a `\\?\` path (it skips Win32 normalization) nor, off
@@ -773,6 +782,15 @@ the project folder; nothing ran, and nothing said so.
     had run. Found in a session where `trace rule add … 2>&1|head -1` showed only the skip line, which comes first
     and hid the answer; the agent took it for a failure. From then on it wrapped about 110 trace calls in `for i in 1 2 3 4 5 …; do … && break; sleep 3; done`, so a refusal that can never pass
     (`-text is 252 characters, at most 200`) ran five times. Test: `TestSkippedSideImportIsQuiet`.
+  - **An import's end never holds up another writer** (task 266). After its run, an import (a hook's, a command's
+    first, `trace import`) folds the WAL back into the store with a passive checkpoint: it copies what no reader still
+    needs and waits for nobody. It never runs a truncating checkpoint, which takes the store's write lock and keeps it
+    while it waits, up to the 10 s busy timeout, for readers on an older snapshot; meanwhile any write by another
+    process waits, and a command's write waits its own 10 s and fails with "database is locked". The WAL stays small
+    without it: SQLite restarts the WAL once a later write finds it all copied, and `journal_size_limit` (4 MB) cuts
+    the file then; readers that overlap without a break, or one large import, can still grow it. Why: on 2026-12-23
+    three commands right after a Stop hook failed with `trace: sqlite3: database is locked`, and one agent wrapped
+    the retry in its own loop, the habit the point above already paid for. Test: `TestImportEndDoesNotHoldWriters`.
 - **E5.** Flag help names the folders TRACE really reads: `$CLAUDE_CONFIG_DIR` or `~/.claude` (I13). Test:
   `TestFlagHelpNamesClaudeConfigDir`.
 - **E6. A flag after the words is refused, never read as words.** Flags go before the words. For task, rule and
