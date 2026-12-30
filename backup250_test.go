@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -419,12 +418,23 @@ func TestRestoreFromALinkedHostFolder(t *testing.T) {
 	}
 }
 
-// Review 8ea862b8: a remote listing keeps a name's own spaces (report and "report " stay two files), and names a FIFO
-// as it names a link.
+// Review 8ea862b8: a remote listing keeps a name's own spaces (report and "report " stay two files). Task 251: a record
+// cut short, outside the folder, of no size or a negative one, or naming a link fails the whole listing (advise
+// trace-251).
 func TestSSHListingSpacesAndFIFO(t *testing.T) {
-	m := wcFiles("  5 b/host/raw/report\n  7 b/host/raw/report \n 12 total\n", "b/host")
-	if m["raw/report"] != 5 || m["raw/report "] != 7 || len(m) != 2 {
-		t.Errorf("listed %v", m)
+	m, err := nulFiles("       5\nb/host/raw/report\x007\nb/host/raw/report \x00", "b/host")
+	if err != nil || m["raw/report"] != 5 || m["raw/report "] != 7 || len(m) != 2 {
+		t.Errorf("listed %v, %v", m, err)
+	}
+	for _, out := range []string{"5\nb/host/raw/a", "5\nelsewhere/a\x00", "x\nb/host/raw/a\x00", "-1\nb/host/raw/a\x00", "5\x00", "L\nb/host/raw/l\x00"} {
+		if _, err := nulFiles(out, "b/host"); err == nil {
+			t.Errorf("%q: taken", out)
+		}
+	}
+	for _, out := range []string{"L\nb/host/raw/l\x00", "L\nb/host\x00"} { // the host folder a link too (review efd9fd80124336da)
+		if _, err := nulFiles(out, "b/host"); !errors.Is(err, errLink) {
+			t.Errorf("%q: %v, want errLink", out, err)
+		}
 	}
 }
 
@@ -1373,14 +1383,11 @@ func TestBackupRefusesADestinationInsideWhatItCopies(t *testing.T) {
 	}
 }
 
-// Advise trace-250-r24: a name with a newline is refused before any byte is sent: once there, the ssh listing of the
-// whole destination cannot be read, so no restore could take even the good copies.
-func TestBackupRefusesANewlineName(t *testing.T) {
-	for _, name := range []string{"also/0/report\nfinal", "raw/p/a\rb"} {
-		err := refuseBadNames([]string{"also/0/x", name})
-		if err == nil || !strings.Contains(err.Error(), strconv.Quote(name)) {
-			t.Errorf("%q: %v, want it refused and named", name, err)
-		}
+// Task 251: the ssh listing frames names with NUL, so a name with a line break is sent like any other (advise
+// trace-250-r24 refused it while the listing split lines).
+func TestBackupTakesANewlineName(t *testing.T) {
+	if err := refuseBadNames([]string{"also/0/x", "also/0/report\nfinal", "raw/p/a\rb"}); err != nil {
+		t.Errorf("%v, want line breaks taken", err)
 	}
 }
 

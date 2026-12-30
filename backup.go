@@ -544,52 +544,51 @@ func randomName() string {
 func (d sshDest) files(rel string) (map[string]int64, error) {
 	var out bytes.Buffer
 	p := shq(d.at(rel))
-	// links are listed too, and named: a raw/ that is a link would else list no copies and a restore end without them
-	// (review 8d714db2)
-	// anything neither a folder nor a plain file (a link, a FIFO) is named too (review 8ea862b8)
-	// LC_ALL=C: wc's total line says "total" in every locale (codex-review after f54cd70ee). A name with a newline is
-	// found by find itself and never given to wc, in the same walk, so one made meanwhile cannot slip between two: a
-	// split line could read as another name or as the total line (codex-review after 97ad1d428, 7a09eb364); NUL
-	// framing, to keep such names, is task 251's
-	if err := d.run(fmt.Sprintf("LC_ALL=C; export LC_ALL; if [ -d %s ]; then find %s \\( -name '*\n*' -exec printf 'NEWLINE\\n' \\; \\) -o "+
-		"\\( ! -type d ! -type f -exec printf 'LINK %%s\\n' {} + \\) -o \\( -type f -exec wc -c {} + \\); fi",
+	// Every record ends with a NUL, which no name holds (task 251): "<wc -c's size line>\n<path>" for a plain file,
+	// "L\n<path>" for anything neither a folder nor a plain file (a link, a FIFO: named, review 8ea862b8; a raw/ that is
+	// a link would else list no copies, review 8d714db2). The name is printed by the shell, never quoted by wc, and a
+	// file whose wc or printf fails fails the listing instead of dropping out (advise trace-251).
+	// shortcut: one wc per file, 25 s for 10,000 files on the Mac mini; a stat per platform if the raw folder grows ten times.
+	if err := d.run(fmt.Sprintf("LC_ALL=C; export LC_ALL; if [ -d %s ]; then find %s "+
+		`\( ! -type d ! -type f -exec sh -c 'for f; do printf "L\n%%s\000" "$f" || exit 1; done' sh {} + \) -o `+
+		`\( -type f -exec sh -c 'for f; do wc -c < "$f" && printf "%%s\000" "$f" || exit 1; done' sh {} + \); fi`,
 		p, p), nil, &out); err != nil {
 		return nil, err
 	}
-	for _, line := range strings.Split(out.String(), "\n") {
-		if line == "NEWLINE" {
-			return nil, fmt.Errorf("%s: a file name in the backup has a line break, which TRACE cannot list yet", d.host)
-		}
-		if link, ok := strings.CutPrefix(line, "LINK "); ok {
-			return nil, fmt.Errorf("%s:%s is not a plain file or folder: %w", d.host, link, errLink)
-		}
-		// a line that is not "<size> <name>": a name with a newline split it; refused rather than a copy left out
-		// (review 146eb81f; such names are task 251's)
-		// GNU wc quotes such a name ('a'$'\n''b') instead, so a name not starting with the folder listed, other than
-		// the total line, is refused too (CI on Linux, v0.3.124)
-		if n, name, _ := strings.Cut(strings.TrimLeft(line, " \t"), " "); line != "" {
-			if _, err := strconv.ParseInt(n, 10, 64); err != nil || name != "total" && !strings.HasPrefix(name, d.base+"/") {
-				return nil, fmt.Errorf("%s: a file name in the backup cannot be read (%q)", d.host, line)
-			}
-		}
+	m, err := nulFiles(out.String(), d.base)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", d.host, err)
 	}
-	return wcFiles(out.String(), d.base), nil
+	return m, nil
 }
 
-// wcFiles reads wc -c's lines ("<size> <path>") of the files under base, by their path inside it; its total line and
-// anything outside base are left out.
-func wcFiles(out, base string) map[string]int64 {
+// nulFiles reads the ssh listing's NUL-ended records of the files under base, by their path inside it. A record cut
+// short, one of no size, a path outside base, or a thing that is not a plain file (errLink) fails the whole listing:
+// a copy left out would read as one never sent.
+func nulFiles(out, base string) (map[string]int64, error) {
 	m := map[string]int64{}
-	for _, line := range strings.Split(out, "\n") {
-		// only the size's padding is trimmed: a name's own spaces stay (review 8ea862b8); a name with a newline is
-		// task 251's (NUL framing)
-		n, name, _ := strings.Cut(strings.TrimLeft(line, " \t"), " ")
-		rel, inside := strings.CutPrefix(name, base+"/")
-		if size, err := strconv.ParseInt(n, 10, 64); err == nil && inside {
-			m[rel] = size
-		}
+	if out == "" {
+		return m, nil
 	}
-	return m
+	if !strings.HasSuffix(out, "\x00") {
+		return nil, fmt.Errorf("the backup's listing was cut short")
+	}
+	for _, rec := range strings.Split(out[:len(out)-1], "\x00") {
+		head, name, ok := strings.Cut(rec, "\n")
+		if ok && head == "L" { // the host folder itself too, a link (review efd9fd80124336da)
+			return nil, fmt.Errorf("%s is not a plain file or folder: %w", name, errLink)
+		}
+		rel, inside := strings.CutPrefix(name, base+"/")
+		if !ok || !inside || rel == "" {
+			return nil, fmt.Errorf("a file name in the backup cannot be read (%q)", rec)
+		}
+		size, err := strconv.ParseInt(strings.TrimSpace(head), 10, 64)
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("a file in the backup has no size (%q)", rec)
+		}
+		m[rel] = size
+	}
+	return m, nil
 }
 
 func (d sshDest) remove(rels []string) error {
@@ -1289,17 +1288,13 @@ func atConfigPlace(p string) bool {
 	return err1 == nil && err2 == nil && os.SameFile(dir, home)
 }
 
-// refuseBadNames fails on a name with a line break, and when two names have the same key under ToLower(ToUpper(name)), naming both, on every
+// refuseBadNames fails on a name that is not UTF-8, and when two names have the same key under ToLower(ToUpper(name)), naming both, on every
 // destination: one that folds case would keep only one of them. Not a full Unicode folding, and no other equivalence a
 // destination may apply (publish review of v0.3.124, fifth pass; advise trace-250-r20, r21).
 func refuseBadNames(names []string) error {
 	seen := map[string][2]string{} // the case key of a name, or of a folder on its way -> that prefix, the first name with it
 	for _, rel := range slices.Sorted(slices.Values(names)) {
-		// a newline would split the ssh listing's line, so no later run nor restore could read the destination (advise
-		// trace-250-r24); NUL framing there is task 251
-		if strings.ContainsAny(rel, "\n\r") {
-			return fmt.Errorf("%q has a line break in its name, which a backup cannot keep: rename it", rel)
-		}
+		// a line break is kept: the ssh listing frames names with NUL (task 251)
 		if !utf8.ValidString(rel) { // backup.json's JSON would keep another name, and -check look for that (task 253)
 			return fmt.Errorf("%q is not valid UTF-8, which backup.json cannot keep as it is: rename it", rel)
 		}

@@ -2222,15 +2222,15 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   exists but cannot be opened fails the backup; only a missing one lists nothing (test
   `TestBackupFailsOnAnUnreachableRawFolder`, Unix). Known
   limit: a folder swapped in, empty, between the last look and the removal of the folder is removed (advise
-  trace-253). A name to send with a line break fails the backup, naming it, before any byte is sent: an ssh
-  destination's listing could no longer be read. `restore -from` of a backup holding two raw names the raw folder takes
+  trace-253). A name with a line break is backed up and restored like any other (since task 251, 2026-12-30: the ssh
+  listing frames names with NUL; before, such a name failed the backup). `restore -from` of a backup holding two raw names the raw folder takes
   as one file (apart only in case or in Unicode normalization, from a host that tells them apart or left by a rename)
   restores both into a folder that tells them apart; into one that takes them as one it fails, naming both, before the
   second replaces the first, and before the store, so the restore is not done (told by the file the folder holds, not
   by the names). A folder destination whose host folder overlaps the raw folder or a `backup_also` folder (is it,
   lies inside it, or holds it, there yet or not) fails the backup before anything is written there, since each run
   would copy the ones before (advise trace-250-r24, r25).
-  Test: `TestBackupContents` (with a writer running during the copy), `TestBackupRefusesANewlineName`,
+  Test: `TestBackupContents` (with a writer running during the copy), `TestBackupTakesANewlineName`,
   `TestRestoreEquivalentNames`, `TestBackupRefusesADestinationInsideWhatItCopies`.
 - **V2. Where it goes.** config.json `"backup_to"` is a folder (a second disk, a mounted share), which must exist, or
   `host:path` sent with the system's OpenSSH `ssh` (present on Windows 10+, macOS and Linux), always with `-o
@@ -2251,7 +2251,12 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   link or a hard link in it is refused and named, before the store is placed. Leftover temporary files in `.staging/`
   (a direct child named `<16 hex digits>.tmp`, the format TRACE makes) are deleted on the next run, and never restored
   or checked as copies; TRACE leaves nothing of its own among the copies, and nothing else is deleted: a file of the user's whose name ends in `.part` stays, and so do the
-  `<name>.part` leftovers of TRACE before v0.3.124, which cannot be told from one. The remote side's links are task 251.
+  `<name>.part` leftovers of TRACE before v0.3.124, which cannot be told from one. The remote side's links are task 268.
+  The ssh listing (task 251) ends every record with a NUL, which no name holds: `<wc -c's size>\n<path>` for a plain
+  file, `L\n<path>` for anything else but a folder; the shell prints each name, never wc, so a name with a line break,
+  or one GNU wc would quote, is listed as it is. A file whose `wc` or `printf` fails, a record cut short or of no size
+  fails the whole listing, never drops one copy (advise trace-251). One `wc` per file: 25 s for 10,000 files on a Mac
+  mini. Tests: `TestSSHListingKeepsEveryName`, `TestSSHBackupAndRestoreANewlineName`, `TestSSHListingSpacesAndFIFO`.
   scp is not used: OpenSSH 9+ scp talks SFTP and reads a remote path literally, older scp passes it to the remote
   shell, so no one quoting fits both. Remote commands are plain POSIX (`mkdir -p`, `cat`, `wc -c`, `mv`, `rm -f`,
   `find`) with each path single-quoted. Tests: `TestBackupDestinations` (folder; host:path with a fake ssh checking

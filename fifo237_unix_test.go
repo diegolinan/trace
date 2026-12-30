@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,20 +88,44 @@ func TestSSHListingNamesAFIFO(t *testing.T) {
 	}
 }
 
-// Review 146eb81f: a remote file whose name holds a newline makes the ssh listing fail, not leave that copy out.
-// Codex-review after 97ad1d428: one whose second line reads as wc's total line ("0 total") too.
-func TestSSHListingRefusesANewlineName(t *testing.T) {
-	for _, name := range []string{"report\nfinal", "report\n0 total"} {
-		remote, _ := bkFake(t)
-		raw := filepath.Join(remote, "b", "host", "raw")
-		os.MkdirAll(raw, 0o755)
-		os.WriteFile(filepath.Join(raw, "report"), []byte("x"), 0o600)
-		if err := os.WriteFile(filepath.Join(raw, name), []byte("x"), 0o600); err != nil {
-			t.Skip("no newline in names here:", err)
+// Task 251: the ssh listing frames names with NUL, so a name holding a newline (one whose second line reads as wc's
+// total line too, codex-review after 97ad1d428) or one GNU wc would quote is listed as it is, none lost.
+func TestSSHListingKeepsEveryName(t *testing.T) {
+	remote, _ := bkFake(t)
+	raw := filepath.Join(remote, "b", "host", "raw")
+	os.MkdirAll(raw, 0o755)
+	names := []string{"report", "report\nfinal", "report\n0 total", "it's a\tname", "back\\slash"}
+	for i, name := range names {
+		if err := os.WriteFile(filepath.Join(raw, name), []byte(strings.Repeat("x", i+1)), 0o600); err != nil {
+			t.Skip("no such names here:", err)
 		}
-		if _, err := (sshDest{"backup.invalid", "b/host"}).files(""); err == nil {
-			t.Errorf("%q: a listing with a split name was taken", name)
+	}
+	got, err := (sshDest{"backup.invalid", "b/host"}).files("")
+	if err != nil || len(got) != len(names) {
+		t.Fatalf("listed %v, %v", got, err)
+	}
+	for i, name := range names {
+		if got["raw/"+name] != int64(i+1) {
+			t.Errorf("%q: listed %d bytes, want %d", name, got["raw/"+name], i+1)
 		}
+	}
+}
+
+// Task 251, criterion 2: raw/report\n123 is backed up over ssh and restored.
+func TestSSHBackupAndRestoreANewlineName(t *testing.T) {
+	bkFake(t)
+	_, home := bkHome(t, "backup.invalid:copies", "")
+	name := filepath.Join(home, "raw", "report\n123")
+	if err := os.WriteFile(name, []byte("kept"), 0o600); err != nil {
+		t.Skip("no newline in names here:", err)
+	}
+	bkBackup(t, home)
+	fresh := filepath.Join(t.TempDir(), "h")
+	if out, err := icRun(t, false, "", "restore", "-home", fresh, "-from", "backup.invalid:copies/"+backupHost()); err != nil {
+		t.Fatalf("restore: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(fresh, "raw", "report\n123")); string(b) != "kept" {
+		t.Errorf("restored %q, %v", b, err)
 	}
 }
 
