@@ -23,6 +23,11 @@ func TestKeyGluedToAnOption(t *testing.T) {
 		{"x -ask-" + "proj-Ab3dEf6hIj9kLm2nOp5qRs8tUv", "x -a[REDACTED:sk-key]"},       // option a
 		{"curl -dsk-" + "abcdefghijklmnopqrstuvwxyz123456", "curl -d[REDACTED:sk-key]"}, // a data option: no upper case needed (review 4b9ae99d)
 		{"x -usk-" + "abcd3efghijklmnopqrst-lower", "x -u[REDACTED:sk-key]"},
+		// task 229: after a data option the letters and digits count across - and _, no run of 16 needed
+		{"curl -dsk-" + "abcdefgh_ijklmnop_qrstuvwx_12345678", "curl -d[REDACTED:sk-key]"},
+		{"x -usk-" + "abcdefgh-ijklmnop-qrstuvwx-12345678", "x -u[REDACTED:sk-key]"},
+		{"x -Hsk-" + "abcdefgh_ijklmnop-qrstuvwx_1234", "x -H[REDACTED:sk-key]"},
+		{"x -dsk-" + "ab_Cd3efghijklmnop-rest-of-it-here", "x -d[REDACTED:sk-key]"}, // a run of 15, after a data option
 	} {
 		if got, _ := redact(c.in); got != c.want {
 			t.Errorf("redact(%q) = %q, want %q", c.in, got, c.want)
@@ -37,7 +42,8 @@ func TestKeyGluedToAnOption(t *testing.T) {
 		"run it with -ask-" + "the-user-question-about-tests-first",
 		"x -ask-" + "Q3-roadmap-review-meeting-notes-v2-final",
 		"x -ask-" + "AskUserQuestionTool-timeout-seconds",  // a long word, no digit
-		"x -dsk-" + "ab_Cd3efghijklmnop-rest-of-it-here",  // a run of 15
+		"x -zsk-" + "ab_Cd3efghijklmnop-rest-of-it-here",  // a run of 15, after an option that carries no data
+		"x -dsk-" + "the-user-question-about-tests-first", // after a data option, no digit (task 229)
 		"x -ask-" + "abcd3efghijklmnopqrst-lower-case-run", // no upper-case letter after an option that carries no data
 		"see msg-queue-consumer-group-name-for-orders",
 		"word-dsk-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv", // glued to a word, not an option: still out of reach (SPEC P1)
@@ -62,8 +68,8 @@ func TestFoldedKeyGluedToAnOption(t *testing.T) {
 	}
 	for _, plain := range []string{
 		folderName(`C:\ask-` + `the-user-question-about-tests-first-and-more`),
-		folderName(`D:\ask-claude\MyAwesomeProjectName`),
-		folderName(`D:\ask-claude\Project2024Redesign2`),
+		folderName(`D:\ask-team\MyAwesomeProjectName`),
+		folderName(`D:\ask-team\Project2024Example2`),
 		folderName(`D:\x -dsk-` + `ab3def6hij9klm2nop5qrs8tuv`), // a key folded already: out of reach (SPEC P1)
 	} {
 		if got := foldRedacted(plain); got != plain {

@@ -32,7 +32,8 @@ var secretPatterns = []secretPattern{
 	{"github-pat", regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`)},
 	{"slack-webhook", regexp.MustCompile(`(?i:https://hooks\.slack\.com)/services/+[A-Za-z0-9]+(?:/+[A-Za-z0-9]+){0,2}`)}, // a host has no case; its 3 parts
 	{"sendgrid-key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)}, // no \b after either: a key can end in -
-	{"db-url-credentials", regexp.MustCompile(`\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:@/\s]+:[^@/\s]+@`)},
+	// No ? or # in either part: an @ in a query or fragment is no user (task 247, as review 75c2826d for any scheme).
+	{"db-url-credentials", regexp.MustCompile(`\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:@/?#\s]+:[^@/?#\s]+@`)},
 	// any other scheme's user:password@, the user possibly empty (redis://:pw@); found by TruffleHog (tasks 243, 245).
 	// No double quote, backtick, brace or angle bracket in either: a URL ending in JSON or code is not a user (store,
 	// 245). A ' may be in both, as in o'brien or pa'ss: valid in a URL's user and password (review 04bf09a5). A scheme
@@ -40,6 +41,10 @@ var secretPatterns = []secretPattern{
 	// No \b before it: _https://...@ in Markdown has none (review 6b576e93). The password runs to the authority's last @,
 	// so one holding @ goes whole (review 128b9605); the user may hold @ too, an email not escaped (review 6a83d22e).
 	{"url-credentials", regexp.MustCompile("(?i)[a-z][a-z0-9+.-]*://[^:/?#\\s\"`{}<>]*:[^/?#\\s\"`{}<>]+@")},
+	// An HTTP(S) URL whose scheme's colon is a blank: https //u:p@h (task 189). Not https //u p@h, which ordinary text
+	// has (https //example.com alice@example.org: branch review 6b3bdd4fe1905ca6); evidence is redacted before its
+	// punctuation becomes blanks, so it holds no such URL.
+	{"url-credentials", regexp.MustCompile("(?i)https? //[^:/?#\\s\"`{}<>]*:[^/?#\\s\"`{}<>]+@")}, // _https too
 	{"google-oauth-secret", regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,}`)},
 	{"mailgun-key", regexp.MustCompile(`\bkey-[0-9a-f]{32}\b`)},
 	{"aws-key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
@@ -49,7 +54,10 @@ var secretPatterns = []secretPattern{
 	// "unexpected token: "return"" is a parser's words.
 	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:SECRET|PASSWORD|PASSWD)["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)+"|'(?:[^'\\\n]|\\.)+'|["']?[A-Za-z0-9._~+/-]{16,})`)},
 	// A key's value goes whole, colons included ("id:private" keeps no part).
-	{"assigned-secret", regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN)["']?\s*[:=]\s*(?:"(?:[^"\s\\]|\\.){16,}"|'(?:[^'\s\\]|\\.){16,}'|["']?[A-Za-z0-9._~+/:%=-]{16,})`)},
+	{"assigned-secret", assignedKey},
+	// An API key's quoted value may hold blanks, to its closing quote on the line (task 189); a token's may not, as
+	// `unexpected token: "hello world again"` is a parser's words.
+	{"assigned-secret", quotedAPIKey},
 	{"assigned-secret", jsonKeyString},
 	{"assigned-secret", escapedKeyString},
 	{"assigned-secret", escapedSecret},
@@ -155,10 +163,45 @@ var jsonPatterns = func() []secretPattern {
 			ps[i].re = plainCookieJSON
 		case quotedOldMarker:
 			ps[i].re = quotedOldMarkerJSON
+		case quotedAPIKey:
+			ps[i].re = quotedAPIKeyJSON
+		case assignedKey:
+			ps[i].re = assignedKeyJSON
 		}
 	}
 	return ps
 }()
+
+// prefixedPatterns are secretPatterns for a tool call as shown (Bash {...}), read as text: a key's quoted value is
+// read in its JSON form, so it does not cross the JSON's strings (publish review trace-629aad92578a-25bab1961f87,
+// agreed with Codex in advise trace-232); every other pattern is the text's.
+var prefixedPatterns = func() []secretPattern {
+	ps := slices.Clone(secretPatterns)
+	for i := range ps {
+		switch ps[i].re {
+		case quotedAPIKey:
+			ps[i].re = quotedAPIKeyJSON
+		case assignedKey:
+			ps[i].re = assignedKeyJSON
+		}
+	}
+	return ps
+}()
+
+// assignedKey is an API key's or token's value with no blank, 16 characters or more, quoted or not; in JSON
+// (assignedKeyJSON) a single-quoted one holds no " either, which ends the string it is in (branch review
+// 56bddf084acf97db, decision #200: {"a":"API_KEY='abc","status":"it's ok"} lost its status).
+var assignedKey = regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN)["']?\s*[:=]\s*(?:"(?:[^"\s\\]|\\.){16,}"|'(?:[^'\s\\]|\\.){16,}'|["']?[A-Za-z0-9._~+/:%=-]{16,})`)
+var assignedKeyJSON = regexp.MustCompile(`(?i)\b[A-Z0-9_-]*(?:API[_-]?KEY|TOKEN)["']?\s*[:=]\s*(?:"(?:[^"\s\\]|\\.){16,}"|'(?:[^'"\s\\]|\\.){16,}'|["']?[A-Za-z0-9._~+/:%=-]{16,})`)
+
+// quotedAPIKey is an API key's quoted value holding blanks, to its closing quote on the line (task 189). In JSON
+// (quotedAPIKeyJSON) a single-quoted one holds no ", which ends the string it is in (publish review
+// trace-629aad92578a-f5e5902ddda9: {"a":"API_KEY='abc def","status":"it's ok"} lost its status); outside JSON a " may
+// be part of the value, as in API_KEY='abc"def ghijklmnop'.
+var quotedAPIKey = regexp.MustCompile(`(?i)\b[A-Z0-9_-]*API[_-]?KEY["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.){16,}"|'(?:[^'\\\n]|\\.){16,}')`)
+// In JSON a raw " after API_KEY= closes the string it is in (a value's own quotes are escaped there), so only the
+// single-quoted form is read (advise trace-232: ["API_KEY=", 1234567890123456, "ok"] lost its number).
+var quotedAPIKeyJSON = regexp.MustCompile(`(?i)\b[A-Z0-9_-]*API[_-]?KEY["']?\s*[:=]\s*'(?:[^'"\\\n]|\\.){16,}'`)
 
 // jsonKeyString is a quoted API key's or token's string value of 16 characters or more, blanks in it too, in JSON or
 // in a text holding JSON: the pattern before it stops at a blank, so "abc defghijklmnopqrst" kept it all (Codex,
@@ -169,7 +212,7 @@ var markerAt = regexp.MustCompile(`^\[REDACTED:[a-z-]+\]`) // bounded: no scan p
 
 // optionKey is a key glued to a one-letter option (curl -dsk-...): ordinary text has its shape (-ask-the-user-...,
 // msg-queue-...), so startSkips takes it only after an option, holding a key (task 215). Not in a name already folded:
-// there an option cannot be told from a word (d--ask-claude-proj2024x), and a role wrongly redacted the
+// there an option cannot be told from a word (d--ask-team-proj2024x), and a role wrongly redacted the
 // mend makes for good (Diego, 2026-12-25, #155).
 var optionKey = regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`)
 
@@ -221,10 +264,15 @@ func afterBlank(s string, at int) bool {
 }
 
 // randomKey says a key's text after its prefix, in its first 64 characters, holds a run of 16 letters or digits with a
-// digit and, with upper, an upper-case letter in it, as a random key does and words, a slug or a name do not.
+// digit and, with upper, an upper-case letter in it, as a random key does and words, a slug or a name do not. Without
+// upper (after an option that carries data) the letters and digits count across - and _, so a key split in pieces of
+// 8 is found too (task 229, agreed with Codex in advise trace-229).
 func randomKey(t string, upper bool) bool {
 	t = keyText.FindString(t[:min(len(t), 64)])
-	if upper && !strings.ContainsFunc(t, unicode.IsUpper) {
+	if !upper {
+		return len(t)-strings.Count(t, "-")-strings.Count(t, "_") >= 16 && strings.ContainsAny(t, "0123456789")
+	}
+	if !strings.ContainsFunc(t, unicode.IsUpper) {
 		return false
 	}
 	return slices.ContainsFunc(strings.FieldsFunc(t, func(r rune) bool { return r == '-' || r == '_' }), func(run string) bool {
@@ -307,12 +355,52 @@ func spans(s string, patterns []secretPattern, mark func(kind string) string) []
 			var found [][2]int
 			found, pos = cover(programs[p.re], s, a, b, func(at int) bool { return startSkips(p.re, s, at) })
 			for _, f := range found {
+				if p.re == plainCookie || p.re == plainCookieJSON { // the pattern's array ends at its first ]
+					f[1] = max(f[1], cookieArrayEnd(s, f[0]))
+				}
 				out = append(out, secretSpan{f[0], f[1], p.name, mark(p.name)})
 			}
 		}
 	}
 	return out
 }
+
+// cookieArrayEnd is where the array of a cookie key at s[from] ("cookie": [...]) closes, brackets inside strings
+// skipped, so arrays inside it no longer end it at their first ] (task 231; agreed with Codex, advise trace-231: a
+// regular expression cannot count brackets); -1 when s[from] starts no such array or it does not close (an array cut
+// short is task 272's).
+func cookieArrayEnd(s string, from int) int {
+	m := cookieKeyArray.FindStringIndex(s[from:])
+	if m == nil || m[0] != 0 {
+		return -1
+	}
+	open := m[1] - 1
+	depth := 0
+	for i := from + open; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'': // a single-quoted string too, in text that is not JSON (valid JSON has none outside a
+			// double-quoted one): a [ or ] in it is no bracket (publish review trace-629aad92578a-25eed1359ff5)
+			q := s[i]
+			for i++; i < len(s) && s[i] != q; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		case '[':
+			depth++
+		case ']':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// cookieKeyArray is a JSON cookie key's array, anchored, so each match is looked at only where it starts (branch
+// review 594ac0b545e1acd1); a single-quoted key's (a Python dict's) keeps the pattern's reading to its line's end, as
+// its strings are not JSON's (branch review 91c9ef031ecdc792; task 272).
+var cookieKeyArray = regexp.MustCompile(`(?i)^"(?:set-)?cookie"\s*:\s*\[`)
 
 // programs are the patterns' compiled programs, for cover.
 var programs = map[*regexp.Regexp]*syntax.Prog{}
@@ -544,7 +632,7 @@ func secretSpans(s string) []secretSpan {
 	if i := wordThenObject(s); i > 0 {
 		// a word then JSON, a tool call as shown (Bash {"command":...}): read as text, and the JSON also as JSON, its
 		// escapes decoded (review 62fcf564); cover takes the union, so it never redacts less than text alone
-		all := passes(s, secretPatterns, false)
+		all := passes(s, prefixedPatterns, false)
 		for _, m := range secretSpans(s[i:]) {
 			all = append(all, secretSpan{m.from + i, m.to + i, m.kind, m.mark})
 		}

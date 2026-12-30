@@ -63,7 +63,12 @@ folder. TRACE behaves the same with it or without it.
   password with one stayed; on this computer's store 1,811 texts hold `://...@`, none with `'` there, so no new
   match). The scheme may be of any length, one letter too (`x://u:p@`; review 7f26b562; no new match there either).
   Neither part holds `?` or `#`: an `@` in a URL's query or fragment (`https://h:8443?email=a@b`) is no user (review
-  75c2826d). No word boundary is needed before the scheme: `_https://u:p@h_` in Markdown is redacted (review 6b576e93).
+  75c2826d); a database URL's credentials (`postgres://`, `redis://` and the others) likewise (task 247, test
+  `TestDBURLQueryAtIsNoUser`). An HTTP(S) URL whose scheme's colon is a blank (`https //u:p@h`) is covered too, not
+  one with a blank for both colons, which ordinary text has (`https //example.com alice@example.org`); a lesson's
+  evidence is redacted before JSON's punctuation becomes blanks, so it holds no such URL; an API key's quoted value may hold blanks, to
+  its closing quote on the line, a token's not, as `unexpected token: "hello world again"` is a parser's words (task
+  189; test `TestSpacedURLAndQuotedKeyWithABlank`). No word boundary is needed before the scheme: `_https://u:p@h_` in Markdown is redacted (review 6b576e93).
   The password runs to the authority's last `@` and the user may hold `@` (an email not escaped): `pa@ss` and
   `alice@example.com:pw@host` go whole (reviews 128b9605, 6a83d22e). Against task 245's first pattern, all of this finds
   no new span among the 1,811 texts with `://...@` on this computer's store. Test: `TestRedactsURLPasswordAnyScheme`; events stored before are redacted again by the mend below, since
@@ -116,7 +121,9 @@ folder. TRACE behaves the same with it or without it.
   them from older ones. Until the mend reaches an event, search's window and show show it so too. On the
   author's store (1,063 marked events) 917 had their raw copy and 82 their rollout, every one found the stored event,
   and after the mend none without a line keeps anything glued to a marker; what stays glued in the rebuilt ones is the
-  original's own text; in JSON an escape spelling a character the run takes (`\u002e`) is glued too, and `trace rule
+  original's own text; in JSON an escape spelling a character the run takes (`\u002e`) is glued too, and so is a
+  complete one (`\/`, `\u` and 4 hex digits) in a text that is not JSON, such as a tool call cut short (task 230; test
+  `TestGluedEscapeOutsideJSON`), and `trace rule
   add`'s list of the last messages, when no quote matches, shows an event as search does (Codex, review b49c4181;
   tests `TestSwallowGluedThroughAnEscape`, `TestRuleMissListsNoUnmendedFragment`) (tests `TestMarkedEventRebuiltFromItsRawLine`, `TestMarkedEventWithoutItsLineSwallowsWhatIsGlued`,
   `TestMarkedCodexEventRebuiltFromItsRollout`, `TestMarkedEventFoundWhereItsLineIsNow`,
@@ -130,9 +137,13 @@ folder. TRACE behaves the same with it or without it.
   text that holds escapes is read only with them spelled out (`\u003d` as `=`, `s\u006b-` as `sk-`, `\/` as `/`, a `\u000a` as
   `\n`), and what is found there is replaced in the text as written, escapes and all, so it stays valid JSON (task
   217; test `TestEscapedSecretsInJSON`). In such a text a key that is a secret's, a `cookie` or `set-cookie` key with
-  its string or array, or a password, secret, API key or token key with its value, keeps its name and colon: only the
+  its string or array (the array to its own closing bracket, arrays inside it at any depth too: task 231, test
+  `TestNestedCookieArrayCoveredWhole`; its single-quoted strings, in text that is not JSON, hold no bracket:
+  `TestCookieListWithSingleQuotedStrings`; known limits, task 272: an array cut short before it closes, a
+  single-quoted key's list, a Python dict's, and a single-quoted string holding a `"`, which the pattern cannot match,
+  keep the pattern's reading, to the first `]` or the line's end, or no match), or a password, secret, API key or token key with its value, keeps its name and colon: only the
   value is replaced, by a JSON string holding the marker (`{"cookie":"[REDACTED:cookie]","command":"ls"}`), so the text
-  stays JSON and redacting it again changes nothing (task 216, 2026-12-25; Diego, #157). A string value a pattern
+  stays JSON and redacting it again changes nothing (task 216, 2026-12-25). A string value a pattern
   takes only part of (a space stops it: `{"token":"abcdefghijklmnop rest"}`) is taken whole, so no suffix is left
   (Codex, review b49c4181; test `TestJSONValueTakenWhole`); in JSON an API key's or token's string value of 16
   characters or more is taken whole, blanks in it too (Codex, review 54a76891; test `TestJSONTokenWithABlank`), and
@@ -211,10 +222,12 @@ folder. TRACE behaves the same with it or without it.
   one-letter option that starts the text or follows a blank, a quote, a no-break space or a JSON-escaped `\n`, `\r` or
   `\t` (`curl -dsk-...`), an `sk-` key is found, the option kept, when its first 64 characters hold a run of 16 letters
   or digits with a digit and a capital in it, as a random key does and a slug of words or a name does not; after an
-  option that carries data (`-d`, `-u`, `-H`) the capital is not needed (Codex, review 4b9ae99d); a path is
+  option that carries data (`-d`, `-u`, `-H`) the capital is not needed (Codex, review 4b9ae99d), and the 16 letters
+  or digits with a digit count across `-` and `_`, so a key split in pieces is found (task 229; a slug with a digit
+  there is covered too, accepted with Codex); a path is
   read so before it is folded into a role, but a name that comes already folded (a transcript folder's, `--dsk-...`)
-  is not, as there an option cannot be told from a word (`D:\ask-claude\Redesign2` folds to
-  `d--ask-claude-redesign2`) and a role wrongly redacted the mend keeps for good (Diego, 2026-12-25, #155;
+  is not, as there an option cannot be told from a word (`C:\ask-team\Project2` folds to
+  `c--ask-team-project2`) and a role wrongly redacted the mend keeps for good (2026-12-25;
   task 215; tests `TestKeyGluedToAnOption`, `TestFoldedKeyGluedToAnOption`); a whole
   SendGrid, GitHub or Google OAuth key glued to a word is found; a project role whose folders, joined, spell a folded key
   (`C:\work\sk-short\abcdefghijklmnopqrst`, or a key's marker followed by a long folder name) shows as unreadable, as
@@ -247,7 +260,7 @@ folder. TRACE behaves the same with it or without it.
   reads as a transcript lands in that copy too, so it is filtered the same (`TestScopedHistoryNamedTranscriptFiltered`).
   A prompt log by another name (a `-history` pointing at a `.gz` or another file) is read but not copied at all with a
   scope (task 258, advise trace-258-f): its lines may not be filterable, and its copy would go to a transcript's place,
-  where it can collide with one and restore does not read it; its own place in `raw/` is KENT task 264. Tests:
+  where it can collide with one and restore does not read it; its own place in `raw/` is task 264. Tests:
   `TestScopedGzipLogNotCopied`, `TestScopedCustomLogNotCopied`.
 - **P4.** The other tables' stored values reach an agent's output only as TRACE writes them, as task's do (T7, task
   161): a value it did not write (a hand edit) shows as `(cannot be read)` and a row it cannot scan as one fixed line
@@ -304,7 +317,7 @@ folder. TRACE behaves the same with it or without it.
   ran inside the system temp folder), it says how many, why, and that `trace search -all` finds them; when this
   folder is excluded itself, it names its temp root and the way out (`trace keep` with this folder, I19), and never
   repeats a reason stored before I18. A newcomer on
-  2026-11-19 tried TRACE in `D:\Temp\...`, had two sessions stored, was told only "No earlier session", and `-not x`
+  2026-11-19 tried TRACE in `C:\Temp\...`, had two sessions stored, was told only "No earlier session", and `-not x`
   showed nothing. (A third newcomer test the same day, with `claude -p` sessions in a real folder, got the same bare
   "No earlier session" for another reason: those sessions had no folder stored, fixed by I15.) Test:
   `TestResumeExplainsProgramSessions`.
@@ -314,7 +327,7 @@ folder. TRACE behaves the same with it or without it.
   (Claude Code's `CLAUDE_CODE_ENTRYPOINT` `sdk-*` or `mcp`, I9), gets one line in its start block and in `trace
   resume`: "<folder> is inside the system temp folder <root>, so other sessions do not recall it; if <user> says it
   is a project, run `trace keep "<folder>"`." In Claude Code's block it is never cut (B2, B3) and counts inside the
-  9,500 bytes. A real project under `D:\Temp` had no way to learn why it got nothing. Test:
+  9,500 bytes. A real project under `C:\Temp` had no way to learn why it got nothing. Test:
   `TestStartBlockTellsTheWayOut`.
 
 ## R. Restore
@@ -407,8 +420,8 @@ the project folder; nothing ran, and nothing said so.
 
 - **U1. The name is asked, never guessed.** When the home's config.json has no `"user"`, `trace install` (either
   host) asks at the terminal for the name the agents should call the person, and saves the answer as `"user"`. It
-  never takes the name from the OS account, git or another memory. Why: Diego, 2026-11-25: "que el instalador lo
-  pida siempre. Hay gente que a su compu le pone JARVIS o AUTUMN... que se yo. Lo tiene que pedir". An empty answer
+  never takes the name from the OS account, git or another memory. Why (Diego, 2026-11-25): the installer must always
+  ask, since people name their computers anything (JARVIS, AUTUMN). An empty answer
   or the end of input refuses, with nothing written. Test: `TestInstallAsksTheName`.
 - **U2. With no person at a terminal, install refuses and says who must answer.** A console check decides, not Go's
   "character device" (stdin from NUL or `/dev/null` is one): on Windows the console mode, elsewhere the terminal's
@@ -424,7 +437,7 @@ the project folder; nothing ran, and nothing said so.
 - **U4. `-user` wins, and a stored name stays.** `-user "<name>"` is taken with no question, at a terminal or not.
   Without it a stored name is kept on every reinstall; with it a different name replaces it and install prints "name
   changed from <old> to <new>". Every install prints the name stored. Test: `TestInstallKeepsOrChangesTheName`.
-- **U5. A memory of every project needs the person's yes.** Decision D2, Diego, 2026-11-25 ("va"). When a Claude
+- **U5. A memory of every project needs the person's yes.** Decision D2, Diego, 2026-11-25. When a Claude
   Code install leaves the memory with no scope (no `-folder`, no `-scope`, no scope in config.json), before anything
   is written it says that this memory will store every conversation on this machine, with how many transcripts and
   rollouts there are now and their size, and how to keep one project only (`-folder`). At a terminal it asks yes or
@@ -433,15 +446,15 @@ the project folder; nothing ran, and nothing said so.
   the memory already keeps every project. Test: `TestInstallEveryProjectAsks`.
 - **U6. A Claude Code install saves the scope it works in, and imports with it.** When config.json has no scope (the
   file missing or a file with no `"scope"` alike: an empty scope keeps every folder), install saves `-scope` when it
-  is given, else the `-folder`. The folder is cleaned first, so a trailing separator (`D:\code\api\`) does not put the
+  is given, else the `-folder`. The folder is cleaned first, so a trailing separator (`C:\code\api\`) does not put the
   project outside its own scope. The first import uses the scope config.json holds after the install, as I2 does for
   Codex. A home that install creates gets a `.gitignore` holding `*`, so a home inside a repository is not
   committed. Test: `TestInstallFolderSavesScope`.
 - **U6a. A scope can leave a folder out.** A scope entry that starts with `!` names a folder kept out even when
-  another entry holds it, whatever their order: `D:\Projects\Articles, !D:\Projects\Articles\02_Film` keeps the
+  another entry holds it, whatever their order: `C:\work\Writing, !C:\work\Writing\02_Video` keeps the
   first folder and everything under it but the second, which then belongs to no session, alarm or import of this
   home. A scope of exclusions only keeps every other folder. Entries match as the others do (a part of the folder's
-  name). Diego, 2026-12-11, giving FILM a home of its own apart from ARTICLES, whose scope held FILM's folder (TRACE
+  name). Diego, 2026-12-11, giving one project a home of its own apart from another, whose scope held its folder (TRACE
   #104). Test: `TestInScope`.
 - **U7. A scope that would mislead is refused.** With nothing written, install refuses: a `-folder` that is the
   memory's home, a volume root, the user's home folder or a system temp root (I4); a `-folder` outside `-scope`; a
@@ -462,7 +475,7 @@ the project folder; nothing ran, and nothing said so.
   agent for its "Now:" line, which names TRACE); if it has none, you are in another folder or did not restart the
   agent". The person does not see a hook's output, and the block has no title: its "Now:" line (A11) is the one line
   every start block holds, a first one included, and it names TRACE. Until 2026-12-08 it promised "a TRACE block",
-  and ODR, testing an install, found no such words in the block. Tests: `TestInstallSaysWhereToStart`,
+  and a tester, testing an install, found no such words in the block. Tests: `TestInstallSaysWhereToStart`,
   `TestSessionKnowsTheTime` (the block of a home with no session yet).
 - **U10. Uninstall asks nothing and checks no folder.** `trace uninstall` never asks for a name or a yes, and
   `-folder` is not checked for existing, scope or kind: it removes this home's hooks from that folder's settings if
@@ -479,7 +492,7 @@ the project folder; nothing ran, and nothing said so.
   exactly `1`. Found on 2026-11-26: CI's install smoke had no way to say yes and failed on every OS (the Linux and
   macOS runs hid it: the smoke's steps ran with `-e` switched off). Test: `TestInstallScriptsPassTheName`.
 - **Pending (not built in v0.3.56):**
-  - A scope admits sibling folders (`D:\code\api` also keeps `api2`, `api-old`): v0.3.57 filters Claude Code
+  - A scope admits sibling folders (`C:\code\api` also keeps `api2`, `api-old`): v0.3.57 filters Claude Code
     transcripts by the folder recorded inside them (D3).
   - A comma in a folder's path splits the scope in two.
   - Adding a second folder to a home that has a scope: a message with the exact edit, and the scope as a list. No
@@ -511,7 +524,7 @@ the project folder; nothing ran, and nothing said so.
   `"keep"` entry is never excluded; a fragment scope entry (`acme`) and a volume root exempt nothing. One function
   decides for Claude Code (its transcript folder), Codex (the thread's cwd), the prompt log, the import and the
   alarm. Before 2026-11-26 the rule guessed from words in the name (`-temp-`, `-tmp-`, `-var-folders-`,
-  `scratch`), so a real project under `D:\Temp` (that machine's TEMP) or named `my-temp-tool` got nothing at all.
+  `scratch`), so a real project under `C:\Temp` (that machine's TEMP) or named `my-temp-tool` got nothing at all.
   Tests: `TestExcludedTempFolders`, `TestTempRootsIncludeResolvedTempDir`.
 
 - **I5.** A tool result read in a later import than its call takes the tool name of the call in its own session,
@@ -533,7 +546,7 @@ the project folder; nothing ran, and nothing said so.
   recorded (raw copies turned on later) is still cut back to 0, so a member half-written by a killed run is dropped as
   before. Copies set aside in the same second get `-2`, `-3` after the time, never one over another. Why: cutting to
   the recorded 0 erased the whole archived history of a copy that was only out of reach during the backfill.
-  `trace restore` reads a prompt log's set-aside copies as prompt logs too (R1; KENT task 172, done with task 258).
+  `trace restore` reads a prompt log's set-aside copies as prompt logs too (R1; task 172, done with task 258).
   Tests: `TestCopyOfUnknownLengthKeepsItsHistory`, `TestImportKeepsACopyTheBackfillFoundMissing`,
   `TestSetAsideTwiceInOneSecondKeepsBoth`.
 - **I7b.** A path spelled with other separators or with `.` and `..` in it is the same row (task 258, 2026-12-29):
@@ -553,7 +566,7 @@ the project folder; nothing ran, and nothing said so.
   path from `/` that is not absolute on this system (a Unix store read on Windows keeps its paths; its set-aside
   prompt logs are told by splitting such a path at `/` only; a Windows store first opened elsewhere has its drive,
   backslash-prefixed UNC and backslash-only relative paths split at `\` too, while a relative path mixing `/` and `\`,
-  ambiguous with a Unix name holding a `\`, uses the receiving system's separator rules, KENT task 262): a row alone under
+  ambiguous with a Unix name holding a `\`, uses the receiving system's separator rules, task 262): a row alone under
   another spelling takes the clean path and goes on from its offset and its copy; a row with a clean twin stays,
   unread (its `skipped` says `another spelling of <path>`, shown by `trace stats`), and the twin's copy gets an
   unknown length (I7a), so the next import that copies sets it aside whole and starts a new one, imports without
@@ -564,7 +577,7 @@ the project folder; nothing ran, and nothing said so.
   relative `CLAUDE_CONFIG_DIR` gives a relative default) are still two rows, as before task 258, and the second can
   start the shared raw copy over, losing what only the copy held. Making paths absolute would not mend stored relative
   rows (the old imports' folder is unknown); the guard that keeps one row from starting over another's copy is its
-  own task (KENT task 262). It covers too, off Windows, a `-history` spelled with `..` beside its plain spelling:
+  own task (task 262). It covers too, off Windows, a `-history` spelled with `..` beside its plain spelling:
   both are kept as given, so they are two rows that share one copy. Pre-existing as well, agreed with Codex (advise
   trace-258-e) for a later task: a Unix `-projects` root through a link and then `..` is walked by lexical joins
   below the root the kernel opened, and a `-codex` root is joined to its `sessions` folder lexically before the walk,
@@ -573,7 +586,7 @@ the project folder; nothing ran, and nothing said so.
   under `tool-results`, is read or copied as a transcript or tool result, so with a scope its raw copy keeps every
   project's prompts and a backup sends it. Set-aside copies are told by name (as R1 reads them: the log's part in any
   letter case) and folder, and tool results are copied without the identity check, because an identity check
-  on every file of every import is the cost task 260 took out; the fix goes with KENT task 262. Tests:
+  on every file of every import is the cost task 260 took out; the fix goes with task 262. Tests:
   `TestUnknownCopySetAsideAfterAnEmptyRewrite`, `TestUnknownCopyRebuiltWhole`, `TestCleanPathKeepsExtendedPaths`, `TestDotDotThroughALinkReadsTheKernelsFile`,
   `TestPathSpelledAnotherWayIsTheSameFile`, `TestLoneOddPathTakesTheCleanOne`, `TestRelativeOddPathTakesTheCleanOne`,
   `TestTwinPathsRepaired`, `TestOlderRestoreSetAsideReadAgain`, `TestPromptLogsSameSecondOrder` (-10 after -2).
@@ -716,8 +729,8 @@ the project folder; nothing ran, and nothing said so.
   alarm's targets (A5), so a probe never takes a reminder. Nothing that protects the user switches off in an
   excluded folder: the hooks still run the user's checks (C), the reminders before a tool call (D11, L5), the Stop
   hold for a task not told (A8), the helper line at SubagentStart, and the session's own start block. Decision of
-  Diego, 2026-11-26 ("vamos con lo tuyo", to "que «ignorada» signifique solo «no se recuerda», y que lo que te
-  protege no se apague nunca"). Before it, an excluded folder silenced every hook. Test:
+  Diego, 2026-11-26: excluded means only not recalled, and what protects the user never switches off. Before it, an
+  excluded folder silenced every hook. Test:
   `TestHooksRunInExcludedFolder`.
 - **I18.** Every import decides I4 again for every stored session with a folder, from its stored cwd alone (whether
   the folder still exists never matters), and writes only the rows whose value changes; a session with no folder
@@ -774,7 +787,7 @@ the project folder; nothing ran, and nothing said so.
       goes in single quotes. It is on the message's one line, so `2>&1 | tail -1`, which agents use, still shows
       "nothing done". The refusal stays: nothing runs until the agent runs the command shown.
     - **Why:** "right after the subcommand" sent agents to the wrong place. From 2026-11-24 to 2026-12-06, 10
-      commands in 6 relay-store sessions were refused, each costing a retry. One agent read the subcommand as `rule`
+      commands in 6 sessions of one project were refused, each costing a retry. One agent read the subcommand as `rule`
       and put `-home` before `add` (`rule -home "$H" add -quote ...`). Two others put a flag after the task's id
       (`task note 751 -home ...`, `task note -home ... 521 -text ...`). Test: `TestFlagAfterWordsShowsTheOrder`.
   - **A flag before the command** is refused the same way: `-home comes before the command; put the command first,
@@ -796,20 +809,20 @@ the project folder; nothing ran, and nothing said so.
   stdout and exits 0, with no home and even when config.json is broken, as E3. The list is the one a bare `trace`
   prints to stderr with exit 2, and it names `task help`, the guide to the board (B1). The usage `trace task`
   prints with no subcommand, or an unknown one, names `help` too. **Why:** in the transcripts read on 2026-12-10,
-  `trace help` and `trace --help` were refused as `unknown command` 7 times in 3 sessions (an agent in 02_Articulos
+  `trace help` and `trace --help` were refused as `unknown command` 7 times in 3 sessions (an agent in one project
   ran `trace help` to "See how TRACE adds task notes"); agents ran a bare `trace task` 18 times in 8 sessions to
   "Show TRACE task subcommands", and its list did not name `task help`, which the start block asks them to read. Tests:
   `TestHelpCommand`, `TestTaskAddRefusesABadTime`.
   - **Why:** on 2026-11-23 an agent ran `trace search "<words>" -who user -home <another memory>`. The flags were read
     as search words, so with no `-home` the search opened the default memory (another project's) and showed that
-    project's private conversations. Nothing warned it. Diego, asked if that was a bug: "si". Parsing the flags
+    project's private conversations. Nothing warned it. Diego confirmed it was a bug. Parsing the flags
     wherever they appear was weighed and left out: a word that happens to be a flag's name would then change the
     command in silence.
   - **Test:** `TestFlagAfterWordsRefused`.
   - **The commands TRACE tells an agent to run follow the same order.** With a home that is not the default one,
     each names `-home` right after the whole subcommand (`rule add -home "X" -quote ...`, `lesson drop -home "X"
     <id>`), so it runs as written. Until v0.3.55 the rule and lesson lines put `-home` between `rule` and `add`. That
-    form is refused and records nothing. An agent with its own memory found it on 2026-11-25, and Diego said "arreglalo".
+    form is refused and records nothing. An agent with its own memory found it on 2026-11-25, and Diego asked for its fix.
     Test: `TestToldCommandsTakeAnotherHome`.
 
 ## T. Tasks
@@ -846,7 +859,7 @@ sees a board, only an agent that remembers and asks.
   for later, run `trace task add`, and add `-self` to a task the agent adds on its own; close a task only after
   asking the user. Test: `TestStartBlockShowsOpenTasks`. These instructions, and the one on recording rules, are in
   every start block, also the first one in a folder with no earlier session, so the first session can use the board
-  from its first message (2026-11-22, Diego: "Dale! Si!"). Test: `TestFirstSessionGetsBoardInstructions`.
+  from its first message (Diego, 2026-11-22). Test: `TestFirstSessionGetsBoardInstructions`.
 - **T3a. The resumed session's own tasks.** Before the board's list, the start block lists the open tasks the session
   it resumes added, started, moved or noted (at most 5, 3 from B2's step 2; most important first), with the command
   for all of them, `trace task list <session>`, which lists one session's open tasks by its id or the start of it.
@@ -854,9 +867,9 @@ sees a board, only an agent that remembers and asks.
   command it prints names the whole id, which `task list` compares whole when it is a session's: session_123 never
   takes session_1234's tasks (ids are not always UUIDs); a start typed by hand lists every session it starts (task 209,
   2026-12-25; test `TestSessionTasksByTheWholeId`).
-  In a home many sessions share, the board's most important tasks are mostly other sessions': on 2026-12-12 RELAY's
-  core restarted after Diego closed it by mistake, its block showed 2 of 141 open tasks, both for January and neither
-  the core's, and its 101 had to be rebuilt by hand (Diego: "podes arreglarlo ahora", TRACE #109). Test:
+  In a home many sessions share, the board's most important tasks are mostly other sessions': on 2026-12-12 one project's
+  core session restarted after it was closed by mistake, its block showed 2 of 141 open tasks, both for January and
+  neither the core's, and its 101 had to be rebuilt by hand (Diego, TRACE #109). Test:
   `TestStartBlockShowsResumedSessionsTasks`.
 - **T3b. Filtering the list.** `task list -ready` prints only the open tasks with no unmet `-after` or `-needs`;
   `task list -text "<words>"` only those whose words or notes hold every word, case aside (ASCII). Both combine with
@@ -935,12 +948,11 @@ Levels and parents are under the hood (T10 to T13). The user never hears of epic
 or a board, and is never asked to pick a level or a parent: the agent decides both from what the user says, and
 talks to the user only about the things themselves, in the user's words, at a natural moment (when something
 ends, when the user changes subject, at the start of a session), never in the middle of work. The agent is the
-scrum master: it moves the board as the situation asks (Diego, 2026-11-17: "el agente es el scrum master...
-mueve el tablero como quiere dependiendo de la situación. Punto."). What it may not do alone is what T2 and T6
+scrum master: it moves the board as the situation asks (Diego, 2026-11-17). What it may not do alone is what T2 and T6
 already keep for the user: closing, dropping and meeting. Most conversations put nothing on the board: a question
 answered or work finished in the same conversation is not a task. Something goes on it only when it is left for
 later (T1) or is work that will outlast the conversation, and it becomes an epic, a story or a sprint only when the
-work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un backlog"). The start block says so (test: `TestStartBlockSaysMostTalkIsNoTask`).
+work really has that shape (Diego, 2026-11-17). The start block says so (test: `TestStartBlockSaysMostTalkIsNoTask`).
 - **T10.** Levels. Every task has one level: `epic`, `story`, `task` or `subtask`. `task add -level <level>` sets
   it; without `-level` it is `task`, so every task stored before levels existed is a `task`. Any other word is
   refused and nothing is stored. `trace task level <id> <level>` changes an open task's level, refused if that
@@ -1039,7 +1051,7 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   number, are refused and nothing is stored (`-points` with neither `-level` nor `-under` makes a story, T14). `task points <id> none` (or `""`, which PowerShell 5.1 drops) clears a story's points, stored as none as `task add` stores them, the way to take them off before it becomes a task; `task sizes` leaves it out. An epic's points are the sum of its stories'. The agent estimates them
   on its own, relative to stories already closed ("like X, which was a 3"), and never says points to the user: it
   says what the work is like in words that fit the work and the moment (quick, a while, delicate, risky, easy,
-  involved), chosen by the agent with no fixed table (Diego, 2026-11-17: "sos un LLM. Te vas a dar cuenta solo"); if
+  involved), chosen by the agent with no fixed table (Diego, 2026-11-17); if
   the user says nothing, the estimate stands. At 13 the agent proposes splitting the story. `trace task sizes` prints the last 20 stories closed as done with points, each with
   its points, kind and how long it took from added to done, for the agent to compare with. Points show with the
   level (`story, 3 points, in epic 1`; `epic, 8 points`). Tests: `TestTaskPoints`, `TestTaskPointsRefusals`, `TestTaskPointsClear`,
@@ -1057,8 +1069,8 @@ work really has that shape (Diego, 2026-11-17: "no toda charla deriva en un back
   ready (exit 3, nothing recorded) until it has both. A task in progress is not made a story (`task level`; a move under an epic keeps it a task,
   T11): a task cannot carry points, so it would be a story in progress unrefined; TRACE says
   to stop it, make it a story, refine it and start it (amends T16's promotion keeping its start). Nor does a story in progress lose its refinement: a `task kind` that needs points it has not, or `task points <id> none`, is refused while it is in progress. A task, subtask, epic or reminder is never held, and a spike
-  or impediment needs only its criterion. Why: tasks were added and never refined (Diego, 2026-12-19, #134: "cada
-  vez que se agrega una tarea se genere un refinement"; #135: "A", a story is not started unrefined). Test:
+  or impediment needs only its criterion. Why: tasks were added and never refined (Diego, 2026-12-19, #134: every task
+  added gets a refinement; #135: a story is not started unrefined). Test:
   `TestStoryIsRefinedBeforeItStarts`.
 - **T16.** In progress. An open task is to do or in progress. `trace task start <id>` on a ready task now also puts
   it in progress, with when and the session (amends T7's "it records nothing"; a task not ready still records nothing
@@ -1106,14 +1118,14 @@ failed it, so it was removed on 2026-11-18 and the working agent runs the board 
 caught 65.6% of the deferrals against 77.4% for the working agent alone. In test 6b, with the working agent adding
 at once and handing over, it caught more but added too much in 13 of 77 conversations (at most 7 allowed) and was
 picked as the more useful board in 54% and 49% of conversations (60% needed)
-(`system/research/2026-11-16_trace-tasks/README.md`, "Test 6" and "Test 6b"). The numbers T19 to T22 are not reused.
+(the 2026-11-16 board tests, 6 and 6b). The numbers T19 to T22 are not reused.
 
 T23 was a reminder from the hook, on a Claude Code session's second `git commit` with no task in progress
 (v0.3.40, 2026-11-20). It was removed the same day, so the number T23 is not reused:
 - it made the feature depend on the project using git, which this spec avoids (G1, G9);
 - the continuity it aimed at, where the work stood when a session ended, is already what the start block gives.
 
-Diego: "o sea que git es una dependencia", then "todo para joggearte la memoria?", then "si".
+Diego's objection: it made git a dependency only to jog the agent's memory.
 
 - **T24. The board as a page.** `trace task board` writes `board.html` beside the store and opens it in the
   browser. It is a snapshot: run it again to refresh. There is no server and no network, and nothing else leaves the
@@ -1140,7 +1152,7 @@ Diego: "o sea que git es una dependencia", then "todo para joggearte la memoria?
     - its parent, its children and its sprint.
   - **Escaping:** every text is HTML-escaped, so a task's words cannot run as markup. Only `**bold**` and `` `code` ``
     are rendered, on the escaped text.
-  - **Style:** PAGE's style guide for Diego's site: paper and ink; cyan for in progress, yellow for waiting, pink for
+  - **Style:** the style guide of the author's site: paper and ink; cyan for in progress, yellow for waiting, pink for
     overdue and not told, each only as a rule or a small label with its words, never a whole card. Square geometry,
     no card shadows. Die Grotesk and Space Mono are embedded in the page (licenses in `NOTICE`). The scheme follows the
     system until the user picks light or dark with a button in the header; the page remembers the pick in the browser.
@@ -1149,14 +1161,14 @@ Diego: "o sea que git es una dependencia", then "todo para joggearte la memoria?
     a card. A search or a count filter shows its results from every state.
   - **Access:** cards are buttons, the detail is a dialog that Escape closes and that gives focus back, focus is
     visible, and every marker carries words, not only color.
-  - **Why:** Diego, 2026-11-20: "Deberíamos tener, para quien lo quiere ver y sabe, un tablero del board...", then, on
-    the first version: "Apesta fuerte. En donde esta el gherkin?" and "Se ve como un choclo de cosas". The design is
-    PAGE's, at his request. Test: `TestTaskBoardPage`.
+  - **Why:** Diego, 2026-11-20: a board page was asked for, for whoever wants to see it; the first version was
+    rejected as a clutter that did not show the Gherkin criteria. The design is another project's, at Diego's request.
+    Test: `TestTaskBoardPage`.
 
 T25 to T28 are task notes. After a compaction an agent remembered a pending item but not that it had already produced
 an outcome, kept in another system, and went back to find it again. The board said what a task is, what it waits on
 and when it is done, never what came out of it or where that lives. A note is free text that TRACE never reads, checks
-or fetches: it may name CORA, an API, a file or anything else ("puede ser CORA o una API for all we know"). TRACE is
+or fetches: it may name a knowledge store, an API, a file or anything else. TRACE is
 code, not a model: it never infers, rewrites or summarises a note.
 
 - **T25. `trace task note <id> "<what; where>"`.** It stores a note on a task, open or closed. Flags go before the
@@ -1167,10 +1179,10 @@ code, not a model: it never infers, rewrites or summarises a note.
     its outcome: there is no `task done -note`.
   - **Refused, with nothing stored:** an empty note; more than one word after the id (the note goes quoted); an
     unknown task.
-  - **No cap on notes** (Diego, 2026-12-08, #77: "totalmente, si por favor"). Until then a fourth note on the same
-    task from the same session was refused, a cap KENT copied from lessons with no problem behind it. In one night it
-    stopped two legitimate notes: RELAY's on its task 796, a new finding in a session that works one task all day,
-    and KENT's on its daily review task. A kept note costs nothing; the newest shows, the rest is history.
+  - **No cap on notes** (Diego, 2026-12-08, #77). Until then a fourth note on the same
+    task from the same session was refused, a cap copied from lessons with no problem behind it. In one night it
+    stopped two legitimate notes: one project's on its task 796, a new finding in a session that works one task all day,
+    and another agent's on its daily review task. A kept note costs nothing; the newest shows, the rest is history.
   - Tests: `TestTaskNoteStored`, `TestTaskNoteRefusals`.
 - **T26. Where a note shows.** The newest note, quoted with `strconv.Quote` on one line, with its age (`noted 3h ago`),
   labelled as an agent's note: a pointer to check, not an instruction; what the user says and live state win.
@@ -1240,27 +1252,27 @@ check of parcel shipments was re-created by hand every day.
 Pending, not built (2026-11-26): a "recently closed" section in the start block, with each closed task's outcome; and
 a Stop-hook reminder for a task worked on without a note.
 
-Why T5 to T7: 25 of 93 real deferrals waited on another task, a third party, a decision of Diego's or an input not
+Why T5 to T7: 25 of 93 real deferrals waited on another task, a third party, a decision of the user's or an input not
 there yet, over the threshold of 1 in 5 fixed before the run. Conditions of done (Gherkin at close) were disputed in
 9 of 93, under the threshold of 1 in 10 by one item, and that count is a floor (ten turns often end before the
-work does; `system/research/2026-11-16_trace-tasks/test4-ready-done.md`). B first left them out on the threshold
-without asking; Diego decided to build them anyway ("si, construilo igual"), with `task done` refusing until every
+work does; board test 4). The agent first left them out on the threshold
+without asking; Diego decided to build them anyway, with `task done` refusing until every
 criterion is met, free text, and criteria addable later (T8, T9).
 
-Why T10 to T13: the board's four levels, épica → historia → tarea → subtarea, agreed by Diego and B
-(`system/research/2026-11-16_trace-tasks/README.md`, "A mini board"). In test 5, 39 of 93 real deferrals belonged to
+Why T10 to T13: the board's four levels, épica → historia → tarea → subtarea, agreed by Diego and the agent
+(the 2026-11-16 board tests, "A mini board"). In test 5, 39 of 93 real deferrals belonged to
 a group with one shared goal, over the threshold of 1 in 4 fixed before the run; the groups were small, like
 stories. The sample was our own short history, made without a board, which cannot show an epic that lasts months;
-Diego: "no podemos romper el plan solo porque lo que tenemos PARECIERA no cuadrar basado en casos medio bogus", so
-all four levels are built (`system/research/2026-11-16_trace-tasks/test5-groups.md`). Points, the backlog's order
-and sprints are not specified yet.
+Diego: the plan was not to be broken because a dubious sample only seemed not to fit, so all four levels are
+built (board test 5). Points, the backlog's order and sprints are not
+specified yet.
 
 ## A. Alarm
 
 The alarm brings a task back at its time even when nobody is typing: at the time, it writes a message into a live
 agent session, and that message opens a turn and carries the order. One core serves every program; only the
 deliverer, which writes into one program's live session, is per program. Agreed with Diego on 2026-11-16 after two
-live tests per program (`system/research/2026-11-16_trace-tasks/clock-prior-art.md`). Built: A1 to A10.
+live tests per program and a review of prior art on agent clocks. Built: A1 to A10.
 Of A5, a Codex thread counts as attached to a client when the daemon holds it loaded (idle or
 running); nothing seen yet tells an attached client apart. Not checked live: how each program stores a stop hook's
 reason (A9 matches the marker in every shape listed there).
@@ -1363,12 +1375,11 @@ reason (A9 matches the marker in every shape listed there).
   the prompt hook and the alarm's message show a task's time in its stored offset; a task stored before offsets
   were kept is shown in the computer's offset. The start block tells the agent that `-at` is read in the computer's
   zone, names its offset, says to pass `-zone` when the user gives another zone, and to tell the user the echoed
-  time. Diego, 2026-11-17, replacing the lookup by IP he had suggested: "tampoco podemos resolver cada fucking
-  problema autoMAGICAmente para todo el mundo y correr el riesgo de buscar la hora en internet si no es seguro...
-  Activa tu mierda para que chequee la hora si sos de esos que viajan siempre", "podemos dar las dos opciones 1)
-  cambiar la config del reloj 2) avisarle al agente", "ir y volver son lo mismo", and on names: "prefiero UTC-3...
-  en DONDE estas fisicamente importa poco, lo que importa es la zona". Prior art:
-  `system/research/2026-11-16_trace-tasks/travel-zones-prior-art.md`. Tests:
+  time. Diego, 2026-11-17, replacing the lookup by IP he had suggested: TRACE cannot solve every problem automatically
+  for everyone and risk looking the time up on the internet when that is not safe; a user who travels often turns on
+  the clock's own check; the two options are changing the clock's settings or telling the agent; going and coming back
+  are the same; and on names, an offset such as UTC-3 is preferred, as where one physically is matters little, the
+  zone does, as prior art on travel and time zones does. Tests:
   `TestOneTimeTaskKeepsItsInstantAcrossZones`, `TestTaskAddZone`, `TestTaskAddRefusesBadZone`,
   `TestRFC3339OffsetMustMatchZone`, `TestTaskAddEchoesNowAndDistance`, `TestTimesShownWithOffset`,
   `TestStartBlockNamesTheZone`, `TestNoZoneLookupOnline`.
@@ -1376,14 +1387,13 @@ reason (A9 matches the marker in every shape listed there).
 - **A11. The agent knows what time it is.** A session gets only the date from its host, so the start block and the
   card after a compaction (Claude Code and Codex) carry, in the part no fit step cuts: "Now: Thursday 2026-12-03
   16:55 (UTC-03:00), by this computer's clock; the other times TRACE shows without an offset are in this zone too."
-  Why: on 2026-12-03 a compacted session told Diego it was 7:40 in the morning at 4:40 UTC-3; it had read his
-  messages' times in UTC from another hook and nothing said the hour or the zone (Diego: "estamos mal o no tenemos
-  reloj"). Test: `TestSessionKnowsTheTime`.
+  Why: on 2026-12-03 a compacted session told the user it was 7:40 in the morning at 4:40 UTC-3; it had read the
+  user's messages' times in UTC from another hook and nothing said the hour or the zone. Test: `TestSessionKnowsTheTime`.
 - **A11a. Every prompt carries the time.** The prompt hook's output starts with "Now: Wednesday 2026-12-09 08:04
   (UTC-03:00)." on every prompt, even when it has nothing else to say; a tool call does not get it. Why: on
-  2026-12-09 a session whose last hour was the compaction's 17:39 of the day before read Diego's 08:04 message as
-  night, told him "tomorrow" for a call that same day and wrote "in the small hours" into Cora (Diego: "TRACE tiene
-  que ser time-aware y Cora tambien... mas que nadie", TRACE #85). Only where the prompt hook is installed (it is
+  2026-12-09 a session whose last hour was the compaction's 17:39 of the day before read the user's 08:04 message as
+  night, told them "tomorrow" for a call that same day and wrote "in the small hours" into a knowledge store (Diego:
+  TRACE has to be time-aware, TRACE #85). Only where the prompt hook is installed (it is
   optional, U-items). Test: `TestSessionKnowsTheTime`; every prompt test checks it through `withoutNow`.
   - **A busy store never costs a prompt its time.** The hooks that run while the agent works (prompt and tool calls)
     wait for another process's lock up to a second while opening the store and up to a second in all for their writes,
@@ -1428,17 +1438,17 @@ Not decided yet: times of repeating tasks (T32) that follow the user (A10); a no
 
 ## D. The user's rules and decisions, recorded by the agent
 
-The agent, which understands what the user meant, records each rule or decision the user gives. TRACE ties the record to the user's own message and shows his words, never the agent's. This replaces picking them by word patterns. On 1300 real messages, with a blind judge from another vendor, the word patterns had a precision of 0.29 and a recall of about 0.04. Agents under the instruction of D9 reached 0.72 and about 0.56 (`system/research/2026-11-21_rules-block`). Diego, 2026-11-21: "vamos con b y las dos", then "yes!!!" to the changes a blind review of the design asked for.
+The agent, which understands what the user meant, records each rule or decision the user gives. TRACE ties the record to the user's own message and shows their words, never the agent's. This replaces picking them by word patterns. On 1300 real messages, with a blind judge from another vendor, the word patterns had a precision of 0.29 and a recall of about 0.04. Agents under the instruction of D9 reached 0.72 and about 0.56 (the 2026-11-21 rules-block tests). Diego chose option b on 2026-11-21, with the changes a blind review of the design asked for.
 
 - **D1. Recording.** `trace rule add -quote "<his words>" [-decision] [-replaces <id>]` records a rule, or a decision with `-decision`.
   - **The message:** the newest message the user typed in the session that runs the command (prompt, steering, refusal or answer; never a program's or an accepted suggestion, I9, I12, I16) whose text contains the quote.
     - The quote must have at least 3 words, or be the whole message (D1b).
     - Accents and case do not count when matching.
     - Nor does a word of punctuation only, such as `¡`, `¿.` or `—`, on either side; the quote as matched keeps it
-      (2026-12-08: TIMESHIFT could not quote Diego's "ya no usamos ni ¡ ni ¿", because the quote dropped those words
-      and the message kept them). Test: `TestQuoteSkipsPunctuationOnlyWords`.
+      (2026-12-08: one project's session could not quote a message holding a lone `¡` and `¿`, because the quote
+      dropped those words and the message kept them). Test: `TestQuoteSkipsPunctuationOnlyWords`.
     - Nor do signs at a word's ends, an `ª` or `º` among them, though Unicode counts those two as letters (task 261,
-      2026-12-29: a Relay session could not quote "...YA TENEMOS!" from a message ending "TENEMOS!ª!!!!!!!!!!", a
+      2026-12-29: another project's session could not quote "...WORD!" from a message ending "WORD!ª!!!!!!!!!!", a
       Shift slip on a Spanish keyboard, where Shift gives `!`, `?` and `ª`). Only an ending `ª` or `º` glued after `!`
       or `?` goes, with the signs before it; every other word folds as before: "1ª", "1.ª", "N.º", "ºC", "1º/ª" and a
       lone "º" keep them (Codex reviews 41af47dcf4cde3e9 to 235b49460abf03d1). Tests:
@@ -1471,25 +1481,20 @@ The agent, which understands what the user meant, records each rule or decision 
     author's stores could not record four of the user's messages, said minutes earlier: its imports then took
     minutes, and `rule add` skipped its own import in silence and searched what was stored (task 257). Tests: `TestRecordAddWaitsForARunningImport`, `TestRecordAddSaysAnImportIsRunning`,
     `TestOtherCommandsDoNotWaitForAnImport`.
-  - **A quote from an accepted suggestion.** When no message the user typed matches but a suggestion he accepted in
+  - **A quote from an accepted suggestion.** When no message the user typed matches but a suggestion they accepted in
     the session does (I12), the refusal says so and lists no other messages: `those words are from a suggestion the
     model wrote and the user accepted, not from a message the user typed; a suggestion is never recorded as the
     user's rule, and no other message stands in for it; nothing stored`. The same holds when an older typed
-    message has the same words: the newest message that holds them is the one (relay-store, 2026-12-10 21:32: "si,
-    dale", an accepted suggestion, was tied to a typed "Si, dale" of 2026-12-08 11:03; test
+    message has the same words: the newest message that holds them is the one (one project, 2026-12-10: a two-word
+    yes, an accepted suggestion, was tied to the same two words typed on 2026-12-08; test
     `TestNewerSuggestionIsNotTiedToAnOlderTypedMessage`). With `-decision` the suggestion is recorded, the
-    newest message that holds the words, and its reading ends "(sent by accepting a suggestion)": Diego, 2026-12-10,
-    after being told that on that day alone seven of his short answers in relay-store were accepted suggestions
-    ("si, subilos", "si, a 224.900"...) and none reached TRACE, and that he sometimes edits one before sending it:
-    "nono, hacelo asi" (TRACE #95, KENT's board). A rule from a suggestion is still refused. Test:
+    newest message that holds the words, and its reading ends "(sent by accepting a suggestion)" (Diego, 2026-12-10,
+    TRACE #95: an accepted suggestion is a real answer, and a user may edit one before sending it). A rule
+    from a suggestion is still refused. Test:
     `TestDecisionFromAnAcceptedSuggestion`.
-    - **Why:** on 2026-12-08 every refusal of the kind "no message of the user in this session holds those words"
-      in relay-store's bed97433 (four: "dale, proponele 3 y 3", "si, dale así y mandalo", "si, dale, armalo y
-      mandalo", "no, todavía no. decile que arranque") and both in the session that builds TRACE ("si, que ODR
-      escriba en Cora") quoted a suggestion the user had accepted, word for word. The refusal said no message held
-      them and listed older messages, so the agent tied three decisions to messages that do not hold them: #690 to
-      the message before, with a reading that says "Diego aceptó después proponer 3 + 3", #693, and #695 to a
-      question of the user's ("que te parece a vos... que nos hace mas sentido para el inventario?").
+    - **Why:** refusals of the kind "no message of the user in this session holds those words" quoted, word for
+      word, a suggestion the user had accepted. The refusal said no message held them and listed older messages, so
+      the agent tied decisions to messages that do not hold them, one of them to a question of the user's.
     - **Test:** `TestQuoteFromAnAcceptedSuggestionSaysSo`.
   - **Two rules in one message** (D1a).
     - **Spans:** a quote's span is the run of the message's words it matches, at its first match.
@@ -1505,12 +1510,12 @@ The agent, which understands what the user meant, records each rule or decision 
       was already recorded, and it was lost. A blind review of the design chose spans over one record per message.
     - **Test:** `TestTwoRulesInOneMessage`.
   - **On success** it prints `rule <id> recorded: "<quote>"`, and `replaces <id>` when it replaced one.
-  - **A short answer** (D1b). The user often decides by answering the agent's question with one or two words ("sí",
-    "arreglalo ahora").
-    - A quote of 1 or 2 words is taken only when it is the user's whole message, so "sí" never matches inside a longer
+  - **A short answer** (D1b). The user often decides by answering the agent's question with one or two words ("yes",
+    "fix it").
+    - A quote of 1 or 2 words is taken only when it is the user's whole message, so "yes" never matches inside a longer
       one; it needs `-text "<what the answer decided>"`, written by the agent.
-    - **An answer to a question with options** is the user's options and notes, each a whole message: "Volverlo
-      condicional", chosen among the agent's options, is quoted whole. The question is the agent's words, so a quote
+    - **An answer to a question with options** is the user's options and notes, each a whole message: "Make it
+      conditional", chosen among the agent's options, is quoted whole. The question is the agent's words, so a quote
       of it matches nothing (task 219; test `TestRuleQuotesAnAnswer`). A question, option or note over lines is
       stored with its further lines indented, so none of them reads as a field; an answer stored before that with a
       line that is not a field, or with its fields out of the order the parser writes them (each Q: then one A: then at
@@ -1525,11 +1530,11 @@ The agent, which understands what the user meant, records each rule or decision 
       questions, a short option that is its whole part is whole, though a longer part also holds it (ponytail review;
       tests `TestRuleAnswerOverLines`, `TestUserPartsOldAmbiguousAnswer`).
     - **The newest message decides.** The message is the newest of the user's that holds the quote. When that one is
-      longer than the quote, the quote is refused, even if an older message is the quote itself: an older "sí" never
-      stands in for a newer "sí, pero el jueves" (Diego, 2026-12-18, #129: "que gane el más nuevo"). Test:
+      longer than the quote, the quote is refused, even if an older message is the quote itself: an older "yes" never
+      stands in for a newer "yes, but on Thursday" (Diego, 2026-12-18, #129: the newest wins). Test:
       `TestShortQuoteTheNewestMessageDecides`.
     - `-text` (at most 200 characters) is stored with the record, with any quote. It is the agent's reading, so it is
-      always shown apart from the user's quote and named as the agent's: `"sí" (the agent's reading: "<text>")`, in
+      always shown apart from the user's quote and named as the agent's: `"yes" (the agent's reading: "<text>")`, in
       `rule list`, the start block, the card and before a tool call (D11). The end of the reply the answer answered is
       shown as for any record (D4).
     - It refuses and stores nothing when a quote of 1 or 2 words has no `-text`, or matches no whole message, and when
@@ -1548,25 +1553,25 @@ The agent, which understands what the user meant, records each rule or decision 
       - **Test:** `TestShortQuoteInsideALongerMessageSaysSo`.
     - **A text too long** is refused with its length and what to cut: `rule add -text is 214 characters, at most 200:
       cut 14 or more; nothing stored`. Characters are counted as the user sees them, so an accent is one.
-      - **Why:** an agent cannot count the characters of its own text. In one session of relay-store (bed97433,
-        2026-12-04 to 12-07) `rule add` was refused 24 times with "rule add -text is at most 200 characters; nothing
+      - **Why:** an agent cannot count the characters of its own text. In one session of one project (2026-12-04 to
+        12-07) `rule add` was refused 24 times with "rule add -text is at most 200 characters; nothing
         stored", for texts of a little over 200 to about 330 characters. The agent had written the limit into its own summary
         ("`-text` is at most 200 characters") and still went over. Each refusal costs another call with a text cut by
         guess, and sometimes a second refusal: on 2026-12-06, within five minutes, #589 was recorded at the second
         call and #590 at the third. The limit stays; only the refusal says by how much.
       - **Test:** `TestTextTooLongSaysByHowMuch`.
-    - **Why:** Diego, 2026-12-03: an agent asked "¿lo guardo?", he answered "sí", and the record was refused for having
-      fewer than 3 words; "podes inventar vos la respuesta ... vos por detras create la respuesta que quieras". D's
+    - **Why:** Diego, 2026-12-03: an agent asked "shall I save it?", the user answered "yes", and the record was
+      refused for having fewer than 3 words; the agent may write the reading behind the answer itself. D's
       rule that TRACE shows the user's words, never the agent's, still holds for the quote: the agent's text is
       labeled as its own.
     - **Test:** `TestShortAnswerRecordedWithTheAgentsReading`.
   - **What it is about** (D1c). The agent adds `-text` to every record, saying in a few words what it is about or
-    what it decides, since the quote alone often does not ("el tema es que esto va a seguir creciendo..." says nothing
+    what it decides, since the quote alone often does not ("the thing is, this will keep growing..." says nothing
     of what grows). `trace rule text -text "<words>" <id>` sets or replaces the reading of a record in force, so older
     records get one; it refuses a record out of force, an unknown id, an empty or over-200-character text.
-    - **Why:** Diego, 2026-12-04: "La decision esta, sin embargo yo te tengo que recordar que la decision existe...";
-      #41 was in the card but its quote did not say it was about bringing RELAY into CORA, and the end of the reply
-      that said it had just left the card (D4). Then "dale, andá con las dos".
+    - **Why:** Diego, 2026-12-04: the decision was recorded, yet the user had to remind the agent that it existed;
+      #41 was in the card but its quote did not say it was about bringing one project into another, and the end of the reply
+      that said it had just left the card (D4). Diego then approved both changes.
     - **Test:** `TestRuleTextSetsTheReading`.
 - **D2. Out of force.**
   - `-replaces <old>` puts the old one out of force, pointing to the new one.
@@ -1582,7 +1587,7 @@ The agent, which understands what the user meant, records each rule or decision 
     The card leaves out that end of the reply, which was about half of each line, and D9's text, which the start block
     already gave; the card after a compaction keeps D9's text. Why: on 2026-12-03 the card was about 4,300
     characters and came 13 times between two compactions of one session, the largest part of what TRACE kept in its
-    context; `trace rule list` still shows the reply. Diego, 2026-12-04: "hace todo lo que propusiste". Test:
+    context; `trace rule list` still shows the reply. Diego approved it as proposed on 2026-12-04. Test:
     `TestCardIsShort`.
   - **Then** "and N more: trace rule list" when there are more.
   - **Scope:** records from sessions of any host, in the session's folder, in a folder inside it or in a folder above it. With roles, of the same role.
@@ -1591,7 +1596,7 @@ The agent, which understands what the user meant, records each rule or decision 
     - It is shown even when there is no earlier session to resume.
     - In the card it comes before the files, so the card's budget never cuts it.
   - **Until a store has its first record**, the word-pattern section it replaces is shown instead.
-- **D5. A change reaches open sessions.** When a record is added or put out of force, the next card to a live session names it: "out of force: <id>" for one that left the card because it was replaced or dropped. A record that left only because the card shows a limited number (the rest under "and N more") is still in force and is not named (Diego, 2026-11-25: "fix it", after #15 and #16 were reported out of force while `rule list` still showed them).
+- **D5. A change reaches open sessions.** When a record is added or put out of force, the next card to a live session names it: "out of force: <id>" for one that left the card because it was replaced or dropped. A record that left only because the card shows a limited number (the rest under "and N more") is still in force and is not named (Diego, 2026-11-25: fix it, after #15 and #16 were reported out of force while `rule list` still showed them).
 - **D6. Net at the next prompt.** When the user has typed 10 or more messages in this session since the later of the last record made in it and the last time this net was shown, the prompt hook adds to the agent's context, without showing anything to the user:
   - "Did <user> set a rule or decision in these messages that you have not recorded? Record it with trace rule add, or go on.";
   - those messages, verbatim and clipped.
@@ -1605,7 +1610,7 @@ The agent, which understands what the user meant, records each rule or decision 
   only the newest records, and the agent did not search before proposing what #15 and #41 had settled (D1c). Test:
   `TestDecidedBeforeAtThePrompt`.
 - **D7. Net at compaction.** The block printed after a compaction carries the same question with the user's messages since the last record in this session, whatever the reinject setting.
-- **D8.** Retired before it was built: a Rules view on the board page. A blind review of the design found that `trace rule list -all` already covers it (Diego: "si el revisor dice que está mal, sacala"). The number is not reused.
+- **D8.** Retired before it was built: a Rules view on the board page. A blind review of the design found that `trace rule list -all` already covers it, so Diego had it taken out. The number is not reused.
 - **D9. What the agent is told** (start block guidance and the card after a compaction; D4):
   - "When <user> gives you a rule or a decision, record it with trace rule add -quote "<his words>" -text "<what it is about or decides, in a few words>" [-decision], then tell him in one line what you recorded." (D1c)
   - "A rule is how you must work from now on, beyond the task at hand; a decision is a choice about the work that later sessions must keep."
@@ -1621,14 +1626,14 @@ The agent, which understands what the user meant, records each rule or decision 
     the context shrinks below what it was when it came (a compaction or a clear), then once more. The store keeps
     when each came, with the context size from the transcript as the card does. Why: in the week to 2026-12-04 these
     reminders were 264 hook calls and 176,000 characters, almost all the same three records shown before every
-    command on TRACE's files (Diego, 2026-12-04: "si, dale, vamos con eso"). Test: `TestAboutOnceBetweenCompactions`.
+    command on TRACE's files (Diego, 2026-12-04). Test: `TestAboutOnceBetweenCompactions`.
   - **Kept:** a record that replaces another without `-about` keeps the replaced one's. `trace rule list` shows it.
   - **Refused:** an `-about` that does not compile, with nothing stored.
-  - Found 2026-11-21 (Diego: "hagalas!!!"). Not measured: whether a rule shown at the action is broken less is open; the checks log is the baseline. Test: `TestRuleAboutAtTheAction`.
+  - Found 2026-11-21 (built at Diego's request). Not measured: whether a rule shown at the action is broken less is open; the checks log is the baseline. Test: `TestRuleAboutAtTheAction`.
 
 ## L. Lessons the agent learned by testing
 
-An agent that finds out by testing something about the tools, the machine or the project ("bash reads a script while it runs, so editing a running .sh breaks that run") keeps it in its host's private memory, which no other host and no other agent reads. The store is shared by every session of every host that uses it, so a lesson recorded there reaches Claude Code and Codex alike, and stays when a host's memory fails. A lesson is the agent's, not the user's: it is tied to a tool result it quotes, it is shown as an agent's claim, and the user's rules win over it. Diego, 2026-11-22: "dale, agregalo a TRACE. Me encanta porque tambien se puede usar como otro fallback mas". A blind review of the design found it a channel for injected text without the anchor, the scope and the caps below.
+An agent that finds out by testing something about the tools, the machine or the project ("bash reads a script while it runs, so editing a running .sh breaks that run") keeps it in its host's private memory, which no other host and no other agent reads. The store is shared by every session of every host that uses it, so a lesson recorded there reaches Claude Code and Codex alike, and stays when a host's memory fails. A lesson is the agent's, not the user's: it is tied to a tool result it quotes, it is shown as an agent's claim, and the user's rules win over it. Diego, 2026-11-22: add it to TRACE, also as one more fallback. A blind review of the design found it a channel for injected text without the anchor, the scope and the caps below.
 
 - **L1. Recording.** `trace lesson add -text "<the lesson>" -evidence "<words of a tool result>" [-machine] [-about "<regexp>"] [-replaces <id>]`.
   - **The evidence:** the newest tool result in the calling session or in one of its subagents (added 2026-12-07: a subagent's check was refused as evidence; a rule never quotes a subagent) (found as `rule add` finds it, `trace lesson add` included in the fallback) whose text contains the evidence's words, folded as D1 folds, at least 3 words. The event id is stored and the quote is shown from the event, never as the agent typed it. No test run in the session, no lesson.
@@ -1678,7 +1683,7 @@ An agent that finds out by testing something about the tools, the machine or the
   PreToolUse. A non-zero exit stops the call: the tool does not run, and the agent gets the check's name and output
   as the reason. A check that does not compile, or that the limit cuts, lets the call through and says so (a hook
   never blocks by failing). Every run is logged with the checks after. Only Claude Code: TRACE installs no
-  PreToolUse on Codex. Found 2026-11-21: a check after the call reports a rule already broken (Diego: "hagalas!!!").
+  PreToolUse on Codex. Found 2026-11-21: a check after the call reports a rule already broken (built at Diego's request).
   Test: `TestCheckBeforeStopsTheCall`.
 - **C4.** Every check gets `TRACE_TOOL` (the tool's name) and `TRACE_TARGET` (the file it writes or the command it
   runs, as `match` sees it) in its environment, so a check before the call can look at what is about to happen.
@@ -1694,19 +1699,19 @@ An agent that finds out by testing something about the tools, the machine or the
   UTC days since 1970-01-01, so any record's day and arm follow from its UTC timestamp alone. On a withheld day the
   decision is still made and recorded, with the reason prefixed `withheld-` and nothing shown, so the count of new
   context moves the same way in both arms; the card after a compaction is not printed either. Claude Code's own
-  reload of its instruction files after a compaction happens in both arms. Diego, 2026-11-17: "dale, va así" (queue
+  reload of its instruction files after a compaction happens in both arms. Diego agreed on 2026-11-17 (queue
   Q50). Tests: `TestAlternateDaysWithholdCard`, `TestAlternateDaysWithholdCompactCard`.
 - **K2. How much context TRACE takes.** Each hook call that writes something to the agent logs, in the store, when,
   the session, the event (with the SessionStart source) and how many characters it wrote. `trace stats` shows, for
   the last 5 sessions that got any: per event, the calls and characters; the total; and the characters since that
   session's last compaction, which is what is still in its context (about 4 characters a token). Hook calls that write
   nothing log nothing. Found 2026-11-21: codegraph's own measurement showed its tool cut tokens but left more text
-  resident; TRACE had no number for its own (Diego: "hagalas!!!"). Test: `TestStatsShowsTraceContext`.
+  resident; TRACE had no number for its own (built at Diego's request). Test: `TestStatsShowsTraceContext`.
 
 ## Q. Search by time, and what was said around a hit
 
 Found 2026-11-21: "what did I tell you today at 11:30?" had no answer without words of the topic, since `-since`
-took only a day and a hit could not be opened (Diego: "hagalas!!!").
+took only a day and a hit could not be opened (built at Diego's request).
 
 - **Q1.** `-since` and `-until` each take a day (`2026-11-21`), a day and a time (`2026-11-21 11:30`), RFC 3339,
   or a span back from now (`90m`, `3h`, `2d`). A day or a time is read in `-zone` (default the computer's zone).
@@ -1830,9 +1835,8 @@ took only a day and a hit could not be opened (Diego: "hagalas!!!").
 Measured 2026-11-30 in one long Claude Code session: 10.9 model requests per typed message, a mean context of 278k
 tokens, 3.04M input tokens per message. Every request re-reads the whole context, so input tokens are requests times
 context; a long tool output stays in that context, re-read by every later request until a compaction. Diego,
-2026-11-30: "Lo que estamos intentando hacer ahora es bajar el uso de tokens, no de tiempo" (decision #32), "por
-ahora solo nos concetramos en claude code" (#33), and that the guard rules, "si bien depende de ellos, podemos
-ponerlo en el installer como opcional". A blind review of the first draft found that Claude Code caps long shell
+2026-11-30: the aim is fewer tokens, not less time (decision #32); Claude Code only for now (#33); and the guard
+rules go in the installer as optional. A blind review of the first draft found that Claude Code caps long shell
 output itself (`bashOutputMaxChars`), so W1 sets that instead of adding a hook. Every part is off until the person
 says yes (W5), works only where this memory works (H, `admitted`), and fails open.
 
@@ -1868,7 +1872,7 @@ says yes (W5), works only where this memory works (H, `admitted`), and fails ope
   `trace uninstall` removes exactly those, so the person's own rules stay. Install says that the rules match the
   command's text: another spelling passes, and a command that only mentions an in-place edit is stopped too (seen on
   2026-11-30: a script whose text quoted one was denied). The path form was checked live on 2026-11-30 (Claude Code
-2.1.332, headless, accept-edits mode): `Edit(//d/Temp/guardtest/x.txt)` denied the edit of that file while the same
+2.1.332, headless, accept-edits mode): `Edit(//c/work/guardtest/x.txt)` denied the edit of that file while the same
 edit of a file beside it went through.
   Test: `TestGuardRules`.
 - **W5. Install asks each, once.** A Claude Code install with a person at the terminal (U2) asks yes or no for W1,
@@ -1886,9 +1890,9 @@ edit of a file beside it went through.
 - **W6. A shorter skill listing.** With a yes, install writes `"skillListingMaxDescChars": 80` into the settings file
   the hooks go to, by W1's rules: only when the key is absent, recorded, and removed by uninstall only when install
   wrote it and it still holds 80. Every skill stays listed, with its description cut to 80 characters. Measured on
-  2026-11-30 (Claude Code 2.1.332, Haiku, headless, a one-word request with Diego's user settings): 38.1k input tokens
-  per request without it and 30.6k with it. Diego, 2026-11-30, on making the token savings installable: "eso tiene
-  que estar en el installer". The risk is that an agent picks a skill less well from a short description; it is not
+  2026-11-30 (Claude Code 2.1.332, Haiku, headless, a one-word request with the author's user settings): 38.1k input
+  tokens per request without it and 30.6k with it. On 2026-11-30 Diego asked for the token savings to be part of the
+  installer. The risk is that an agent picks a skill less well from a short description; it is not
   measured. Test: `TestSkillListingSetting`.
 - **W7. A large whole read is pointed out.** With `"read_hint_kb": <n>` in config.json (a yes writes 40), the
   PreToolUse hook (its matcher gains `Read` while this is on) answers a Claude Code main-session Read that has no
@@ -1903,13 +1907,13 @@ edit of a file beside it went through.
   gets no rules, lessons (D11, L5) or nudge (W2) from the PreToolUse hook, so W7 adds no other text on reads; checks
   the person set for Read (C3, C5) run as before, with W7 on or off. The matcher gains `Read` on the install that turns W7 on (cfg is
   refreshed first, as for W1-W5). Why: whatever is read stays in the context, re-read by every later request; on
-  2026-11-30, 45 Read results held about 38k tokens in one stretch of C-OPS's session. A blind review proposed
+  2026-11-30, 45 Read results held about 38k tokens in one stretch of one agent's session. A blind review proposed
   Claude Code's own Read token limit instead; it refuses the Read rather than pointing it out, so the hint stays.
   Test: `TestReadHint`.
 - **W8. Shell output compacted: specified, measured, not shipped.** The design below was reviewed blind and corrected
-  by live checks. Measured on Diego's transcripts, every filter in it removes about nothing, so this release ships
-  none: install asks nothing for W8 (W5), and no hook rewrites a tool's output. Diego, 2026-11-30: "todo ahorro es
-  ahorro y suma... si ahorra, entra" (decision #37), after the RTK A/B (34% fewer input tokens on a shell task, but
+  by live checks. Measured on the author's transcripts, every filter in it removes about nothing, so this release
+  ships none: install asks nothing for W8 (W5), and no hook rewrites a tool's output. Diego, 2026-11-30: any saving
+  counts, and what saves goes in (decision #37), after the RTK A/B (34% fewer input tokens on a shell task, but
   truncated listings made the agent answer "at least 81" instead of 81, so nothing here truncates).
   - **Measured 2026-11-30.** Every successful Bash result in this worktree's Claude Code project folder, streamed line
     by line: its 8 main transcripts (7,985 calls, 11.06M characters of stdout and stderr), and with their 1,296
@@ -1970,11 +1974,11 @@ edit of a file beside it went through.
 - **W9. Tools a folder never uses are left out of the request.** With a yes (`-extras` word `prune`, config
   `"tool_prune": "propose"`; a no saves `"off"`), TRACE proposes deny entries for tools the folders it serves never
   use; with `"tool_prune": "apply"`, set by hand in config.json, it writes them itself. Every request re-sends each
-  tool's definition. Measured 2026-11-30 here (Claude Code 2.1.33x, Haiku, headless, a one-word request, Diego's user
+  tool's definition. Measured 2026-11-30 here (Claude Code 2.1.33x, Haiku, headless, a one-word request, the author's user
   settings, 41.9k input tokens per request without any), a bare deny saved per request: `Skill` 5,026 tokens; `Glob`
   and `Grep` 1,553; `WebFetch`, `WebSearch` and `NotebookEdit` 784, since they are deferred (listed by name only,
   loaded through `ToolSearch`), so a deferred tool saves little; `Monitor` and `TaskStop` 11. Diego, 2026-11-30:
-  "quiero todo lo que ahorre algo" (decision #38), a minimal protected list, and propose by default. Ported from
+  everything that saves something (decision #38), a minimal protected list, and propose by default. Ported from
   TokenEconomizer ("TE": https://github.com/microsoft/TokenEconomizer, commit 747b801, MIT, "Copyright (c) 2026
   Microsoft", credited in TRACE's NOTICE); the file:line references below are in its `tokeneconomizer/`.
   - **The lever.** A bare-name `permissions.deny` entry (`"NotebookEdit"`) takes the tool out of the session's tool
@@ -2033,7 +2037,7 @@ edit of a file beside it went through.
   - **Propose.** The start block (S) ends with one short line, at most once a day (`<home>/nudge/tools-<date>`,
     created exclusively): "trace: tools unused here: <tools>. To leave them out of later sessions, <user> runs:
     trace tools apply", naming at most 10 tools and then "and <n> more". The candidates cost one pass over the store
-    (1.2 s for this worktree's folder and 2.2 s for every folder, measured 2026-11-30 on Diego's 968 MB store), so a
+    (1.2 s for this worktree's folder and 2.2 s for every folder, measured 2026-11-30 on the author's 968 MB store), so a
     SessionStart works them out only for the day's line or with `apply`. `trace tools apply` with no tool approves
     the current candidates; only a person at a terminal (U2) can run it, and an agent's call is refused, so no agent
     approves its own tool list. After a write, the start block says "trace: left out of sessions from the next one:
@@ -2099,7 +2103,7 @@ edit of a file beside it went through.
   - **A compaction** (PreCompact of a main session) deletes the session's records: the earlier text is gone then.
   - Not covered: a file read through the shell (`cat`, `Get-Content`). Idea from OpenCode Dynamic Context Pruning
     (deduplicating repeated reads), which rewrites history; Claude Code's history cannot be rewritten, so TRACE acts
-    before the read instead. Diego, 2026-11-30: "quiero todo lo que ahorre algo" (decision #38).
+    before the read instead. Diego, 2026-11-30: everything that saves something (decision #38).
   - Test: `TestRereadHint`: an unchanged re-read is denied once and the insisted one passes; a failed read, a
     subagent's read, a part read and a same-size edit are not denied; PreCompact clears the records; the matchers
     gain `Read`, starting from none (`withTool`).
@@ -2109,9 +2113,9 @@ edit of a file beside it went through.
 
 ## V. A daily copy of the memory somewhere else
 
-Found by the architecture council (system/research/2026-11-30_architecture-council, item 7): trace.db (~970 MB), the
-raw copies and the agents' memory folders sat on one disk. Diego, 2026-11-30: "dale, arrancá con la copia al Mac y
-recorda que esto es parte del installer". The person's repositories are not TRACE's to copy (they have their own
+Found by an architecture review (2026-11-30, item 7): trace.db (~970 MB), the
+raw copies and the agents' memory folders sat on one disk. Diego, 2026-11-30: start with a copy to another machine,
+as part of the installer. The person's repositories are not TRACE's to copy (they have their own
 remotes). A blind review of the first draft found that the alarm only lives while a task waits, that a backup inside it
 would delay tasks and updates, that ssh in a detached process can hang on a prompt, that a full copy of everything
 every day grows by ~2.5 GB a day, and that nothing restored; this section answers each. The word "archive" is
@@ -2286,7 +2290,7 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   Uninstall leaves the copies where they are and says so. Test: `TestInstallBackup`.
 - **Privacy.** The copy holds the person's whole memory. Install says so and that the destination must be one the
   person controls; TRACE never chooses a destination or uses a cloud service on its own.
-- **Live checks before release:** a backup started by the detached process (not a shell) to the Mac mini over
+- **Live checks before release:** a backup started by the detached process (not a shell) to a second machine over
   Tailscale with no ssh agent prompt; one while hooks write, with `alarm -stop` run during it; time, sizes and free
   temp space for this machine (~2.5 GB of sources); a full restore drill into a temp home checked with search and rule
   list.
@@ -2297,12 +2301,12 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
 ## X. A curator for rules and lessons
 
 A lesson in force can be shown in every start block (L4) for 90 days, used or not. Hermes Agent's curator ages
-skills nobody uses (stale at 14 days, archived at 30, never deleted). Diego, 2026-11-30: "1 y 3" (candidate 3 of
-`system/research/2026-11-30_cora-agents`), and, for the rules: "mis reglas no se archivan, dale". So the curator
-handles lessons only, the one thing agents record. It never touches a rule or decision (D): those are all Diego's
-own words. "Archived" here has nothing to do with `-archive`, which is the raw copies folder (V).
+skills nobody uses (stale at 14 days, archived at 30, never deleted). Diego, 2026-11-30: candidates 1 and 3 of a
+research note (the curator is candidate 3), and, for the rules: the user's rules are never archived. So
+the curator handles lessons only, the one thing agents record. It never touches a rule or decision (D): those are
+all the user's own words. "Archived" here has nothing to do with `-archive`, which is the raw copies folder (V).
 
-- **X1. His rules are untouched.** With the curator on, rules and decisions are shown exactly as they are with it
+- **X1. The user's rules are untouched.** With the curator on, rules and decisions are shown exactly as they are with it
   off: the rule section of the start block, the card (R), the lines before a tool call (D11), `rule list` and the
   nets (D6, D7). D4's 14-day window for decisions and B2's cuts are older behaviour and stay as they are. The curator
   only ever reads or writes the `lesson` table. Test: `TestCuratorLeavesRulesAlone`: rules and decisions of any age,
@@ -2369,7 +2373,7 @@ own words. "Archived" here has nothing to do with `-archive`, which is the raw c
   means the exclusive create of `<home>/nudge/curator-<date>`, as W9 does. The run is one `update lesson set
   archived_at` statement: no model call and no scan of events. Stale needs no run (X4). Test: `TestCuratorOncePerDay`
   (two SessionStarts the same day run it once; a stale lesson needs no run).
-- **X7. Asked at install** (Diego: "recorda que esto es parte del installer"). This is one more of W5's parts: the
+- **X7. Asked at install** (Diego asked for it to be part of the installer). This is one more of W5's parts: the
   `-extras` word is `curator`, and config.json holds `"lesson_curator": true` for yes, `false` for no. The question
   asked is: "Take out of the start block the lessons agents recorded that no tool call has needed in 14 days (they
   are kept, listed, and come back when a tool call matches them; your rules and decisions are never touched)?
@@ -2379,7 +2383,7 @@ own words. "Archived" here has nothing to do with `-archive`, which is the raw c
     (W5), and a Codex-only home (`"claude": false`) keeps the curator off.
   - **A store shared with Claude Code:** a Codex session's start block shows the same lessons Claude Code's does.
   - Test: `TestInstallExtras`.
-- **X8. The measure before release.** Run against a copy of the real store (`D:/FarzaClaudeMemory/trace/trace.db`),
+- **X8. The measure before release.** Run against a copy of the real store (`C:/work/memory/trace/trace.db`),
   made with `VACUUM INTO` from a read-only open; the store itself is never migrated.
   - **What it compares:** for each Claude Code session of the last 14 days, the lesson characters carried by its
     start blocks (startup and each compaction; how many it got is in `hook_out`, K2) and by its L5 lines, with the
@@ -2399,7 +2403,7 @@ own words. "Archived" here has nothing to do with `-archive`, which is the raw c
 
 ## Y. A memory that fails is seen
 
-Item 6 of the architecture council (`system/research/2026-11-30_architecture-council/README.md`) found that every
+Item 6 of an architecture review (2026-11-30) found that every
 memory failure so far went unseen for hours or days, because `trace stats` only answers when someone asks. Three
 examples:
 - On 2026-11-25, sessions launched nested saved no transcript for 31 hours. Their hooks kept firing, but nothing was
@@ -2555,7 +2559,7 @@ below stay silent when everything works, make no model call, and add no store ro
   row (`out_row`). Numbers only: no text, session, folder or project. Past 4 MB the file starts over and the old one
   is kept as `hooktimes.1.jsonl`; a file that cannot be written loses the line, never the hook. Rotation is best effort: two hooks rotating at once can lose the kept file, timing history only (Codex review d5f50f0d, agreed 2026-12-19: no lock on the hook path for that). Why: Claude Code
   records a hook's duration only when it printed something, so the runs that print nothing, most tool calls, were
-  never measured (task 167, agreed with Codex on 2026-12-18; Diego: "dale, si"). The time to start the process is
+  never measured (task 167, agreed with Codex on 2026-12-18, then approved by Diego). The time to start the process is
   outside it; the host's view stays in the transcript. Test: `TestHookTimesAreLogged`.
 - **Y3. The status line shows a red badge for its own session.** `trace statusline` (W3) prints a badge line before
   W3's line, in red (ANSI `31`), only when its own session is bad. When all is well it prints nothing, so W3's output

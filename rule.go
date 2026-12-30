@@ -239,7 +239,9 @@ func evidenceWords(text, evidence string) (string, []string) {
 	}
 	q := ruleWords(evidence)
 	if splitsAtJSON(text) {
-		text, q = redacted(wordsSpaced(text)), ruleWords(jsonSpaced(evidence)) // again: a pattern may need the spaces
+		// redacted before the punctuation goes, as a password with a colon is two words after (review b83bb3255b473404),
+		// and again after: a pattern may need the spaces
+		text, q = redacted(wordsSpaced(redacted(text))), ruleWords(jsonSpaced(evidence))
 	}
 	if len(q) < 3 {
 		return text, nil

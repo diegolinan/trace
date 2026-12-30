@@ -269,12 +269,12 @@ func swallowGlued(s string) string {
 	return b.String()
 }
 
-// gluedEnd is where the run glued at at ends; in JSON an escape spelling a character the run takes (\u002e) goes on
-// with it (review b49c4181).
+// gluedEnd is where the run glued at at ends; an escape spelling a character the run takes (\u002e) goes on with it,
+// in JSON (review b49c4181) and, when it is complete, in a text that is not, such as a tool call cut short (task 230).
 func gluedEnd(s string, at int, inJSON bool) int {
 	for {
 		at += len(gluedRun.FindString(s[at:]))
-		if !inJSON || at+1 >= len(s) || s[at] != '\\' {
+		if at+1 >= len(s) || s[at] != '\\' || !inJSON && !completeEscape(s[at:]) {
 			return at
 		}
 		text, n := unescape(s[at:])
@@ -283,6 +283,19 @@ func gluedEnd(s string, at int, inJSON bool) int {
 		}
 		at += n
 	}
+}
+
+// completeEscape says e starts with \/ or a \u and 4 hex digits, the escapes that can spell a glued character, which
+// unescape reads only whole.
+func completeEscape(e string) bool {
+	if strings.HasPrefix(e, `\/`) {
+		return true
+	}
+	if len(e) < 6 || e[1] != 'u' {
+		return false
+	}
+	_, err := strconv.ParseUint(e[2:6], 16, 16)
+	return err == nil
 }
 
 // stringEnd is where the line from at ends, or in JSON the string: its closing quote.
