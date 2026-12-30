@@ -1451,7 +1451,14 @@ The agent, which understands what the user meant, records each rule or decision 
     - the quote is missing or too short;
     - no message matches;
     - the quote overlaps the words of a record in force from the same message, in the user's words of it (an
-      answer's question is not looked in: test `TestOverlapInTheAnswerNotTheQuestion`). The error names that record's id;
+      answer's question is not looked in: test `TestOverlapInTheAnswerNotTheQuestion`). The check takes each quote from
+      the same text, part and field the quote is taken from (one function, task 259): the message as shown (a message
+      not yet mended without what is glued to its markers), and also the stored and redacted texts older quotes came
+      from; records already stored twice stay as they are (tests `TestOverlapSeesTheShownText`,
+      `TestOverlapKeepsAnOlderQuoteFoundAsItIs`). An older quote taken with a glued fragment the shown message no longer
+      has is placed there without it. Known limit (agreed with Codex, advise trace-259): when removing that fragment makes
+      the older quote match more than one occurrence, the first is used, which can miss a real overlap or refuse a
+      distinct quote. The error names that record's id;
     - `-replaces` names an id that is not in force.
 
     When no message matches, it prints the start of the user's last 3 messages.

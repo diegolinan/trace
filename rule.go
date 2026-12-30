@@ -173,10 +173,8 @@ func ruleMessage(db *sql.DB, session string, quote []string, whole, decision boo
 	if said == "" {
 		return 0, "", notFound{fmt.Errorf("no message of the user in this session holds those words; nothing stored. The last ones:\n%s", strings.Join(last, "\n"))}
 	}
-	var text, kind string
-	var mended, formatted bool
-	clause, args := mendedClause(db)
-	if err := db.QueryRow(`select text, kind, (1`+clause+`), (kind != 'answer' or answer_format is not null) from event e where id = ?`, append(args, id)...).Scan(&text, &kind, &mended, &formatted); err != nil {
+	text, kind, mended, formatted, err := quotedMessage(db, id)
+	if err != nil {
 		return 0, "", err
 	}
 	if kind == "suggestion" && !decision { // a decision may be an accepted suggestion (#95); quoting more would not help a rule
@@ -287,20 +285,22 @@ func userParts(kind, text string, formatted bool) []string {
 	return parts
 }
 
-// quotedPart is the part of an event's text, a whole message of the user, that holds quote; with whole, one that is
-// quote is taken before one that only holds it. "" when none does.
+// quotedMessage is an event as a quote is taken from it and checked against the quotes already taken (task 259): its
+// stored text, kind, whether it is mended (shownText) and whether its format is marked (userParts).
+func quotedMessage(db *sql.DB, id int64) (text, kind string, mended, formatted bool, err error) {
+	clause, args := mendedClause(db)
+	err = db.QueryRow(`select text, kind, (1`+clause+`), (kind != 'answer' or answer_format is not null) from event e where id = ?`, append(args, id)...).Scan(&text, &kind, &mended, &formatted)
+	return
+}
+
+// quotedPart is the part of an event's text, a whole message of the user, that holds quote, as quotedField picks it.
+// "" when none does.
 func quotedPart(kind, text string, formatted bool, quote []string, whole bool) (part, said string) {
-	for _, p := range userParts(kind, text, formatted) {
-		if s := quoteIn(p, quote); s != "" {
-			if !whole || len(ruleWords(p)) == len(quote) {
-				return p, s
-			}
-			if part == "" {
-				part, said = p, s
-			}
-		}
+	parts := userParts(kind, text, formatted)
+	if i := quotedField(parts, quote, whole); i >= 0 {
+		return parts[i], quoteIn(parts[i], quote)
 	}
-	return part, said
+	return "", ""
 }
 
 // quoteIn is the run of text's words that matches quote, folded, in text's own spelling, or "". A word of punctuation
@@ -333,14 +333,15 @@ func quoteAt(text string, quote []string) int {
 // overlapping is the id of a record in force of message ev, other than replaces, whose words overlap quote's words
 // in the message, or 0: one message can hold two rules, but not the same words twice (SPEC D1a).
 func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, error) {
-	var text, kind string
-	var formatted bool
-	if err := db.QueryRow(`select text, kind, (kind != 'answer' or answer_format is not null) from event where id = ?`, ev).Scan(&text, &kind, &formatted); err != nil {
+	text, kind, mended, formatted, err := quotedMessage(db, ev)
+	if err != nil {
 		return 0, err
 	}
-	// Older quotes were found in the stored message, newer ones in the redacted one: words overlap if they do in either,
-	// in the user's words only, where the quote is looked for (an answer's question is not; publish review 52e6f8a4ad70).
-	texts := [][]string{userParts(kind, text, formatted), userParts(kind, redacted(text), formatted)}
+	// A quote is taken from the message as shown (ruleMessage; task 259), older ones were from the stored or the
+	// redacted text: two quotes both found as shown are compared there alone; otherwise words overlap if they do in
+	// any form, in the user's words only, where the quote is looked for (an answer's question is not; publish review
+	// 52e6f8a4ad70).
+	texts := [][]string{userParts(kind, shownText(text, mended), formatted), userParts(kind, text, formatted), userParts(kind, redacted(text), formatted)}
 	rows, err := db.Query(`select id, quote from rule where event_id = ? and out_at is null and id != ?`, ev, replaces)
 	if err != nil {
 		return 0, err
@@ -352,30 +353,38 @@ func overlapping(db *sql.DB, ev int64, quote []string, replaces string) (int64, 
 		if err := rows.Scan(&id, &said); err != nil {
 			return 0, err
 		}
-		w := ruleWords(said)
-		for _, parts := range texts {
-			// each quote in the field it was or would be taken from (quotedPart): two fields are two messages (D1b)
-			i, j := quotedField(parts, quote), quotedField(parts, w)
-			if i < 0 || i != j {
-				continue
+		for k, parts := range texts {
+			w := ruleWords(said)
+			// an older quote taken with a glued fragment the shown message no longer has: without it, mended event or not
+			// (reviews 90ad76e03f308ac0, 8bfe5062ed5050ed); found as it is, it is kept (review 60dd880c9a875275)
+			if k == 0 && quotedField(parts, w, len(w) < 3) < 0 {
+				w = ruleWords(shownText(said, false))
 			}
-			if at, s := quoteAt(parts[i], quote), quoteAt(parts[i], w); at >= 0 && s >= 0 && s < at+len(quote) && at < s+len(w) {
-				return id, nil
+			// each quote in the field it was or would be taken from (quotedPart): two fields are two messages (D1b)
+			i, j := quotedField(parts, quote, len(quote) < 3), quotedField(parts, w, len(w) < 3)
+			if i >= 0 && i == j {
+				if at, s := quoteAt(parts[i], quote), quoteAt(parts[i], w); at >= 0 && s >= 0 && s < at+len(quote) && at < s+len(w) {
+					return id, nil
+				}
+			}
+			if k == 0 && i >= 0 && j >= 0 { // both placed in the shown text: decided there alone (publish review
+				break // trace-c70935a08715-cac00a77791a); the older forms only for a quote not found in it
 			}
 		}
 	}
 	return 0, rows.Err()
 }
 
-// quotedField is the index of the part quotedPart takes quote from, or -1: a quote of 1 or 2 words from the part
-// that is all of it, if one is (D1b), any other from the first part that holds it.
-func quotedField(parts []string, quote []string) int {
+// quotedField is the index of the part a quote is taken from, or -1, for rule add and its overlap check alike (task
+// 259): with whole (a quote of 1 or 2 words, D1b) the part that is all of it, if one is, else, and without whole, the
+// first part that holds it.
+func quotedField(parts []string, quote []string, whole bool) int {
 	first := -1
 	for i, p := range parts {
 		if quoteIn(p, quote) == "" {
 			continue
 		}
-		if len(quote) >= 3 || len(ruleWords(p)) == len(quote) {
+		if !whole || len(ruleWords(p)) == len(quote) {
 			return i
 		}
 		if first < 0 {
