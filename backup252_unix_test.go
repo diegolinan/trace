@@ -48,7 +48,8 @@ func TestRestoreStoreThroughALinkUpIntoTheBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := filepath.Join(work, "link") + "/../trace.db"
-	if _, err := icRun(t, false, "", "restore", "-from", from, "-home", filepath.Join(t.TempDir(), "h"), "-db", db); err == nil || !strings.Contains(err.Error(), "overlap") {
+	h := filepath.Join(t.TempDir(), "h") // -archive: another store's restore asks for it (SPEC I8b)
+	if _, err := icRun(t, false, "", "restore", "-from", from, "-home", h, "-db", db, "-archive", filepath.Join(h, "raw")); err == nil || !strings.Contains(err.Error(), "overlap") {
 		t.Errorf("-db %s: %v", db, err)
 	}
 	if _, err := os.Stat(filepath.Join(from, "trace.db")); err == nil {

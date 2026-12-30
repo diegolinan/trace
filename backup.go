@@ -609,6 +609,9 @@ func (d sshDest) get(rel string, w io.Writer) error {
 
 // cmdBackup makes a copy now, one at a time (the lock next to the store), or with -check checks the newest.
 func cmdBackup(o opts) error {
+	if err := o.needArchive(); err != nil {
+		return err
+	}
 	if !backupOn() {
 		return errors.New("no backup destination: install again with -backup-to <folder or host:path>")
 	}
@@ -2411,6 +2414,8 @@ func startBackup(flags []string) error {
 
 // backupAtHook starts the day's backup at SessionStart and Stop (SPEC V3). One that does not start shows as late in
 // the start block (V4), which a hook's stderr would not.
+var hookBackup = backupAtHook // none for another store with no -archive (runHook, SPEC I8b)
+
 func backupAtHook(in hookInput, dbPath string, flags []string) {
 	if in.Event == "SessionStart" || in.Event == "Stop" {
 		wakeBackup(dbPath, flags, time.Now())

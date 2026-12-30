@@ -693,6 +693,21 @@ the project folder; nothing ran, and nothing said so.
   it after the listing is not read (test `TestBackupRawFolderLinkAndSwapBelow`).
   Tests: `TestCopyNeverWrittenThroughALink`, `TestCopyWhereAFolderLinkIsRefused`, `TestResultCopyTmpNeverWrittenThroughALink`,
   `TestCopyBelowALinkedFolderIsRefused` (Windows junctions, macOS symlinks).
+- **I8b.** A `-db` naming another store than the home's (`<data>/trace.db`, matched by its spelling: `/` or `\`, `.`
+  aside; another letter case, which a case-sensitive Windows folder may tell apart, a `..`, which after a link names
+  another folder, and a link to it count as another store, so they write no raw copies; Codex, reviews ee7e576bd0f43862 and
+  daea4015e66cde37) never writes raw copies unless
+  `-archive` is given (since task 267, 2026-12-30; Diego's decision #201). Without it, `search`, `show`, `resume`,
+  `task`, `rule` and a hook read what that store holds and import nothing, `install` makes no first import, and a hook
+  starts no detached import or backup (Codex, review 34f73e5bb55c7320); `import`, `backup` (`-check` too) and
+  `restore` refuse, naming `-archive`, before anything is read, written or sent. `-archive <folder>` puts
+  the copies there; `-archive ""` imports or backs up with no raw copies (a restore that brings raw copies needs a folder). Why: on 28/12 a
+  copy of another project's store read with `show` imported into it with the home's raw folder, whose copies that
+  store did not record, and cut them; guessing a raw folder from where `-db` is took nine rounds of review and still
+  broke the home's store in another spelling. Another store opened for a no-op import still checkpoints its WAL:
+  nothing is ingested, not nothing written. Tests: `TestOtherStoreImportsNothingUnasked`,
+  `TestHomeStoreInAnotherSpellingIsTheHome`, `TestOtherStoreHookStartsNoImport`,
+  `TestBackupAndRestoreOfAnotherStoreAskForArchive`.
 - **I9.** A prompt in a Claude Code session a program started (entrypoint `sdk-*` or `mcp`) was written by that
   program, not typed by the user: it is stored with speaker `program`, so it is never shown or re-injected as the
   user's words. A store made before this gets the same correction once. Tests: `TestProgramPromptsAreNotTheUsers`,

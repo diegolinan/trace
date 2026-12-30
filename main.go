@@ -105,6 +105,7 @@ type opts struct {
 	waits, then                                                                                                   listFlag // waits: -after and -needs, "after:"/"needs:" + value, in the order given (SPEC T5)
 	given                                                                                                         map[string]bool
 	args                                                                                                          []string
+	otherStore                                                                                                    bool // -db names a store other than the home's (SPEC I8b)
 }
 
 // usageError is a command line trace cannot run: it ends with exit 2, every other error with 1 (exitCode); a hook
@@ -186,7 +187,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.folder, "folder", "", "install, uninstall -host claude-code: that folder's .claude/settings.local.json instead of the user settings (SPEC H1)")
 	fs.StringVar(&o.notID, "not", "", "resume: a session id to leave out (default: the session written to in the last two minutes)")
 	fs.StringVar(&o.session, "session", "", "resume: where this session stopped, by its id or the start of it (a shared folder lists them, SPEC G4a)")
-	fs.StringVar(&o.archive, "archive", "", "raw copies folder (empty: no copy; default <data>/raw)")
+	fs.StringVar(&o.archive, "archive", "", "raw copies folder (empty: no copy; default <data>/raw; a -db of another store: none, and import, backup and restore ask for it)")
 	fs.StringVar(&o.scope, "scope", "", "folders in scope, comma-separated (empty: all; default from config)")
 	fs.StringVar(&o.trigger, "trigger", "manual", "what started this import (hook name)")
 	fs.IntVar(&o.n, "n", 10, "hits")
@@ -258,6 +259,10 @@ func (o *opts) defaults() {
 		def("history", &o.history, filepath.Join(claudeDir(), "history.jsonl"))
 	}
 	def("archive", &o.archive, filepath.Join(data, "raw"))
+	o.otherStore = o.given["db"] && !samePath(o.dbPath, filepath.Join(data, "trace.db"))
+	if o.rawUnchosen() {
+		o.archive = "" // the home's raw folder is never written for another store (SPEC I8b, task 267)
+	}
 	def("scope", &o.scope, string(cfg.Scope))
 	switch o.cmd {
 	case "hook":
@@ -279,8 +284,41 @@ func (o *opts) checkHost() error {
 	return nil
 }
 
-// importFn runs the import these settings name, with trigger as its reason.
+// samePath says whether the path given spells home, / or \ and . aside. Letter case counts (a Windows folder may be
+// case-sensitive, Codex review ee7e576bd0f43862), a .. never matches (after a link it names another folder than the
+// one it cleans to, review daea4015e66cde37) and links are not followed: the home's store spelled so counts as another
+// store, which asks for -archive and writes no raw copies (SPEC I8b).
+func samePath(given, home string) bool {
+	if slices.Contains(strings.FieldsFunc(given, func(r rune) bool { return r == '/' || r == filepath.Separator }), "..") {
+		return false
+	}
+	a, errA := filepath.Abs(given)
+	b, errB := filepath.Abs(home)
+	return errA == nil && errB == nil && a == b
+}
+
+// rawUnchosen says whether this run works on another store with no -archive given: it then imports nothing on its own
+// and refuses import, backup and restore, so no raw folder is ever guessed for it (SPEC I8b, task 267).
+func (o opts) rawUnchosen() bool { return o.otherStore && !o.given["archive"] }
+
+// needArchive refuses a command that would write or send raw copies of another store when -archive was not given.
+func (o opts) needArchive() error {
+	if !o.rawUnchosen() {
+		return nil
+	}
+	none := `, or -archive "" for none`
+	if o.cmd == "restore" {
+		none = ""
+	}
+	return fmt.Errorf("%s is not this home's store: give -archive <folder> for its raw copies%s; nothing done (SPEC I8b)", o.dbPath, none)
+}
+
+// importFn runs the import these settings name, with trigger as its reason; nothing for another store with no
+// -archive, whose search, show, task, rule and resume read what is stored (SPEC I8b).
 func (o opts) importFn(trigger string) func(*sql.DB) error {
+	if o.rawUnchosen() {
+		return func(*sql.DB) error { return nil }
+	}
 	return func(db *sql.DB) error {
 		return runImport(db, o.projects, o.history, o.codexDir, o.archive, o.scope, trigger)
 	}
@@ -317,6 +355,11 @@ func runHook(o opts) {
 	start := time.Now()
 	failOpen(func() {
 		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
+		if o.rawUnchosen() { // its detached import or backup would be refused (SPEC I8b)
+			wasImport, wasBackup := spawnImport, hookBackup
+			spawnImport, hookBackup = func([]string, string) error { return nil }, func(hookInput, string, []string) {}
+			defer func() { spawnImport, hookBackup = wasImport, wasBackup }()
+		}
 		in = readHookInput(os.Stdin)
 		beat, wrote := beatBefore(o.home, in, o.host, o.projects, time.Now())
 		var out strings.Builder
@@ -460,6 +503,9 @@ func (o opts) installCodex() error {
 
 // firstImport is the import an install ends with; when it fails the integration stays installed.
 func (o opts) firstImport(projects, history, scope string) error {
+	if o.rawUnchosen() {
+		return nil // another store imports only with -archive (SPEC I8b)
+	}
 	fmt.Println("first import...")
 	err := askedImport(o.dbPath, time.Minute, "install", func(db *sql.DB) error {
 		return runImport(db, projects, history, o.codexDir, o.archive, scope, "install")
@@ -541,6 +587,9 @@ func keptOutWhy(cwd string) string {
 
 // cmdImport waits for a running import: the hook that fired last must still read the newest bytes.
 func cmdImport(o opts) error {
+	if err := o.needArchive(); err != nil {
+		return err
+	}
 	run := o.importFn(o.trigger)
 	return askedImport(o.dbPath, time.Minute, o.trigger, func(db *sql.DB) error {
 		err := run(db)
@@ -553,6 +602,9 @@ func cmdImport(o opts) error {
 // cmdRestore reads the raw copies back into the store: for a lost or broken trace.db, or a transcript the host
 // deleted. The archive is the source here, so nothing is archived again; events already stored are skipped (uuid).
 func cmdRestore(o opts) error {
+	if err := o.needArchive(); err != nil {
+		return err
+	}
 	if o.given["from"] {
 		return restoreFrom(o) // SPEC R2
 	}

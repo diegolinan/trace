@@ -441,7 +441,7 @@ func TestHookImportFailureSaysSo(t *testing.T) {
 		projects string
 		fails    bool
 	}{{"", false}, {notAFolder, true}} {
-		_, errOut, code := runTrace(t, root, in, nil, "hook", "-db", filepath.Join(root, "m.db"), "-projects="+c.projects, "-history=", "-codex=")
+		_, errOut, code := runTrace(t, root, in, nil, "hook", "-db", filepath.Join(root, "m.db"), "-archive=", "-projects="+c.projects, "-history=", "-codex=") // another store imports only with -archive (SPEC I8b)
 		if said := strings.Contains(errOut, "trace: import failed"); code != 0 || said != c.fails {
 			t.Errorf("-projects %q: exit %d, failure reported %v, want %v; stderr %q", c.projects, code, said, c.fails, errOut)
 		}
