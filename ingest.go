@@ -29,6 +29,8 @@ type importer struct {
 	unmapped   map[string]int      // row kinds no rule stores, counted so a new format shows up
 	beats      stamper             // the sessions' import files (SPEC Y1)
 	raw        *os.Root            // archiveDir opened once, at the first copy (task 237); closeRaw closes it
+	restore    bool                // trace restore: the prompt log's set-aside copies are read too (SPEC R1)
+	logs       []os.FileInfo       // this import's prompt logs, so the walk never reads one as a transcript
 }
 
 // rawRoot is the raw folder as a root, opened (and made, when missing) at the first copy of this import.
@@ -276,6 +278,10 @@ func keepResult(src, raw *os.Root, rel string) (int64, error) {
 // errLink is a copy's place held by a link (on Windows any reparse point): never written through (task 173).
 var errLink = errors.New("a link, not followed")
 
+// errPromptLog is a file the walk found that is a prompt log of this import under another name (a link, a hard link,
+// a ".."): it is no transcript, so its transaction is dropped and no row is made for it (advise trace-258-g).
+var errPromptLog = errors.New("a prompt log, not a transcript")
+
 // linkBelow refuses a copy dst that is not under root, or whose folders below root include one that is not a plain
 // folder (a link; a junction, which Go reads as irregular): a copy there would land outside the archive (task 227).
 // root itself may be a link, on purpose. Folders not made yet stop the walk: MkdirAll makes them plain.
@@ -331,6 +337,9 @@ func (im *importer) importFile(path, host string) error {
 	if err != nil {
 		return err
 	}
+	if !st.Mode().IsRegular() { // a FIFO would block on open (review 9297eead7914ac79)
+		return fmt.Errorf("%s is not a plain file; not read", path)
+	}
 	// Everything from reading the offset to storing the new one happens in one IMMEDIATE transaction (the
 	// driver's default since v0.37.0), so two importers cannot both read the same bytes (concurrency hunt).
 	tx, err := im.db.Begin()
@@ -356,9 +365,22 @@ func (im *importer) readNew(tx *sql.Tx, host, path string, st os.FileInfo, row t
 		return err
 	}
 	defer f.Close()
+	if host == "claude-code" && len(im.logs) > 0 { // the open handle's identity: no extra open (advise trace-258-g)
+		fst, err := f.Stat()
+		if err != nil { // unverified, so neither read nor copied (review trace-189c48083f8f-d84c75ffaf0a)
+			return err
+		}
+		if slices.ContainsFunc(im.logs, func(l os.FileInfo) bool { return os.SameFile(l, fst) }) {
+			return errPromptLog
+		}
+	}
 	gz := strings.HasSuffix(path, ".gz")
 	s, changed := row.start(f, st.Size(), gz)
 	if !changed {
+		if im.archiveDir != "" && row.copyUnknown() { // nothing new to read, but the copy is rebuilt (SPEC I7a)
+			s.end = s.from
+			return im.record(tx, f, st, row, s, 0)
+		}
 		return nil
 	}
 	r, err := readerAt(f, path, s.from, gz)
@@ -395,14 +417,22 @@ func (im *importer) copyRaw(archived string, src *os.File, s span, size int64) (
 
 // record copies the span just read to the raw folder and stores how far the file has been read.
 func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcriptRow, s span, bad int) error {
-	archived, archBytes := "", row.archBytes
+	archived, archBytes, c := "", row.archBytes, s
 	if archBytes == 0 && row.archived {
 		archBytes = -1 // recorded with no length: the backfill found the copy missing (SPEC I7a)
 	}
-	if (s.end > s.from || s.restart) && im.archiveDir != "" { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
+	if archBytes < 0 { // set aside whole, then the file copied from byte 0, read or not (SPEC I7a; advise trace-258-d)
+		c = span{from: 0, end: s.end, restart: true}
+	}
+	// With a scope only history.jsonl's lines are filtered (keepLine, by name: a history.jsonl read as a transcript lands
+	// in the prompt log's copy too, review 42e3537832aa928c): a prompt log by another name is not copied at all rather
+	// than copied whole, nor to a transcript's place where restore would not read it (SPEC P3; advise trace-258-f;
+	// review 6dbb750226cd19ad).
+	unfiltered := row.host == "prompt-log" && filepath.Base(f.Name()) != "history.jsonl" && strings.TrimSpace(im.scope) != ""
+	if (c.end > c.from || c.restart) && im.archiveDir != "" && !unfiltered { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
 		archived = archivePath(im.archiveDir, f.Name())
 		var err error
-		if archBytes, err = im.copyRaw(archived, f, s, archBytes); err != nil {
+		if archBytes, err = im.copyRaw(archived, f, c, archBytes); err != nil {
 			return err
 		}
 	}
@@ -415,7 +445,13 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 type transcriptRow struct {
 	id, from, archBytes int64
 	tailSha             sql.NullString
-	archived            bool // a raw copy was recorded: with archBytes 0, its length is unknown (SPEC I7a)
+	archived            bool   // a raw copy was recorded: with archBytes 0, its length is unknown (SPEC I7a)
+	host                string // what this import reads it as: claude-code or prompt-log
+}
+
+// copyUnknown says the store does not know the length of the file's raw copy (SPEC I7a): -1, or 0 with a copy recorded.
+func (row transcriptRow) copyUnknown() bool {
+	return row.archBytes < 0 || row.archBytes == 0 && row.archived
 }
 
 // span is the part of a file one import reads: from the stored offset, or from 0 when the file was rewritten, to end.
@@ -438,6 +474,7 @@ func loadTranscriptRow(tx *sql.Tx, host, path string) (transcriptRow, error) {
 		return row, err
 	}
 	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes, archived_as is not null from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes, &row.archived)
+	row.host = host // what this import reads it as, not what an older one stored (review 1b1a1536e5d74b79)
 	return row, err
 }
 
@@ -840,17 +877,14 @@ func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, 
 	if err := raw.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return 0, err
 	}
-	if s.restart {
+	// A rewrite's copy, and one of unknown length (-1, SPEC I7a: neither cut nor appended to, so its history stays,
+	// also from byte 0, advise trace-258-c), is set aside whole, once (advise trace-258-f), and a new one started.
+	if s.restart || size < 0 {
 		if err := keepReplaced(raw, dst); err != nil {
 			return 0, err
 		}
-	}
-	if s.from == 0 { // a read from the start, as every rewrite is, starts the copy over
 		size = 0
-	} else if size < 0 { // a copy of unknown length (-1) is set aside whole, as a rewrite's is, and a new one started
-		if err := keepReplaced(raw, dst); err != nil { // (SPEC I7a): neither cut nor appended to, so its history stays
-			return 0, err
-		}
+	} else if s.from == 0 { // a read from the start, as every rewrite is, starts the copy over
 		size = 0
 	}
 	beforeRawWrite(dst)

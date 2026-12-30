@@ -370,7 +370,104 @@ func migrate(db *sql.DB) error {
 	if err := mendTables(db); err != nil {
 		return err
 	}
-	return mendOldAfterConditions(db)
+	if err := mendOldAfterConditions(db); err != nil {
+		return err
+	}
+	return mendPathSpellings(db)
+}
+
+// mendPathSpellings runs once per store (user_version 6 to 7): a file stored under another spelling of its path
+// (C:/x/./h.jsonl for C:\x\h.jsonl) before imports cleaned it (task 258). A lone row takes the clean path and goes on
+// from its offset and its copy. Beside a clean twin it stays, unread; the twin's copy, which the other spelling may
+// have started over shorter than recorded, gets an unknown length (-1, SPEC I7a): the next import that copies sets it
+// aside whole and starts a new one, however many imports without copies come first (review 0cc5abbdb2c0d254).
+// Relative paths too, as imports clean them (review 3810f6e7ebf2f735); not
+// a path from / that is not absolute here: a Unix store read on Windows keeps its paths.
+func mendPathSpellings(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow("pragma user_version").Scan(&v); err != nil || v >= 7 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("select id, path from source_file")
+	if err != nil {
+		return err
+	}
+	odd := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			rows.Close()
+			return err
+		}
+		if (filepath.IsAbs(p) || !strings.HasPrefix(p, "/")) && cleanPath(p) != p {
+			odd[id] = cleanPath(p)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, clean := range odd {
+		res, err := tx.Exec("update source_file set archive_bytes = -1 where path = ?", clean)
+		if err != nil {
+			return err
+		}
+		mend := "update source_file set path = ? where id = ?" // alone: it becomes the clean row
+		if n, _ := res.RowsAffected(); n > 0 {
+			mend = "update source_file set skipped = 'another spelling of ' || ?, last_error = null where id = ?"
+		}
+		if _, err := tx.Exec(mend, clean, id); err != nil {
+			return err
+		}
+	}
+	// A restore before this read the prompt log's set-aside copies as transcripts, to their end and finding nothing:
+	// they become prompt logs, read again by the next restore (R1; review 31607c9d6c36bf34).
+	// Only .claude/history.jsonl.replaced-<time>[-n].gz: a transcript named myhistory.jsonl... stays (review 01d27666b80272ce).
+	rows, err = tx.Query(`select id, path from source_file where host = 'claude-code' and path like '%history.jsonl.replaced-%'`)
+	if err != nil {
+		return err
+	}
+	var asides []int64
+	for rows.Next() {
+		var id int64
+		var p string
+		if err := rows.Scan(&id, &p); err != nil {
+			rows.Close()
+			return err
+		}
+		// the whole rest of the name, as promptLogs reads it (review 1b1a1536e5d74b79)
+		// a Windows path (C:\ or \\) split at either separator, so a Windows store opened elsewhere first is mended too
+		// (review trace-189c48083f8f-d84c75ffaf0a); any other at the system's own, where \ can be in a name (review
+		// b5dbc465f3911d05); a Unix path (from a single /) only at /, on any system (review 87bc30a111665284)
+		windows := len(p) > 2 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') || strings.HasPrefix(p, `\\`) || // C:/x\y too (review a0e2a5441b58f0a0)
+			!strings.Contains(p, "/") && strings.Contains(p, `\`) // a relative Windows path (review ca52f22f0394f577)
+		unix := strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//")
+		parts := strings.FieldsFunc(p, func(r rune) bool {
+			return r == '/' || windows && r == '\\' || !unix && r == filepath.Separator
+		})
+		if n := len(parts); n >= 2 && isAside(parts[n-1], "history.jsonl.replaced-") && parts[n-2] == ".claude" {
+			asides = append(asides, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range asides {
+		if _, err := tx.Exec(`update source_file set host = 'prompt-log', tail_sha = 'read as a transcript (task 258)' where id = ?`, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("pragma user_version = 7"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // mendOldAfterConditions runs once per store (user_version 5 to 6): an -after condition whose task an older build closed

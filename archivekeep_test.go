@@ -45,7 +45,8 @@ func TestCopyOfUnknownLengthKeepsItsHistory(t *testing.T) {
 }
 
 // SPEC I7a, through an import: the backfill left a recorded copy at 0 bytes (it was missing then); when the copy is
-// back and the transcript grows, the next import keeps the copy whole beside the new one.
+// back and the transcript grows, the next import keeps the copy whole beside the new one, which holds the whole file
+// (advise trace-258-d: a line only the lost copy held is in neither otherwise).
 func TestImportKeepsACopyTheBackfillFoundMissing(t *testing.T) {
 	f := newMutFix(t)
 	f.write(t, "k1.jsonl", mutLine(mutUser("k1", 0, "uno")))
@@ -59,7 +60,7 @@ func TestImportKeepsACopyTheBackfillFoundMissing(t *testing.T) {
 	if len(olds) != 1 || mutGunzip(t, olds[0]) != mutLine(mutUser("k1", 0, "uno")) {
 		t.Fatalf("the copy's history was not kept: %v", olds)
 	}
-	if got, want := mutGunzip(t, f.raw("k1.jsonl")), mutLine(mutUser("k2", 1, "dos")); got != want {
+	if got, want := mutGunzip(t, f.raw("k1.jsonl")), mutLine(mutUser("k1", 0, "uno"))+mutLine(mutUser("k2", 1, "dos")); got != want {
 		t.Errorf("new raw copy:\n%s\nwant\n%s", got, want)
 	}
 	if got := count(t, f.db, "select archive_bytes from source_file where path = ?", f.path("k1.jsonl")); int64(got) != mutSize(t, f.raw("k1.jsonl")) {

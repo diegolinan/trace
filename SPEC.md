@@ -243,7 +243,12 @@ folder. TRACE behaves the same with it or without it.
 - **P3.** With a `scope`, the raw copy of Claude Code's prompt log (`raw/.claude/history.jsonl.gz`) holds only the
   lines whose project is in scope, as the store does. Without a scope it is the whole file, as before. A copy made
   before this rule is left as it is. Found by a newcomer's install on 2026-11-19: the machine's whole prompt log was
-  copied into a home scoped to one folder. Test: `TestScopedPromptLogCopy`.
+  copied into a home scoped to one folder. Test: `TestScopedPromptLogCopy`. A file named `history.jsonl` the walk
+  reads as a transcript lands in that copy too, so it is filtered the same (`TestScopedHistoryNamedTranscriptFiltered`).
+  A prompt log by another name (a `-history` pointing at a `.gz` or another file) is read but not copied at all with a
+  scope (task 258, advise trace-258-f): its lines may not be filterable, and its copy would go to a transcript's place,
+  where it can collide with one and restore does not read it; its own place in `raw/` is KENT task 264. Tests:
+  `TestScopedGzipLogNotCopied`, `TestScopedCustomLogNotCopied`.
 - **P4.** The other tables' stored values reach an agent's output only as TRACE writes them, as task's do (T7, task
   161): a value it did not write (a hand edit) shows as `(cannot be read)` and a row it cannot scan as one fixed line
   (task 206). A time of an event, a session, a rule or a lesson is shown only when it is RFC 3339; a lesson or a
@@ -316,6 +321,19 @@ folder. TRACE behaves the same with it or without it.
 
 - **R1.** `trace restore` brings back the prompt log's copy (`raw/.claude/history.jsonl.gz`) with any scope,
   the default empty one included. The prompt log is never read as a transcript. Test: `TestRestorePromptLogAnyScope`.
+  The prompt log's copies set aside beside it (`history.jsonl.replaced-<time>.gz`, I7, I7b) are read as prompt logs
+  too, in a restore only, which copies nothing (any other import, `-trigger restore` with copies included, reads the
+  log alone, so nothing put beside it is copied unfiltered); a file of that name elsewhere is a transcript's copy and
+  is read as one (`TestRestoreReadsATranscriptNamedLikeASetAsideLog`); plain
+  files with exactly that name (a FIFO would block), its `history.jsonl.replaced-` part in any letter case (Windows
+  and macOS find the log however it is spelled; the walk leaves the same names out) and the time and `.gz` exactly
+  as TRACE writes them (`20261201T000000.GZ` or `20261201t000000.gz` is no such copy), oldest first and before the log itself, so a prompt the log
+  dropped after its copy was set aside comes back
+  in the order it was said; a folder it cannot list is an error, not silence. Known limit (agreed with Codex, advise
+  trace-258-b): a prompt of a lost session found only after a newer one of it was stored (a store restored by an
+  older build, mended by I7b) goes after it, since a stored prompt's `<session>#<seq>` never changes; its `ts` is
+  right. Tests: `TestOlderRestoreSetAsideReadAgain`, `TestTwinPathsRepaired`,
+  `TestRestoreReadsSetAsideLogsFirst`.
 - **R2.** `trace restore -from <dest>/<host>` rebuilds a home from a daily copy (V5). Test: `TestBackupRestore`.
 
 ## B. The start block fits Claude Code's hook limit
@@ -507,16 +525,58 @@ the project folder; nothing ran, and nothing said so.
   also when the import that sees the rewrite finds no whole line in it yet. Test:
   `TestRewriteCaughtMidLineKeepsOldRawCopy`.
 - **I7a.** A raw copy recorded with a length of 0 bytes has an unknown length: the archive_bytes backfill gives 0 to
-  a copy it could not find (a drive not plugged in, a folder moved). A later import that would append to such a copy
-  sets it aside whole, as I7 does, and starts a new copy with the new lines: the old copy is neither cut nor appended
-  to, so a copy that comes back keeps its history and a killed append cannot damage it. A copy whose presence cannot
+  a copy it could not find (a drive not plugged in, a folder moved); task 258 gives -1. The next import that copies,
+  with new lines or not, sets such a copy aside whole, as I7 does, and starts a new copy with the whole file, so a
+  line only the lost copy held is in the new one too (advise trace-258-d); the lines read before are not read again, and
+  imports without copies leave the length unknown for it. The old copy is neither cut nor appended to, so a copy that comes back keeps its history and a killed append cannot damage it. A copy whose presence cannot
   be checked (an error other than not found) fails that file's import (I8) instead of being cut. A copy never
   recorded (raw copies turned on later) is still cut back to 0, so a member half-written by a killed run is dropped as
   before. Copies set aside in the same second get `-2`, `-3` after the time, never one over another. Why: cutting to
-  the recorded 0 erased the whole archived history of a copy that was only out of reach during the backfill. Known
-  limit: `trace restore` reads only `.claude/history.jsonl.gz` as the prompt log, not a prompt log's set-aside
-  copies, whose prompts stay on disk (KENT task 172). Tests: `TestCopyOfUnknownLengthKeepsItsHistory`,
-  `TestImportKeepsACopyTheBackfillFoundMissing`, `TestSetAsideTwiceInOneSecondKeepsBoth`.
+  the recorded 0 erased the whole archived history of a copy that was only out of reach during the backfill.
+  `trace restore` reads a prompt log's set-aside copies as prompt logs too (R1; KENT task 172, done with task 258).
+  Tests: `TestCopyOfUnknownLengthKeepsItsHistory`, `TestImportKeepsACopyTheBackfillFoundMissing`,
+  `TestSetAsideTwiceInOneSecondKeepsBoth`.
+- **I7b.** A path spelled with other separators or with `.` and `..` in it is the same row (task 258, 2026-12-29):
+  every import cleans the paths it is given (`filepath.Clean`: on Windows `C:/x/./history.jsonl` is
+  `C:\x\history.jsonl`, the spelling the walks write), but not a `\\?\` path (it skips Win32 normalization) nor, off
+  Windows, a path with `..` (the kernel resolves it after following links; cleaning it could name another file; such a
+  prompt log is told from the transcripts by the file itself: a file the walk finds that is one of the import's
+  prompt logs under another name, through a link, a hard link or a `..`, is no transcript, told by the identity of
+  the handle the import opens anyway, so no row is made and nothing of it is copied unfiltered (advise
+  trace-258-g; `TestPromptLogAliasInTheWalkIsNoTranscript`); when the prompt log's identity cannot be looked up (an
+  error but not-found), no transcript is read in that import (`TestUnknownLogIdentityReadsNoTranscript`), and a file
+  whose open handle's identity cannot be looked up fails alone, neither read nor copied, nor on Windows a path from a single `/` (the mend
+  cannot tell it from a Unix store's path). Before, a `-history` spelled another way made a second row
+  that read the log from byte 0 and started its raw copy over shorter than the first row recorded; from then on the
+  first row's imports failed (I8: a copy shorter than recorded is not appended to). A store from before is mended once
+  when opened (user_version 7), relative paths included (`./history.jsonl` is now read as `history.jsonl`), but not a
+  path from `/` that is not absolute on this system (a Unix store read on Windows keeps its paths; its set-aside
+  prompt logs are told by splitting such a path at `/` only; a Windows store first opened elsewhere has its drive,
+  backslash-prefixed UNC and backslash-only relative paths split at `\` too, while a relative path mixing `/` and `\`,
+  ambiguous with a Unix name holding a `\`, uses the receiving system's separator rules, KENT task 262): a row alone under
+  another spelling takes the clean path and goes on from its offset and its copy; a row with a clean twin stays,
+  unread (its `skipped` says `another spelling of <path>`, shown by `trace stats`), and the twin's copy gets an
+  unknown length (I7a), so the next import that copies sets it aside whole and starts a new one, imports without
+  copies before it included: nothing of either is lost. A set-aside prompt log an older restore read as a
+  transcript, to its end, becomes a prompt log the next restore reads again (R1, with its known limit on order). A
+  copy cut for any other reason still fails as before. Known limit (agreed with Codex, advise trace-258-c): a relative
+  path and the absolute path of the same file (`.\history.jsonl` from `C:\work`, then `C:\work\history.jsonl`; a
+  relative `CLAUDE_CONFIG_DIR` gives a relative default) are still two rows, as before task 258, and the second can
+  start the shared raw copy over, losing what only the copy held. Making paths absolute would not mend stored relative
+  rows (the old imports' folder is unknown); the guard that keeps one row from starting over another's copy is its
+  own task (KENT task 262). It covers too, off Windows, a `-history` spelled with `..` beside its plain spelling:
+  both are kept as given, so they are two rows that share one copy. Pre-existing as well, agreed with Codex (advise
+  trace-258-e) for a later task: a Unix `-projects` root through a link and then `..` is walked by lexical joins
+  below the root the kernel opened, and a `-codex` root is joined to its `sessions` folder lexically before the walk,
+  so either can read another folder than the one named. Accepted on 2026-12-30, also pre-existing: a hard link
+  someone makes by hand in Claude's projects folder to a set-aside copy of the prompt log, or to the prompt log from
+  under `tool-results`, is read or copied as a transcript or tool result, so with a scope its raw copy keeps every
+  project's prompts and a backup sends it. Set-aside copies are told by name (as R1 reads them: the log's part in any
+  letter case) and folder, and tool results are copied without the identity check, because an identity check
+  on every file of every import is the cost task 260 took out; the fix goes with KENT task 262. Tests:
+  `TestUnknownCopySetAsideAfterAnEmptyRewrite`, `TestUnknownCopyRebuiltWhole`, `TestCleanPathKeepsExtendedPaths`, `TestDotDotThroughALinkReadsTheKernelsFile`,
+  `TestPathSpelledAnotherWayIsTheSameFile`, `TestLoneOddPathTakesTheCleanOne`, `TestRelativeOddPathTakesTheCleanOne`,
+  `TestTwinPathsRepaired`, `TestOlderRestoreSetAsideReadAgain`, `TestPromptLogsSameSecondOrder` (-10 after -2).
 - **I8.** When the import cannot write a transcript's raw copy, its session names or the rule-file texts it
   loaded, that file's import fails and keeps nothing of it, so the next run reads it again. Tests:
   `TestRawCopyFailureKeepsNothing`, `TestNameStoreFailureKeepsNothing`, `TestRuleTextStoreFailureKeepsNothing`.

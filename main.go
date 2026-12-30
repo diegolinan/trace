@@ -38,12 +38,17 @@
 package main
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -747,13 +752,15 @@ func fail(err error) {
 var reportedImport = map[string]bool{"manual": true, "restore": true, "install": true}
 
 func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger string) error {
+	projects, history, codex, archive = cleanPath(projects), cleanPath(history), cleanPath(codex), cleanPath(archive)
 	start := time.Now().UTC().Format(time.RFC3339)
 	res, err := db.Exec("insert into ingest_run(started_at, trigger) values (?, ?)", start, trigger)
 	if err != nil {
 		return err
 	}
 	runID, _ := res.LastInsertId()
-	im := &importer{db: db, archiveDir: archive, scope: scope, touched: map[string]struct{}{}, unmapped: map[string]int{},
+	// restore copies nothing; -trigger restore on an import that copies is no restore (advise trace-258-f)
+	im := &importer{db: db, archiveDir: archive, scope: scope, restore: trigger == "restore" && archive == "", touched: map[string]struct{}{}, unmapped: map[string]int{},
 		beats: newStamper(activeHome, time.Now())}
 	defer im.closeRaw()
 	files, errs := im.importClaude(projects, history, archive, scope)
@@ -782,6 +789,24 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 	return nil
 }
 
+// cleanPath is a source path as imports use and store it, so one file is one source_file row: C:/x/./h.jsonl is the
+// C:\x\h.jsonl the walks write (task 258, SPEC I7b). "" stays none. A \\?\ path skips Win32 normalization, and off
+// Windows the kernel resolves ".." after following links, so those stay as given (advise trace-258-d). On Windows a
+// path from a single / (the current drive's root) stays too: the mend cannot tell it from a Unix store's path, so
+// both keep their spelling (review 7a427e67e28d9b57).
+func cleanPath(p string) string {
+	if p == "" || strings.HasPrefix(p, `\\?\`) || dotDotKept(p) ||
+		runtime.GOOS == "windows" && strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") {
+		return p
+	}
+	return filepath.Clean(p)
+}
+
+// dotDotKept says p has a ".." that only the kernel can resolve: off Windows, after following links.
+func dotDotKept(p string) bool {
+	return runtime.GOOS != "windows" && slices.Contains(strings.Split(p, "/"), "..")
+}
+
 // importClaude reads Claude Code's transcripts in scope, keeps their full tool results, then the prompt log: after
 // the transcripts, so prompts whose session survives are not imported twice. It returns the files seen and the
 // errors, one per failed file.
@@ -808,18 +833,129 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 			errs = append(errs, shown(err))
 		}
 	}
-	errs = append(errs, im.importTranscripts(files, history)...)
-	return files, append(errs, im.importHistory(history)...)
+	logs := []string{history} // a live log is read alone: nothing beside it is copied unfiltered (review 9ba4e894c58f6d4d)
+	if history == "" {
+		logs = nil
+	} else if im.restore {
+		var err error
+		if logs, err = promptLogs(history); err != nil {
+			errs = append(errs, shown(err))
+		}
+	}
+	errs = append(errs, im.importTranscripts(files, logs)...)
+	for _, l := range logs {
+		errs = append(errs, im.importHistory(l)...)
+	}
+	return files, errs
 }
 
-// importTranscripts reads each Claude Code transcript but the prompt log, and returns one error per failed file.
-func (im *importer) importTranscripts(files []string, history string) []string {
+// promptLogs is the copies of the prompt log set aside beside it when it was read again from its start
+// (history.jsonl.replaced-<time>.gz), oldest first, then the log: restore reads them all as prompt logs, so a prompt
+// the log dropped since comes back, in the order it was said (task 258). Only plain files with exactly that name: a
+// FIFO would block the restore, and history.jsonl.replaced-x.jsonl.gz is no copy (review 9ba4e894c58f6d4d).
+func promptLogs(history string) ([]string, error) {
+	dir, base := filepath.Split(history) // the folder as spelled: Dir would clean a ".." cleanPath kept
+	list := dir
+	if list == "" {
+		list = "."
+	}
+	aside := strings.TrimSuffix(base, ".gz") + ".replaced-"
+	entries, err := os.ReadDir(list)
+	if err != nil && !os.IsNotExist(err) {
+		return []string{history}, err
+	}
+	var logs []string
+	for _, e := range entries {
+		if isAside(e.Name(), aside) && e.Type().IsRegular() {
+			logs = append(logs, dir+e.Name())
+		}
+	}
+	slices.SortFunc(logs, func(a, b string) int {
+		ta, na := asideKey(a)
+		tb, nb := asideKey(b)
+		return cmp.Or(strings.Compare(ta, tb), cmp.Compare(na, nb))
+	})
+	return append(logs, history), nil
+}
+
+var (
+	asideName = regexp.MustCompile(`(?i:\.replaced-)(\d{8}T\d{6})(?:-(\d+))?\.gz$`)
+	asideTail = regexp.MustCompile(`^\d{8}T\d{6}(?:-\d+)?\.gz$`) // what follows ".replaced-" in a copy set aside
+)
+
+// isAside tells a copy of a prompt log set aside by its name: "<log>.replaced-<time>[-n].gz", the "<log>.replaced-"
+// in any letter case, as Windows and macOS find the log however it is spelled; the rest exact, as TRACE writes it
+// (review bb706bc2299fa1cf). Restore reads such copies and the walk leaves them out alike (review 3f7cb5a0a2da7dca).
+func isAside(name, aside string) bool {
+	return len(name) > len(aside) && strings.EqualFold(name[:len(aside)], aside) && asideTail.MatchString(name[len(aside):])
+}
+
+// asideKey is when a copy was set aside, and its place among those set aside in the same second: none is the first,
+// then -2, -3 ... -10 (review 31607c9d6c36bf34).
+func asideKey(name string) (string, int) {
+	m := asideName.FindStringSubmatch(name)
+	if m == nil {
+		return "", 0
+	}
+	n := 1
+	if m[2] != "" {
+		n, _ = strconv.Atoi(m[2])
+	}
+	return m[1], n
+}
+
+// importTranscripts reads each Claude Code transcript but the prompt logs, and returns one error per failed file.
+func (im *importer) importTranscripts(files, logs []string) []string {
 	var errs []string
+	abs := func(p string) string { // a relative -history beside an absolute -projects (review eccf7d9a053f998f)
+		if a, err := filepath.Abs(p); err == nil {
+			return a
+		}
+		return filepath.Clean(p)
+	}
+	// A log by its own spelling is skipped by name, unopened; under another one (a link, a hard link, a ".." the
+	// kernel resolves) importFile tells it by the open handle's identity (errPromptLog; advise trace-258-g).
+	isLog := map[string]bool{}
+	im.logs = nil
+	for _, l := range logs {
+		if !dotDotKept(l) {
+			isLog[abs(l)] = true
+		}
+		st, err := os.Stat(l)
+		if err != nil && !os.IsNotExist(err) { // its identity unknown, the walk could copy it unfiltered under another
+			// name: no transcript is read (review trace-189c48083f8f-d84c75ffaf0a, advise trace-258-j)
+			return []string{shown(fmt.Errorf("prompt log %s: %w; no transcript read", l, err))}
+		}
+		if err == nil && st.Mode().IsRegular() {
+			if !os.SameFile(st, st) { // Windows reads the file id only now; failed, the identity is unknown (review 9aa01549e95d03b8)
+				return []string{shown(fmt.Errorf("prompt log %s: its file identity cannot be read; no transcript read", l))}
+			}
+			im.logs = append(im.logs, st)
+		}
+	}
+	var logDir os.FileInfo // where the prompt log's set-aside copies are: elsewhere that name is a transcript's copy
+	aside := ""            // their name before the time, from the log's own name (review 9297eead7914ac79)
+	if len(logs) > 0 {     // in any import: only restore reads them, none reads them as transcripts (review b3d260e994789d62)
+		dir, base := filepath.Split(logs[len(logs)-1]) // the log, last; its folder as spelled
+		logDir, _ = os.Stat(dir + ".")
+		aside = strings.TrimSuffix(base, ".gz") + ".replaced-"
+	}
+	besideLog := func(f string) bool {
+		if logDir == nil || !isAside(filepath.Base(f), aside) { // review trace-189c48083f8f-ffc35a5c412b
+			return false
+		}
+		st, err := os.Stat(filepath.Dir(f))
+		return err == nil && os.SameFile(st, logDir) // advise trace-258-f
+	}
 	for _, f := range files {
-		if filepath.Clean(f) == filepath.Clean(history) { // restore walks raw/, where the prompt log's copy sits (SPEC R1)
+		// whatever it is: a FIFO with such a name would block (review eb4dfb77173e3059)
+		if isLog[abs(f)] || besideLog(f) { // restore walks raw/, where the prompt log's copies sit (SPEC R1)
 			continue
 		}
 		err := im.importFile(f, "claude-code")
+		if errors.Is(err, errPromptLog) {
+			continue
+		}
 		if err != nil {
 			errs = append(errs, shown(err))
 			im.db.Exec("update source_file set last_error = ? where path = ?", shown(err), f)
@@ -837,6 +973,9 @@ func (im *importer) importHistory(history string) []string {
 	}
 	if st.IsDir() { // a wrong -history says so (SPEC E1)
 		return []string{history + " is a folder, not Claude Code's prompt log"}
+	}
+	if !st.Mode().IsRegular() { // a FIFO would block the import on open (review b3d260e994789d62)
+		return []string{history + " is not a plain file, not Claude Code's prompt log"}
 	}
 	if err := im.importFile(history, "prompt-log"); err != nil {
 		return []string{shown(err)}
