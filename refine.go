@@ -18,7 +18,7 @@ import (
 func unrefined(db *sql.DB, id int64) (string, error) {
 	var story, needsPoints bool
 	var criteria int
-	if err := db.QueryRow(`select level = 'story' and due is null, coalesce(kind, 'story') in ('story', 'bug', 'chore') and points is null,
+	if err := db.QueryRow(`select level = 'story' and due is null, coalesce(kind, 'story') in ('story', 'bug', 'chore') and `+noPointsSQL("points")+`,
 		(select count(*) from task_condition c where c.task_id = task.id and c.done_when is not null) from task where id = ?`, id).Scan(&story, &needsPoints, &criteria); err != nil {
 		return "", err
 	}
@@ -38,9 +38,15 @@ func unrefined(db *sql.DB, id int64) (string, error) {
 	return "not refined: " + strings.Join(lacks, "; "), nil
 }
 
+// noPointsSQL says column holds no size: null, or what a hand-edited store left that is none (text, a blob, 4), which
+// the board already shows as "points cannot be read" (task 195).
+func noPointsSQL(column string) string {
+	return `not coalesce(` + column + ` in (1, 2, 3, 5, 8, 13), 0)`
+}
+
 // unrefinedSQL is unrefined as a condition on task t, for task list -ready.
-const unrefinedSQL = `(t.level = 'story' and t.due is null and (not exists (select 1 from task_condition r where r.task_id = t.id and r.done_when is not null)
-	or (coalesce(t.kind, 'story') in ('story', 'bug', 'chore') and t.points is null)))`
+var unrefinedSQL = `(t.level = 'story' and t.due is null and (not exists (select 1 from task_condition r where r.task_id = t.id and r.done_when is not null)
+	or (coalesce(t.kind, 'story') in ('story', 'bug', 'chore') and ` + noPointsSQL("t.points") + `)))`
 
 // refine prints the new task's refinement: the open tasks most like it, what a story still lacks, and splitting at 13.
 func refine(db *sql.DB, id int64, text string, points int, w io.Writer) error {

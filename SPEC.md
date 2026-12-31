@@ -1028,6 +1028,8 @@ work really has that shape (Diego, 2026-11-17). The start block says so (test: `
 - **T33. Links between tasks.** `trace task link <a> <b> [related|blocks|duplicates]` ties two open tasks:
   - `related` (the default) is kept once per pair and shows on both: `related: task <n>` in `task list` and the start
     block, `related to task <n>` in `task show`, and `related: #<n>` in the card's detail on the board page (T24);
+    with an epic it is stored all the same, and a line says the epic holds its stories already, so the story the
+    link is about is the one to link (task 199, a user's feedback; test `TestRelatedLinkToAnEpicSaysSo`);
   - `blocks` makes b wait on a, as T5's `-after` (b gets the next condition number, once however often it is
     linked) and keeps a row whose time T34 counts as movement for both; a link that would make a loop (a already
     waits on b, directly or through others) is refused. A task depends on what it waits on and on the open tasks
@@ -1106,7 +1108,9 @@ work really has that shape (Diego, 2026-11-17). The start block says so (test: `
   - up to three open tasks sharing at least two words of five letters or more with it, most shared first, each as
     `task <n> (<tag>): "<words>"`, so the agent joins a duplicate (drop it, note the other) or notes the relation;
   - for a story, what it lacks: a criterion of done (`task then`, agreed with the user) and, for a story, bug or
-    chore, points (`task points`, compared with `trace task sizes`, T15);
+    chore, points (`task points`, compared with `trace task sizes`, T15); points a hand-edited store holds that are
+    no size (text, a blob, 4: "points cannot be read" on the board) count as none (task 195, test
+    `TestUnreadablePointsAreNoPoints`);
   - at 13 points, splitting it into smaller stories under the same epic.
 
   Nothing applies, nothing is printed. A story lacking either is **not refined**: `task list` and the start block add
@@ -2644,7 +2648,11 @@ below stay silent when everything works, make no model call, and add no store ro
 - **Y2e. Every hook run is timed.** Each run in scope (a hook out of scope, or refused on another store with no `-archive` (I8b), leaves no line; an event TRACE does not listen to is written as unknown) appends one JSON line to `<home>/health/hooktimes.jsonl`: `ts`, `event`,
   `ms` (the whole run, in TRACE's own process), `out_chars` (what it printed), `error`, and `steps_ms`: opening the
   store (`open`), the prompt and tool parts (`tasks`, `checks`, `net`, `recall`, `card`, `back`) and the output-size
-  row (`out_row`). Numbers only: no text, session, folder or project. Past 4 MB the file starts over and the old one
+  row (`out_row`). `out_chars` and `error` are always there, 0 and false included. A run that panics still leaves its
+  line, with `error` true and `out_chars` counting what reached stdout before the panic, written even if its heartbeat
+  write panics too (task 196, advise trace-196; test `TestHookTimeLineForAPanicAndASilentRun`); output that cannot be
+  written makes the run an error. Known gap, older than 196 (advise trace-196b): on Unix a host that closed the hook's
+  stdout before the write kills it by SIGPIPE, with no timing line and an unfinished heartbeat. Numbers only: no text, session, folder or project. Past 4 MB the file starts over and the old one
   is kept as `hooktimes.1.jsonl`; a file that cannot be written loses the line, never the hook. Rotation is best effort: two hooks rotating at once can lose the kept file, timing history only (Codex review d5f50f0d, agreed 2026-12-19: no lock on the hook path for that). Why: Claude Code
   records a hook's duration only when it printed something, so the runs that print nothing, most tool calls, were
   never measured (task 167, agreed with Codex on 2026-12-18, then approved by Diego). The time to start the process is

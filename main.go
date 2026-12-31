@@ -366,6 +366,7 @@ func runHook(o opts) {
 		return
 	}
 	var in hookInput
+	var printed string // what reached stdout, for a run that panics after printing (advise trace-196)
 	start := time.Now()
 	failOpen(func() {
 		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
@@ -378,15 +379,19 @@ func runHook(o opts) {
 		beat, wrote := beatBefore(o.home, in, o.host, o.projects, time.Now())
 		var out strings.Builder
 		err := hook(in, os.Args[2:], o.dbPath, o.host, o.projects, run, &out)
-		os.Stdout.WriteString(out.String())
-		timed("out_row", func() string { logHookOut(o.dbPath, in, out.String()); return "" })
+		n, werr := os.Stdout.WriteString(out.String())
+		printed = out.String()[:n]
+		timed("out_row", func() string { logHookOut(o.dbPath, in, printed); return "" })
 		h := holdTurn{}
 		held := errors.As(err, &h)
 		if held {
 			err = nil // A8's hold is no error
 		}
+		if werr != nil { // the agent got part of its output or none: not a healthy run (review 4d158df5930516f3)
+			err = errors.Join(err, fmt.Errorf("writing the output: %w", werr))
+		}
 		beatAfter(o.home, in, o.host, o.projects, beat, wrote, err, time.Now())
-		logHookTime(o.home, in, o.host, o.projects, start, out.String(), err != nil) // SPEC Y2e
+		logHookTime(o.home, in, o.host, o.projects, start, printed, err != nil) // SPEC Y2e: what reached the agent
 		if held {
 			fmt.Fprintln(os.Stderr, h.reason)
 			os.Exit(2) // the one exit 2 a hook gives: a Claude Code Stop that keeps the turn going (SPEC A8)
@@ -394,7 +399,10 @@ func runHook(o opts) {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "trace hook:", shown(err))
 		}
-	}, func(err error) { beatFailed(o.home, in, o.host, o.projects, err, time.Now()) })
+	}, func(err error) {
+		defer logHookTime(o.home, in, o.host, o.projects, start, printed, true) // even if the heartbeat panics (SPEC Y2e)
+		beatFailed(o.home, in, o.host, o.projects, err, time.Now())
+	})
 }
 
 // logHookOut records how many characters a hook call wrote to the agent (SPEC K2); a call that wrote nothing logs

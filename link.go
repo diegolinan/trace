@@ -75,8 +75,23 @@ func taskLink(db *sql.DB, args []string, w io.Writer) error {
 			if _, err := db.Exec(`insert or ignore into task_link(a, b, kind, created_at, session_id) values (?, ?, 'related', ?, nullif(?, ''))`, a, b, now, session); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintf(w, "task %d and task %d: related\n", a, b)
-			return err
+			if _, err := fmt.Fprintf(w, "task %d and task %d: related\n", a, b); err != nil {
+				return err
+			}
+			// stored all the same: only a word that an epic is the wrong end (task 199)
+			rows, err := db.Query(`select id from task where id in (?, ?) and level = 'epic' order by id`, a, b)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var epic int64
+				if err := rows.Scan(&epic); err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "task %d is an epic: it holds its stories already (task under); link the story this is about instead\n", epic)
+			}
+			return rows.Err()
 		}
 		if _, err := db.Exec(`insert or ignore into task_link(a, b, kind, created_at, session_id) values (?, ?, 'duplicates', ?, nullif(?, ''))`, a, b, now, session); err != nil {
 			return err

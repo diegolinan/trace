@@ -37,8 +37,8 @@ type hookTiming struct {
 	TS    string             `json:"ts"`
 	Event string             `json:"event"`
 	MS    float64            `json:"ms"`
-	Out   int                `json:"out_chars,omitempty"`
-	Err   bool               `json:"error,omitempty"`
+	Out   int                `json:"out_chars"` // always there, 0 and false included (task 196)
+	Err   bool               `json:"error"`
 	Steps map[string]float64 `json:"steps_ms,omitempty"`
 }
 
