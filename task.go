@@ -40,12 +40,37 @@ func cmdTask(o opts) error {
 	if err := importNow(o.dbPath, o.importFn("task")); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: import before task failed, using what is stored:", shown(err))
 	}
-	db, err := openDB(o.dbPath)
+	db, err := o.open(openDB)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	return run(db, o, t)
+}
+
+// boardNotTheStore refuses a board.html that is a link, or that is the store or its -wal or -shm (a store named
+// board.html, a hard link): the board's write would cut it (task 277, reviews c44e35fa13934e09, 53833841c41cc4ce).
+// Any other file there is written over as before 277 (task 281).
+func boardNotTheStore(out, db string) error {
+	fi, err := os.Lstat(out)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a link: the board is not written through it; nothing written", out)
+	}
+	if real, err := filepath.EvalSymlinks(db); err == nil {
+		db = real // SQLite's -wal and -shm sit beside the file -db names through a link (review 23bbb2e0757607d2)
+	}
+	for _, p := range []string{db, db + "-wal", db + "-shm"} {
+		if s, err := os.Stat(p); err == nil && os.SameFile(fi, s) {
+			return fmt.Errorf("%s is the store's own %s: nothing written", out, filepath.Base(p))
+		}
+	}
+	return nil
 }
 
 // taskCommand is one task subcommand, given the store, the command's settings and the task its flags describe.
@@ -56,7 +81,11 @@ var taskCommands = map[string]taskCommand{
 	"add":  func(db *sql.DB, o opts, t newTask) error { return taskAddWake(db, o.dbPath, t) },
 	"list": func(db *sql.DB, o opts, t newTask) error { return taskList(db, os.Stdout, o.args[1:], listFilter(o.text, o.ready)) },
 	"board": func(db *sql.DB, o opts, t newTask) error {
-		return taskBoard(db, filepath.Join(filepath.Dir(o.dbPath), "board.html"), os.Stdout)
+		out := filepath.Join(filepath.Dir(o.dbPath), "board.html")
+		if err := boardNotTheStore(out, o.dbPath); err != nil {
+			return err
+		}
+		return taskBoard(db, out, os.Stdout)
 	},
 	"told":   func(db *sql.DB, o opts, t newTask) error { return taskTold(db, o.args, os.Stdout) },
 	"met": func(db *sql.DB, o opts, t newTask) error { // one write: no close or other meeting between read and update

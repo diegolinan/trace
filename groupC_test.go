@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,7 +93,7 @@ func TestImportOnceRetriesEveryHalfSecond(t *testing.T) {
 	}
 	defer held.Close()
 	start := time.Now()
-	if err := importOnce(path, 700*time.Millisecond, nil); err != nil {
+	if err := importOnce(path, 700*time.Millisecond, func(*sql.DB) error { return nil }); err != nil { // nil imports nothing at once (task 277)
 		t.Fatal(err)
 	}
 	if d := time.Since(start); d < 900*time.Millisecond {

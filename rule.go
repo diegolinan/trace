@@ -57,7 +57,7 @@ func cmdRecords(o opts) error {
 	if err := quietSkip(imported); err != nil {
 		fmt.Fprintf(os.Stderr, "trace: import before %s failed, using what is stored: %s\n", o.cmd, shown(err))
 	}
-	db, err := openDB(o.dbPath)
+	db, err := o.open(openDB)
 	if err != nil {
 		return err
 	}

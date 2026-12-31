@@ -203,7 +203,7 @@ func TestTaskToldCommand(t *testing.T) {
 	db, dbPath := shStore(t)
 	db.Close()
 	root := t.TempDir()
-	if out, errOut, code := runTrace(t, root, "", nil, "task", "told", "-db", dbPath, "1"); code != 0 || out != "task 1: told\n" {
+	if out, errOut, code := runTrace(t, root, "", nil, "task", "told", "-db", dbPath, "-archive=", "1"); code != 0 || out != "task 1: told\n" {
 		t.Fatalf("task told: exit %d, %q %q", code, out, errOut)
 	}
 	b, _ := json.Marshal(map[string]any{"hook_event_name": "Stop", "session_id": "s1", "cwd": filepath.Dir(dbPath)})

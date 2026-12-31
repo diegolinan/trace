@@ -699,7 +699,13 @@ the project folder; nothing ran, and nothing said so.
   daea4015e66cde37) never writes raw copies unless
   `-archive` is given (since task 267, 2026-12-30; Diego's decision #201). Without it, `search`, `show`, `resume`,
   `task`, `rule` and a hook read what that store holds and import nothing, `install` makes no first import, and a hook
-  starts no detached import (Codex, review 34f73e5bb55c7320); `import` and `restore` refuse, naming `-archive`, before
+  starts no detached import (Codex, review 34f73e5bb55c7320); a hook still opens it for writing (its foreground import
+  at SessionStart, `hook_out`, Stop's hold count: task 280). Since task 277 those five commands open it read-only as it is:
+  no lock file, no migration or mend, so `search`, `show`, `resume`, `task` and `rule` change not a byte of it (SQLite
+  may make its own `-wal` and `-shm` beside it) and a write there (`task add`) is refused; a `-db` not there errors and
+  makes nothing; one lacking a table, a column or a one-time mend of this TRACE's schema is refused as it is ("not a
+  store this TRACE reads as it is": an older TRACE's, or not TRACE's). Tests: `TestOtherStoreIsReadAsItIs`. `import`
+  and `restore` refuse, naming `-archive`, before
   anything is read, written or sent. `-archive <folder>` puts the copies there; `-archive ""` imports with no raw copies
   (a restore that brings raw copies needs a folder). `backup` of another store (`-check` and `-adopt` too) is refused
   whatever `-archive` says, and its hook wakes no backup (since task 278): it would share the home's `backup.json`,
@@ -1165,7 +1171,10 @@ Diego's objection: it made git a dependency only to jog the agent's memory.
 
 - **T24. The board as a page.** `trace task board` writes `board.html` beside the store and opens it in the
   browser. It is a snapshot: run it again to refresh. There is no server and no network, and nothing else leaves the
-  store.
+  store. A `board.html` that is a link, or the same file as the store or its `-wal` or `-shm` (beside the file `-db`
+  names through any link), is refused, nothing written (task 277); any other file of that name is written over (task
+  281). Known limit: replacing `board.html` with a link or hard link to the store or its sidecars while the command
+  runs can still truncate the target (advise trace-277d).
   - **It reads as a snapshot:** the header gives the time it was made, with its offset, and says changes are made from
     TRACE. Nothing on the page looks editable: no drag handles, create buttons or checkboxes.
   - **Layout:** one grid of four columns by state, with no row per epic: to do, waiting (an unmet `-needs` or `-after`,

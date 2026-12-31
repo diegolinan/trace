@@ -301,6 +301,15 @@ func samePath(given, home string) bool {
 // and refuses import, backup and restore, so no raw folder is ever guessed for it (SPEC I8b, task 267).
 func (o opts) rawUnchosen() bool { return o.otherStore && !o.given["archive"] }
 
+// open opens this run's store with own (openDB, openReadOnly); another store with no -archive is opened read-only as it
+// is, so search, show, resume, task and rule change not a byte of it and a write is refused by SQLite (task 277).
+func (o opts) open(own func(string) (*sql.DB, error)) (*sql.DB, error) {
+	if o.rawUnchosen() {
+		return openOtherStore(o.dbPath)
+	}
+	return own(o.dbPath)
+}
+
 // needArchive refuses a command that would write or send raw copies of another store when -archive was not given.
 func (o opts) needArchive() error {
 	if !o.rawUnchosen() {
@@ -317,7 +326,7 @@ func (o opts) needArchive() error {
 // -archive, whose search, show, task, rule and resume read what is stored (SPEC I8b).
 func (o opts) importFn(trigger string) func(*sql.DB) error {
 	if o.rawUnchosen() {
-		return func(*sql.DB) error { return nil }
+		return nil // importLocked then opens nothing: no lock file, no migration (task 277)
 	}
 	return func(db *sql.DB) error {
 		return runImport(db, o.projects, o.history, o.codexDir, o.archive, o.scope, trigger)
@@ -354,7 +363,12 @@ func runHook(o opts) {
 	var in hookInput
 	start := time.Now()
 	failOpen(func() {
-		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
+		run := func(db *sql.DB, trigger string) error {
+			if f := o.importFn(trigger); f != nil {
+				return f(db)
+			}
+			return nil
+		}
 		if o.rawUnchosen() { // its detached import would be refused (SPEC I8b)
 			was := spawnImport
 			spawnImport = func([]string, string) error { return nil }
@@ -529,7 +543,7 @@ func cmdResume(o opts) error {
 	}
 	cwd, _ := os.Getwd()
 	role := roleFor(cwd, projectRole(cwd))
-	db, err := openReadOnly(o.dbPath)
+	db, err := o.open(openReadOnly)
 	if err != nil {
 		return err
 	}
@@ -628,7 +642,7 @@ func cmdSearch(o opts) error {
 	if err := importNow(o.dbPath, o.importFn("search")); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: import before search failed, searching what is stored:", shown(err))
 	}
-	db, err := openReadOnly(o.dbPath)
+	db, err := o.open(openReadOnly)
 	if err != nil {
 		return err
 	}
@@ -645,7 +659,7 @@ func cmdShow(o opts) error {
 	if err := importNow(o.dbPath, o.importFn("show")); err != nil {
 		fmt.Fprintln(os.Stderr, "trace: import before show failed, showing what is stored:", shown(err))
 	}
-	db, err := openReadOnly(o.dbPath)
+	db, err := o.open(openReadOnly)
 	if err != nil {
 		return err
 	}
@@ -772,6 +786,9 @@ func waitLock(path string, wait time.Duration) (*os.File, error) {
 }
 
 func importLocked(dbPath string, lockFn func(string) (*os.File, error), run func(*sql.DB) error) error {
+	if run == nil { // another store with no -archive: nothing to import, nothing opened (SPEC I8b)
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return err
 	}

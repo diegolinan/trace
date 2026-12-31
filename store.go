@@ -813,6 +813,104 @@ func openReadOnly(path string) (*sql.DB, error) {
 		func(c *sqlite3.Conn) error { return fts5.Register(c) })
 }
 
+// openOtherStore opens another store read-only, as it is (SPEC I8b, task 277): one not there errors and nothing is
+// made; one missing a table, a column or a one-time mend this TRACE has is refused, never brought up to date.
+// SQLite's own -wal and -shm may appear beside it (sqlite.org/wal.html#read_only_databases); never immutable=1, which
+// skips locking on a store a live process may write (advise trace-277).
+func openOtherStore(path string) (*sql.DB, error) {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := schemaAsCurrent(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s is not a store this TRACE reads as it is (%v): an older TRACE's, or not a TRACE store; open it with the TRACE that made it, or import it with -archive to bring it up to date; nothing done", path, err)
+	}
+	return db, nil
+}
+
+// schemaAsCurrent says what db lacks of the schema a new store has now: a table, a column, or the one-time mends
+// (user_version). More is fine: a newer TRACE's.
+func schemaAsCurrent(db *sql.DB) error {
+	fresh, err := driver.Open("file::memory:", func(c *sqlite3.Conn) error { return fts5.Register(c) })
+	if err != nil {
+		return err
+	}
+	defer fresh.Close()
+	fresh.SetMaxOpenConns(1) // one in-memory database, not one per connection
+	if err := migrate(fresh); err != nil {
+		return err
+	}
+	want, err := columnsOf(fresh)
+	if err != nil {
+		return err
+	}
+	have, err := columnsOf(db)
+	if err != nil {
+		return err
+	}
+	for table, cols := range want {
+		for col := range cols {
+			if _, ok := have[table]; !ok {
+				return fmt.Errorf("no table %s", table)
+			}
+			if !have[table][col] {
+				return fmt.Errorf("no column %s.%s", table, col)
+			}
+		}
+	}
+	var v, w int
+	if err := fresh.QueryRow("pragma user_version").Scan(&w); err != nil {
+		return err
+	}
+	if err := db.QueryRow("pragma user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v < w {
+		return fmt.Errorf("version %d, not %d", v, w)
+	}
+	return nil
+}
+
+// columnsOf is every table of db with its columns' names.
+func columnsOf(db *sql.DB) (map[string]map[string]bool, error) {
+	rows, err := db.Query("select name from sqlite_master where type = 'table'")
+	if err != nil {
+		return nil, err
+	}
+	var tables []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		tables = append(tables, n)
+	}
+	rows.Close() // before the next queries: one connection
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	m := map[string]map[string]bool{}
+	for _, t := range tables {
+		cols, err := db.Query("select name from pragma_table_info(?)", t)
+		if err != nil {
+			return nil, err
+		}
+		m[t] = map[string]bool{}
+		for cols.Next() {
+			var c string
+			if err := cols.Scan(&c); err != nil {
+				cols.Close()
+				return nil, err
+			}
+			m[t][c] = true
+		}
+		cols.Close()
+	}
+	return m, nil
+}
+
 // openBrief opens an existing store for one short write, waiting at most a second for its lock and migrating nothing:
 // the stop hook must never hold up the host's turn (SPEC A8).
 func openBrief(path string) (*sql.DB, error) {

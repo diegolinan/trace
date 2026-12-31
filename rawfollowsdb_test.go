@@ -23,8 +23,12 @@ func TestOtherStoreImportsNothingUnasked(t *testing.T) {
 	}
 	other := filepath.Join(root, "other", "trace.db")
 	os.MkdirAll(filepath.Dir(other), 0o755)
-	if out := tkTrace(t, root, "search", "-db", other, "second"); strings.Contains(out, "second words") {
-		t.Errorf("a search of another store imported:\n%s", out)
+	// no store there: the search errors (task 277) and imports nothing
+	if out, _, code := runTrace(t, root, "", nil, "search", "-db", other, "second"); code == 0 || strings.Contains(out, "second") {
+		t.Errorf("a search of a store not there: exit %d\n%s", code, out)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Errorf("a search made the store: %v", err) // review c44e35fa13934e09
 	}
 	_, errOut, code := runTrace(t, root, "", nil, "import", "-db", other)
 	if code == 0 || !strings.Contains(errOut, "-archive") {
