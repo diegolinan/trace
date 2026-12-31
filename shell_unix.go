@@ -35,3 +35,10 @@ func consoleIn(f *os.File) bool {
 	_, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
 	return err == nil
 }
+
+// endedByStop says the check died by SIGKILL, the signal Cancel sends, and not by an exit or crash of its own (task
+// 163); it cannot tell who sent that SIGKILL (advise trace-163e).
+func endedByStop(ps *os.ProcessState) bool {
+	ws, ok := ps.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
+}

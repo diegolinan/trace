@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -44,5 +45,14 @@ func TestChecksShareOneLimit(t *testing.T) {
 	}
 	if !strings.Contains(got, `"first" failed`) || !strings.Contains(got, `"second" was not run`) {
 		t.Errorf("report:\n%s", got)
+	}
+}
+
+// Review 43f36a0f9052a3db: a check the limit leaves no time to start is cut, not failed.
+func TestCheckWithNoTimeLeftIsCut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	if _, err := runShell(ctx, t.TempDir(), "exit 0"); !errors.Is(err, errCheckCut) {
+		t.Errorf("a check with no time left: %v", err)
 	}
 }

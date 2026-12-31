@@ -68,3 +68,7 @@ func consoleIn(f *os.File) bool {
 	var mode uint32
 	return windows.GetConsoleMode(windows.Handle(f.Fd()), &mode) == nil
 }
+
+// endedByStop says the check ended by Cancel's kill: on Windows a kill is an exit code like any other, so a Cancel
+// that succeeded (the tree was still running) is taken as the end (task 163).
+func endedByStop(*os.ProcessState) bool { return true }

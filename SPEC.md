@@ -1134,6 +1134,9 @@ work really has that shape (Diego, 2026-11-17). The start block says so (test: `
   `refine task <n> now:` with what applies:
   - up to three open tasks sharing at least two words of five letters or more with it, most shared first, each as
     `task <n> (<tag>): "<words>"`, so the agent joins a duplicate (drop it, note the other) or notes the relation;
+    a word held by more than 10% of the other open tasks does not count, so "tarea" or "retomar" make nothing
+    alike, except a word only one other task holds, which always counts so a small board still matches (task 198,
+    user feedback; advise trace-198; test `TestCommonBoardWordsMakeNoTaskAlike`);
   - for a story, what it lacks: a criterion of done (`task then`, agreed with the user) and, for a story, bug or
     chore, points (`task points`, compared with `trace task sizes`, T15); points a hand-edited store holds that are
     no size (text, a blob, 4: "points cannot be read" on the board) count as none (task 195, test
@@ -1773,7 +1776,12 @@ An agent that finds out by testing something about the tools, the machine or the
 - **C2.** The checks of one tool call share one 45-second limit, under the hook's 60. When it runs out, the
   running check is stopped with every process it started, and the hook returns within a few seconds of the limit.
   Checks still waiting are reported as not run. Tests: `TestChecksShareOneLimit`, and on Unix
-  `TestCheckKillsWhatItStarted`, which checks that a child the check started is gone.
+  `TestCheckKillsWhatItStarted`, which checks that a child the check started is gone. A check is cut only when the
+  limit stopped it: one that ended on its own before the limit, even while a child it left holds its output past it,
+  has its own exit (task 163; on Unix `TestCheckThatFailedBeforeTheLimitBlocks`). An exit 0 passes even when such a
+  child holds the output; a check the limit leaves no time to start is cut; one that cannot start for another reason
+  fails. Limit: on Unix, if the shell dies by SIGKILL while the limit's stop races the wait and the group kill
+  succeeds, the check is taken as cut, whoever sent the signal (advise trace-163e).
 - **C3.** A check with `"before": true` runs before the tool call it matches instead of after it, on Claude Code's
   PreToolUse. A non-zero exit stops the call: the tool does not run, and the agent gets the check's name and output
   as the reason. A check that does not compile, or that the limit cuts, lets the call through and says so (a hook

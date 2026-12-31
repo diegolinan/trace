@@ -13,7 +13,8 @@ func TestStoryIsRefinedBeforeItStarts(t *testing.T) {
 	root := tkRoot(t, mutLines(mutUser("u1", 0, "anotá todo esto")))
 	tkTrace(t, root, "task", "add", "-text", "Board", "-level", "epic")
 	tkTrace(t, root, "task", "add", "-text", "rewrite the board page cards", "-level", "story", "-under", "1")
-	out := tkTrace(t, root, "task", "add", "-text", "rewrite the board page header", "-level", "story", "-under", "1")
+	// "board" is in the epic too, so on this 2-task board it says nothing (task 198); "rewrite" and "cards" do
+	out := tkTrace(t, root, "task", "add", "-text", "rewrite the cards header", "-level", "story", "-under", "1")
 	for _, want := range []string{"task 3 added", "refine", `task 2 (story, in epic 1): "rewrite the board page cards"`, "criterion", "task then 3", "task points 3", "task sizes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("task add lacks %q:\n%s", want, out)

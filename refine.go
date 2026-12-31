@@ -74,7 +74,8 @@ func refine(db *sql.DB, id int64, text string, points int, w io.Writer) error {
 	return nil
 }
 
-// likeOpen is up to three open tasks sharing at least two words of five letters or more with text, most shared first.
+// likeOpen is up to three open tasks sharing at least two words of five letters or more with text, most shared first;
+// a word held by more than 10% of the other open tasks (and by more than one) does not count.
 // shortcut: plain shared words, no stemming or synonyms; use the search index if agents still add duplicates.
 func likeOpen(db *sql.DB, id int64, text string) ([]string, error) {
 	mine := words(text)
@@ -90,7 +91,12 @@ func likeOpen(db *sql.DB, id int64, text string) ([]string, error) {
 		n    int
 		line string
 	}
-	var hits []hit
+	type open struct {
+		line  string
+		words map[string]bool
+	}
+	var all []open
+	df := map[string]int{} // how many of the other open tasks hold each word
 	for rows.Next() {
 		var other int64
 		var words2 string
@@ -98,18 +104,29 @@ func likeOpen(db *sql.DB, id int64, text string) ([]string, error) {
 		if rows.Scan(append([]any{&other, &words2}, g.dest()...)...) != nil {
 			continue // a task that cannot be read is no match; never its value
 		}
+		o := open{fmt.Sprintf("%s: %q", tagged(other, g.String()), clip(words2, 80)), words(words2)}
+		for w := range o.words {
+			df[w]++
+		}
+		all = append(all, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// a word in more than 10% of them says nothing (task 198); one only one other task holds always counts, so a
+	// small board still matches
+	most := max(1, len(all)/10)
+	var hits []hit
+	for _, o := range all {
 		n := 0
-		for w := range words(words2) {
-			if mine[w] {
+		for w := range o.words {
+			if mine[w] && df[w] <= most {
 				n++
 			}
 		}
 		if n >= 2 {
-			hits = append(hits, hit{n, fmt.Sprintf("%s: %q", tagged(other, g.String()), clip(words2, 80))})
+			hits = append(hits, hit{n, o.line})
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].n > hits[j].n })
 	var out []string

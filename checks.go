@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -121,7 +122,7 @@ func checkFindings(store *lazyStore, in hookInput, cs []check, shell shellFunc) 
 func runCheck(ctx context.Context, rows bool, in hookInput, c check, target string, shell shellFunc) (failure string, cut bool, run []any) {
 	text, err := shell(ctx, in.Cwd, c.Run, "TRACE_TOOL="+in.ToolName, "TRACE_TARGET="+target) // SPEC C4
 	// taken first: redacting a long output must not turn a failure into a cut
-	cut = err != nil && c.Before && ctx.Err() != nil
+	cut = c.Before && errors.Is(err, errCheckCut)
 	if rows { // redacted first: a cut can halve a secret
 		run = []any{time.Now().UTC().Format(time.RFC3339), in.SessionID, c.Name, in.ToolName, redacted(target), err == nil, clip(redacted(text), 4000)}
 	}
@@ -186,14 +187,36 @@ func checkFailure(c check, tool string, err error, text string) string {
 
 // runShell runs one check command in dir with the platform's shell, until ctx ends. Then shellCommand's Cancel
 // ends every process the command started; WaitDelay stops the wait for a pipe a stray child still holds.
+// A check the limit stopped returns errCheckCut; one that ended on its own before it does not, even if a child it left
+// holds the output past the limit (task 163): Go calls Cancel only when ctx ends before it has seen the process end.
+// Limit (advise trace-163e): a shell that dies by SIGKILL as Cancel races Wait is taken as cut, whoever sent it.
 func runShell(ctx context.Context, dir, command string, env ...string) (string, error) {
 	cmd := shellCommand(ctx, command)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	cmd.WaitDelay = 2 * time.Second
+	var stopped atomic.Bool
+	stop := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := stop()
+		stopped.Store(err == nil) // an error: it had ended already
+		return err
+	}
 	b, err := cmd.CombinedOutput()
+	ps := cmd.ProcessState
+	switch {
+	case ps == nil && ctx.Err() != nil && errors.Is(err, ctx.Err()): // the limit ran out before it started (review 43f36a0f9052a3db); another start error stays (16efab832668a0cc)
+		err = fmt.Errorf("%w (%v)", errCheckCut, err)
+	case stopped.Load() && (ps == nil || endedByStop(ps)): // and not an exit of its own that won the race
+		err = fmt.Errorf("%w (%v)", errCheckCut, err)
+	case ps != nil && ps.Success():
+		err = nil // it passed; a child it left held the output, or the limit came after its exit (review 3f1021bd1c74bd6e)
+	}
 	return string(b), err
 }
+
+// errCheckCut is a check the limit stopped: no verdict.
+var errCheckCut = errors.New("stopped by the limit")
 
 // anyCheckApplies says whether a check would run (or report itself misconfigured) for this tool call, so the common
 // call opens no database and starts no process.
