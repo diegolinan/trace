@@ -256,7 +256,7 @@ func TestStartBlockShowsOpenTasks(t *testing.T) {
 		"and 1 more (" + cmdLine(shellPath(mustExe(t)), "", "task list", "") + ")",
 		"When Ana asks to be reminded of something or to note it for later, run " + cmdLine(shellPath(mustExe(t)), "", "task add", ` -text "<what>" [-at "YYYY-MM-DD HH:MM"]`) +
 			". Add -self to a task you add on your own, that Ana did not ask for.",
-		"Close a task only after asking Ana: " + cmdLine(shellPath(mustExe(t)), "", "task done", " <id>") + " or " + cmdLine(shellPath(mustExe(t)), "", "task drop", " <id>") + ".",
+		"Close a task as this project's rules on closing tasks say; where they say nothing, only after asking Ana: " + cmdLine(shellPath(mustExe(t)), "", "task done", " <id>") + " or " + cmdLine(shellPath(mustExe(t)), "", "task drop", " <id>") + ".",
 	} {
 		if !strings.Contains(sec, want) {
 			t.Errorf("the section lacks %q:\n%s", want, sec)

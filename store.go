@@ -166,6 +166,10 @@ create table if not exists task (
   announced_at text
 );
 -- The sessions the prompt hook named each fired, untold task in, so it names it once per session (SPEC A7).
+-- The local days stopped tasks were brought up on, one row each, taken by the day's first session (SPEC T34a).
+create table if not exists raise_day (
+  day text primary key
+);
 create table if not exists task_named (
   task_id integer not null,
   session_id text not null,
@@ -595,6 +599,7 @@ func addColumns(db *sql.DB) error {
 		{"alter table task add column rank integer", fillWith("update task set rank = id")}, // the order among siblings (T17); before it, oldest first
 		{"alter table task add column sprint_id integer", nil}, // the sprint a story is in (T18)
 		{"alter table task add column every text", nil},   // the interval a repeating task comes back at: day, week, <n>d, <n>h (T32)
+		{"alter table task add column raised_at text", nil}, // last brought up to the user as stopped (T34a); no movement
 		{"alter table rule add column reading text", nil}, // the agent's reading of a short answer (D1b)
 		{"alter table rule add column about text", nil},   // the files or commands a record is about, a regexp (D11)
 		// An answer's format: 1, a field's further lines indented (task 219); null, stored before the mark, its question

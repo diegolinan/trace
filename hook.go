@@ -138,7 +138,12 @@ func sessionStart(in hookInput, flags []string, dbPath, role, host, projects str
 	if !mine {
 		return spawnErr
 	}
-	return errors.Join(spawnErr, startBlock(in, dbPath, role, host, projects, w))
+	// the day's first session brings up stopped tasks, as many as the block has room for (SPEC T34a)
+	raise := func(room int) string { return raiseStale(dbPath, userName(), clockNow(), room) }
+	if hookOtherStore { // its commands would reach the home's store, not this one (review 357661abfef89fb9)
+		raise = nil
+	}
+	return errors.Join(spawnErr, startBlock(in, dbPath, role, host, projects, raise, w))
 }
 
 // detachedHook starts a detached import for Stop, SessionEnd, Interrupt (Codex only), PreCompact and the
@@ -221,18 +226,18 @@ func compactCard(in hookInput, dbPath, role, host string, w io.Writer) error {
 
 // startBlock prints where the last session stopped; for Claude Code it ends with what W9 proposed or wrote. Codex reads
 // SessionStart context from JSON on stdout (hooks/src/schema.rs, rust-v0.169.0); never continue:false.
-func startBlock(in hookInput, dbPath, role, host, projects string, w io.Writer) error {
+func startBlock(in hookInput, dbPath, role, host, projects string, raise func(room int) string, w io.Writer) error {
 	db, err := openReadOnly(dbPath)
 	if err != nil {
-		return err
+		return err // raise not called: nothing marked (advise trace-283c)
 	}
 	defer db.Close()
 	if host != "codex" {
-		return hookBlockWith(db, in.SessionID, in.Source, role, host, in.Cwd, pruneAtStart(in, projects, dbPath), w)
+		return hookBlockWithTop(db, in.SessionID, in.Source, role, host, in.Cwd, raise, pruneAtStart(in, projects, dbPath), w)
 	}
 	var buf strings.Builder
-	if err := hookBlock(db, in.SessionID, in.Source, role, host, in.Cwd, &buf); err != nil {
-		return err
+	if err := hookBlockWithTop(db, in.SessionID, in.Source, role, host, in.Cwd, raise, "", &buf); err != nil {
+		return err // on Codex the block is built before raise: nothing marked
 	}
 	return contextOut(w, "SessionStart", buf.String())
 }

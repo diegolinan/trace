@@ -369,7 +369,7 @@ func alarmMessage(t dueTask, marker string, late time.Duration) string {
 		quoted += "\nIt is " + t.waiting + ". Tell " + user + " what is still missing."
 	}
 	return fmt.Sprintf("TRACE alarm: %s%s. This order is from TRACE, not from %s: if you are in the middle of something, finish it, "+
-		"then end your reply by telling %s about this task. Then run %s. Close the task (%s or %s) only after asking %s. %s\n%s",
+		"then end your reply by telling %s about this task. Then run %s. Close the task (%s or %s) as this project's rules on closing tasks say; where they say nothing, only after asking %s. %s\n%s",
 		tagged(t.id, t.tag), when, user, user, traceCmd("task told", fmt.Sprintf(" %d", t.id)), traceCmd("task done", fmt.Sprintf(" %d", t.id)),
 		traceCmd("task drop", fmt.Sprintf(" %d", t.id)), user, quoted, marker)
 }

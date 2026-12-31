@@ -359,7 +359,12 @@ var commands = map[string]func(opts) error{
 // runHook answers a host hook. Fail open: a hook error must never block or fail the host's turn.
 // The heartbeat is written before the hook runs, so the import it starts sees the request, and after, where its error
 // is visible (SPEC Y1).
+// hookOtherStore is runHook's o.otherStore for sessionStart: stopped tasks are not brought up from another store.
+var hookOtherStore bool
+
 func runHook(o opts) {
+	hookOtherStore = o.otherStore
+	defer func() { hookOtherStore = false }()
 	// another store with no -archive: the hook opens nothing and writes no heartbeat or timing line (SPEC I8b, task 280)
 	if err := o.needArchive(); err != nil {
 		fmt.Fprintln(os.Stderr, "trace hook:", err)
@@ -381,6 +386,9 @@ func runHook(o opts) {
 		err := hook(in, os.Args[2:], o.dbPath, o.host, o.projects, run, &out)
 		n, werr := os.Stdout.WriteString(out.String())
 		printed = out.String()[:n]
+		if werr != nil {
+			unraise() // all or part of it did not leave: the stopped tasks come up again rather than be lost (SPEC T34a)
+		}
 		timed("out_row", func() string { logHookOut(o.dbPath, in, printed); return "" })
 		h := holdTurn{}
 		held := errors.As(err, &h)

@@ -431,7 +431,7 @@ func openTaskRows(db *sql.DB, and string, v noteView) (lines []string, idParent 
 			if d, ok := since(created); ok {
 				age = ", " + d.Round(time.Minute).String() + " ago"
 			}
-			lines = append(lines, fmt.Sprintf("- %s%s%s: %s", tagged(id, g.String()), age, dueText(due, zone, ", due "), taskWords(text, asked, self)))
+			lines = append(lines, fmt.Sprintf("- %s%s%s: %s", tagged(id, g.String()), age, dueText(due, zone, ", due "), taskWords(redacted(text), asked, self))) // stored before a newer rule (review 357661abfef89fb9)
 		}
 		ids = append(ids, id)
 		idParent = append(idParent, [2]int64{id, g.parent})
@@ -481,8 +481,9 @@ func fitTasks(db *sql.DB, w, tail io.Writer, user, cwd, sid string, f fit) error
 		"(UTC-3, or a zone name), and tell the user the time the add echoes. "+
 		"Most conversations put nothing on the board: a question answered or work finished in the conversation is no task; "+
 		"add one only for what is left for later or will outlast the conversation. %s"+
-		"Before you plan work on the board (what a task waits on, when it is done, epics and stories, sprints), read %s. "+
-		"Close a task only after asking %s: %s or %s.\n\n",
+		"You run this board yourself, unasked: each new task gets its level and, while an epic is open, its place under one (not a new epic, nor a task with a time), "+
+			"and each story its criteria and, unless a spike or an impediment, the points you estimate; %s has how. "+
+		"Close a task as this project's rules on closing tasks say; where they say nothing, only after asking %s: %s or %s.\n\n",
 		user, traceCmd("task add", ` -text "<what>" [-at "YYYY-MM-DD HH:MM"]`), user, offsetName(off), user, noteInstruction(), traceCmd("task help", ""),
 		user, traceCmd("task done", " <id>"), traceCmd("task drop", " <id>"))
 	return nil
@@ -506,7 +507,7 @@ func taskHelp(w io.Writer, user string) error {
 		"(done, back to the backlog with task sprint out <id>, or into the next sprint), then task sprint close. "+
 		"Most conversations put nothing on the board: a question answered or work finished in the conversation is no task; "+
 		"add one only for what is left for later or will outlast the conversation, and make it an epic, a story or a sprint only when the work has that shape. "+
-		"Close a task only after asking %s: %s or %s.\n\n",
+		"Close a task as this project's rules on closing tasks say; where they say nothing, only after asking %s: %s or %s.\n\n",
 		user, traceCmd("task add", ` -text "<what>" [-at "YYYY-MM-DD HH:MM"]`), user, offsetName(off), user, boardGuide(), noteInstruction(),
 		user, traceCmd("task done", " <id>"), traceCmd("task drop", " <id>"))
 	return nil
@@ -606,7 +607,7 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 			bad = append(bad, id) // not named: once repaired, its whole reminder still comes
 			continue
 		} else {
-			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "), taskWords(text, asked, self)))
+			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "), taskWords(redacted(text), asked, self))) // stored before a newer rule (review 357661abfef89fb9)
 		}
 		ids = append(ids, id)
 		told[id] = [2]sql.NullString{at, marker}

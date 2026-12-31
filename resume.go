@@ -47,28 +47,49 @@ func hookBlock(db *sql.DB, sid, source, role, host, cwd string, w io.Writer) err
 
 // hookBlockWith is hookBlock with note at the end of its tail.
 func hookBlockWith(db *sql.DB, sid, source, role, host, cwd, note string, w io.Writer) error {
+	return hookBlockWithTop(db, sid, source, role, host, cwd, nil, note, w)
+}
+
+// hookBlockWithTop is hookBlockWith with the stopped tasks brought up this session first (SPEC T34a), when raise is
+// given. raise is called once the rest of the block is built, with the bytes it may take, so what it marks fits and
+// reaches the agent: no step cuts it, and a block that cannot be built marks nothing (advise trace-283c).
+func hookBlockWithTop(db *sql.DB, sid, source, role, host, cwd string, raise func(room int) string, note string, w io.Writer) error {
+	top := func(room int) string {
+		if raise == nil {
+			return ""
+		}
+		return raise(room)
+	}
 	hint := keepHint(cwd) + backupWarning(time.Now()) + healthLine(activeHome, time.Now()) + note // in the tail, which no step cuts (SPEC S7, V4, Y4, W9)
 	if host != "claude-code" {
-		if err := startText(db, sid, source, role, host, cwd, true, fitNone, w, w); err != nil {
+		var text strings.Builder
+		if err := startText(db, sid, source, role, host, cwd, true, fitNone, &text, &text); err != nil {
 			return err
 		}
-		_, err := io.WriteString(w, hint)
+		_, err := io.WriteString(w, top(raiseRoom)+text.String()+hint)
 		return err
 	}
 	var body, tail strings.Builder
+	if err := startText(db, sid, source, role, host, cwd, true, fitNone, &body, &tail); err != nil {
+		return err
+	}
+	// the tail is kept whole at every step: the section gets what it and the closing line leave
+	// the closing line's longest form, measured: its command path can be long and, on Windows, given twice (review 52c5d18481f0d23a)
+	first := top(min(raiseRoom, hookLimit-tail.Len()-len(hint)-len(closingLine(fitLast, ", and the end of the data above"))))
 	f := fitNone
 	for ; ; f++ {
 		body.Reset()
 		tail.Reset()
 		if err := startText(db, sid, source, role, host, cwd, true, f, &body, &tail); err != nil {
+			unraise() // the block is not built: the stopped tasks are not shown, so not marked (review 8df65a8574c9cca8)
 			return err
 		}
 		tail.WriteString(hint)
-		if body.Len()+tail.Len() <= hookLimit || f == fitLast {
+		if len(first)+body.Len()+tail.Len() <= hookLimit || f == fitLast {
 			break
 		}
 	}
-	_, err := io.WriteString(w, fitted(body.String(), tail.String(), f))
+	_, err := io.WriteString(w, first+fitted(body.String(), tail.String(), f, hookLimit-len(first))) // first counts (review 28f9a233188ac28c)
 	return err
 }
 
@@ -136,22 +157,25 @@ const hookLimit = 9500
 
 // fitted is the block shortened to step f, then its tail (the board instruction and the search line) and the closing
 // line; when even the last step is over, the body is cut at a whole line (SPEC B3). A block that needed no step is
-// returned as it is.
-func fitted(body, tail string, f fit) string {
+// returned as it is. room is what the limit leaves after what was written before it (T34a's section).
+func fitted(body, tail string, f fit, room int) string {
 	out := body + tail
 	if f == fitNone { // hookBlock stops at fitNone only when it fits
 		return out
 	}
-	line := func(end string) string {
-		return fmt.Sprintf("Shortened to fit Claude Code's 10,000-character hook limit: %s%s; run %s for the whole block.\n",
-			strings.Join(fitSteps[1:f+1], "; "), end, traceCmd("resume", " -host claude-code"))
-	}
-	if l := line(""); len(out)+len(l) <= hookLimit {
+	line := func(end string) string { return closingLine(f, end) }
+	if l := line(""); len(out)+len(l) <= room {
 		return out + l
 	}
 	l := line(", and the end of the data above")
-	cut := body[:max(0, min(len(body), hookLimit-len(tail)-len(l)))]
+	cut := body[:max(0, min(len(body), room-len(tail)-len(l)))]
 	return cut[:strings.LastIndexByte(cut, '\n')+1] + tail + l
+}
+
+// closingLine is the line that ends a block shortened to step f, end saying whether its data was cut too.
+func closingLine(f fit, end string) string {
+	return fmt.Sprintf("Shortened to fit Claude Code's 10,000-character hook limit: %s%s; run %s for the whole block.\n",
+		strings.Join(fitSteps[1:f+1], "; "), end, traceCmd("resume", " -host claude-code"))
 }
 
 // startText writes the block to w, and its board instruction and search line to tail (w itself, but for the hook's

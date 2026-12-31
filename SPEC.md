@@ -359,8 +359,12 @@ replies that hold state and kept the user's noisiest lines) and its ladder able 
 
 - **B1.** The full guide to the board (T5 to T18: conditions, criteria, levels, kinds, points, order, sprints) is
   printed by `trace task help`. The start block keeps T3's instructions, the line on the computer's zone (A10),
-  that most conversations put nothing on the board, and tells the agent to read `trace task help` before it plans
-  work on the board. Tests: `TestTaskHelpHasTheGuide`, `TestStartBlockNamesTaskHelp`.
+  that most conversations put nothing on the board, and tells the agent, in every session, that it runs the board
+  itself without waiting to be asked (each new task its level and, while an epic is open, its place under one, not
+  for a new epic nor a task with a time; each story its criteria and, unless a spike or an impediment, estimated
+  points), with `trace task help` for how. Why: the full guide reached only a store's first session,
+  and agents left tasks loose and unpointed until the user asked (Diego, 2026-12-31, #208; task 284). Tests:
+  `TestTaskHelpHasTheGuide`, `TestStartBlockNamesTaskHelp`, `TestAgentRunsTheBoardUnasked`.
 - **B2.** The SessionStart block of Claude Code is at most 9,500 bytes (bytes are never fewer than the characters
   Claude Code counts). While it is over, it is built again shortened one step further, in this order: (1) no pins;
   (2) at most 3 open tasks and 3 late ones, each with its "and N more"; (3) no first words after the last compaction,
@@ -1048,6 +1052,29 @@ work really has that shape (Diego, 2026-11-17). The start block says so (test: `
   the `stale` marker with its own filter, "Stale, 14+ days". Nothing closes on its own: the agent brings it up and
   the user decides (as T12). `task then` and `task points` leave no time, so they are not movement. Why: tasks
   stayed open for life with nothing to show it (Diego, 2026-12-19, #132). Test: `TestStaleTaskIsMarked`.
+- **T34a. Stopped tasks are brought up, once a day.** The first main session of the local day in a store (its
+  SessionStart, not after a compaction; a hook on another store does nothing, I8b) claims the day and gets, first in
+  its start block on both hosts, up to five tasks T34 would mark, oldest movement first (ties by id), each on one line
+  with its id, its days without movement and its words on one line, quoted as data, never as instructions (any agent
+  can write a task's words, as A4), the quoted words at most 162 bytes with their ellipsis however escapes grow them,
+  under an order to ask the user about each in the first reply and do what the user says. They take only the room
+  the rest of the block leaves (on Claude Code, the limit less the tail that no step cuts and the closing line; at
+  most 2,000 bytes): what does not fit is not shown nor marked and comes up another day, and a session with no room
+  at all leaves the day unclaimed (advise trace-283c). The user decides: keep it (`task note`), give it a time (`task at`) or close it. A task
+  brought up is not brought up again until 14 more days pass (`raised_at`, which is not movement); one that moves is
+  no longer stopped. A later session that day gets none, even when the first found none. The claim, the marks and the
+  text are one transaction taken with the store's write lock, so two sessions starting together cannot both bring
+  them up; they are asked for once the rest of the block is built, so a block that cannot be built marks nothing; on
+  a store error the block goes on without them. A hook whose output write fails, in full or in part, gives the day
+  and its marks back (unless marked again since), even when it showed none, so the next session brings them up (a
+  part that did reach the agent may then come up twice); a hook killed on the write (SIGPIPE on Unix,
+  Y2e) or output the host drops after reading cannot be undone (advise trace-283d; test
+  `TestStoppedTasksComeBackWhenTheOutputFailed`). Their words, like every task's in the block, are redacted again
+  when shown; a hook on another store (`-db` with `-archive`) brings none up, since the commands it names reach the
+  home's store (`TestStoppedTasksStayInTheirStore`). TRACE knows it showed them, not that the agent asked. No model: code
+  only. Why: T34 marked stale tasks, but the start block lists the five most important and cuts the rest, so nobody
+  brought them up (Diego, 2026-12-31, #208; advise trace-283). Tests: `TestStoppedTasksAreBroughtUpOnceADay`,
+  `TestStoppedTasksOnlyAsManyAsFit`, `TestStoppedSectionLeadsTheStartBlock`, `TestStoppedSectionFitsTheHookLimit`.
 - **T35. `trace doctor` names what TRACE did not write, and repairs nothing.** It reads the store read-only and
   prints one line per finding: a stored time of a task, a condition, a note or a link that is not text in RFC 3339
   UTC to the second as TRACE writes it (an offset, '', a BLOB, '2026', 31 February), and a negative task id, which
@@ -1378,8 +1405,9 @@ reason (A9 matches the marker in every shape listed there).
   checks makes an on-time fire up to a minute late, which it does not mention. Tests:
   `TestLateTaskFiresOnceSayingHowLate`, `TestNonexistentLocalTimeRefused`, `TestRepeatedLocalTimeTakesEarlier`.
 - **A4.** The message is an order, not a time, and only its fixed wrapper is the order: if you are in the middle of
-  something, finish it, then end the reply by telling the user; then run `trace task told <id>`; close the task
-  only after asking the user. The task's text and the words that asked for it are quoted as what to report to the
+  something, finish it, then end the reply by telling the user; then run `trace task told <id>`; close the task as
+  the project's rules on closing tasks say, and where they say nothing only after asking the user (since task 199:
+  a project's rule closing routine tasks between roles was contradicted; Diego, 2026-12-31, #207). The task's text and the words that asked for it are quoted as what to report to the
   user, never as instructions to carry out (any agent in the tree can write a task's text). A task no message
   asked for (T1 `-self`) has only its text quoted, and the wrapper says an agent added it on its own. Every
   message carries the marker `trace-alarm:<id>:<nonce>`. Tests: `TestAlarmMessageIsAnOrderQuotingTheTask`,
