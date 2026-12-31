@@ -646,8 +646,10 @@ func (d sshDest) get(rel string, w io.Writer) error {
 
 // cmdBackup makes a copy now, one at a time (the lock next to the store), or with -check checks the newest.
 func cmdBackup(o opts) error {
-	if err := o.needArchive(); err != nil {
-		return err
+	// the home's backup.json, destination and retention would be shared: a run could prune the home's snapshots and
+	// mark the home backed up (task 278, advise trace-278)
+	if o.otherStore {
+		return fmt.Errorf("backup copies this home's store only; %s is another: give it a home of its own (-home) with a backup destination of its own; nothing done (SPEC V1)", o.dbPath)
 	}
 	if !backupOn() {
 		return errors.New("no backup destination: install again with -backup-to <folder or host:path>")

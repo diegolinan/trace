@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,6 +99,22 @@ func TestOtherStoreHookStartsNoImport(t *testing.T) {
 	if started != 0 {
 		t.Errorf("a hook on another store started %d detached imports or backups", started)
 	}
+	// task 278: with -archive given too, no backup is woken (its import may run: the archive was chosen)
+	backups := 0
+	spawnBackup = func([]string) error { backups++; return nil }
+	f.Seek(0, 0)
+	o2, err := parseArgs("hook", []string{"-home", home, "-db", other, "-archive", t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BackupTo = t.TempDir() // parseArgs read config.json again (review 44d13d469c9c56f2)
+	runHook(o2)
+	if backups != 0 {
+		t.Errorf("a hook on another store with -archive started %d backups", backups)
+	}
+	if _, err := os.Stat(other + ".backup.lock"); !os.IsNotExist(err) {
+		t.Errorf("the backup lock was touched: %v", err)
+	}
 	if err := o.firstImport("", "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +137,32 @@ func TestBackupAndRestoreOfAnotherStoreAskForArchive(t *testing.T) {
 	if err := os.WriteFile(other, db, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// task 278: a backup of another store is refused whatever -archive says, and the home's backup.json and saved
+	// copies stay as they were
+	bkBackup(t, home)
+	state, err := os.ReadFile(filepath.Join(home, "backup.json")) // icRun restores activeHome: name the file (publish review 8816e36bd3d7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := bkTree(t, to)
 	for _, args := range [][]string{
 		{"backup", "-home", home, "-db", other},
-		{"backup", "-check", "-home", home, "-db", other},
+		{"backup", "-home", home, "-db", other, "-archive", ""},
+		{"backup", "-home", home, "-db", other, "-archive", filepath.Join(root, "shared", "raw")},
+		{"backup", "-check", "-home", home, "-db", other, "-archive", ""},
+		{"backup", "-adopt", "-home", home, "-db", other},
+	} {
+		if out, err := icRun(t, false, "", args...); err == nil || !strings.Contains(err.Error(), "home of its own") {
+			t.Errorf("%s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	if now, err := os.ReadFile(filepath.Join(home, "backup.json")); err != nil || !bytes.Equal(state, now) {
+		t.Errorf("the home's backup.json changed:\n%s\n%s", state, now)
+	}
+	if now := bkTree(t, to); !maps.Equal(sent, now) {
+		t.Errorf("the destination changed: %v, then %v", sent, now)
+	}
+	for _, args := range [][]string{
 		{"restore", "-home", home, "-db", other},
 		{"restore", "-home", home, "-db", other, "-from", to},
 	} {

@@ -699,9 +699,12 @@ the project folder; nothing ran, and nothing said so.
   daea4015e66cde37) never writes raw copies unless
   `-archive` is given (since task 267, 2026-12-30; Diego's decision #201). Without it, `search`, `show`, `resume`,
   `task`, `rule` and a hook read what that store holds and import nothing, `install` makes no first import, and a hook
-  starts no detached import or backup (Codex, review 34f73e5bb55c7320); `import`, `backup` (`-check` too) and
-  `restore` refuse, naming `-archive`, before anything is read, written or sent. `-archive <folder>` puts
-  the copies there; `-archive ""` imports or backs up with no raw copies (a restore that brings raw copies needs a folder). Why: on 28/12 a
+  starts no detached import (Codex, review 34f73e5bb55c7320); `import` and `restore` refuse, naming `-archive`, before
+  anything is read, written or sent. `-archive <folder>` puts the copies there; `-archive ""` imports with no raw copies
+  (a restore that brings raw copies needs a folder). `backup` of another store (`-check` and `-adopt` too) is refused
+  whatever `-archive` says, and its hook wakes no backup (since task 278): it would share the home's `backup.json`,
+  destination and retention, so it could prune the home's saved copies or mark the home backed up; a second store
+  gets a home of its own with a destination of its own (advise trace-278). Why: on 28/12 a
   copy of another project's store read with `show` imported into it with the home's raw folder, whose copies that
   store did not record, and cut them; guessing a raw folder from where `-db` is took nine rounds of review and still
   broke the home's store in another spelling. Another store opened for a no-op import still checkpoints its WAL:

@@ -355,10 +355,15 @@ func runHook(o opts) {
 	start := time.Now()
 	failOpen(func() {
 		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
-		if o.rawUnchosen() { // its detached import or backup would be refused (SPEC I8b)
-			wasImport, wasBackup := spawnImport, hookBackup
-			spawnImport, hookBackup = func([]string, string) error { return nil }, func(hookInput, string, []string) {}
-			defer func() { spawnImport, hookBackup = wasImport, wasBackup }()
+		if o.rawUnchosen() { // its detached import would be refused (SPEC I8b)
+			was := spawnImport
+			spawnImport = func([]string, string) error { return nil }
+			defer func() { spawnImport = was }()
+		}
+		if o.otherStore { // another store is never backed up, -archive or not: no wake, no lock touched (task 278)
+			was := hookBackup
+			hookBackup = func(hookInput, string, []string) {}
+			defer func() { hookBackup = was }()
 		}
 		in = readHookInput(os.Stdin)
 		beat, wrote := beatBefore(o.home, in, o.host, o.projects, time.Now())
