@@ -19,7 +19,7 @@ func TestCopyOfUnknownLengthKeepsItsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "raw", "s1.jsonl.gz")
-	keep := func([]byte) bool { return true }
+	keep := func(l []byte) []byte { return l }
 	raw, rel := rawAt(t, dst)
 	if _, err := archive(raw, rel, src, span{from: 0, end: 8}, 0, keep); err != nil { // the first line, archived long ago
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestLinkWhereACopyGoesIsNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, rel := rawAt(t, dst)
-	if _, err := archive(raw, rel, src, span{from: 8, end: 16}, -1, func([]byte) bool { return true }); err == nil {
+	if _, err := archive(raw, rel, src, span{from: 8, end: 16}, -1, func(l []byte) []byte { return l }); err == nil {
 		t.Error("a broken link was taken for a raw copy")
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {

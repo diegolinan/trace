@@ -256,12 +256,60 @@ folder. TRACE behaves the same with it or without it.
 - **P3.** With a `scope`, the raw copy of Claude Code's prompt log (`raw/.claude/history.jsonl.gz`) holds only the
   lines whose project is in scope, as the store does. Without a scope it is the whole file, as before. A copy made
   before this rule is left as it is. Found by a newcomer's install on 2026-11-19: the machine's whole prompt log was
-  copied into a home scoped to one folder. Test: `TestScopedPromptLogCopy`. A file named `history.jsonl` the walk
-  reads as a transcript lands in that copy too, so it is filtered the same (`TestScopedHistoryNamedTranscriptFiltered`).
-  A prompt log by another name (a `-history` pointing at a `.gz` or another file) is read but not copied at all with a
-  scope (task 258, advise trace-258-f): its lines may not be filterable, and its copy would go to a transcript's place,
-  where it can collide with one and restore does not read it; its own place in `raw/` is task 264. Tests:
-  `TestScopedGzipLogNotCopied`, `TestScopedCustomLogNotCopied`.
+  copied into a home scoped to one folder. Test: `TestScopedPromptLogCopy`. Since task 264 (advise trace-264g) every
+  copy made with a scope, a transcript's too, is filtered by its lines' content alone, never by the file's name, the
+  role it is read as now or was read as before, or how its path is spelled. A prompt log is read in whole lines: a
+  line goes in exactly when the store's prompt reader may keep it (it decodes as a prompt line, names a session, and
+  its project is in scope, null or missing read as ""), the reader's own decoding shared (publish review
+  trace-a9823e799e63-e5037d9a2354); spliced prompts on one line are left out, as the store leaves them. In a
+  transcript a line that is a prompt (it holds `display`, `project` or `pastedContents`, in any letter case, as the
+  store reads them) goes in only when its project is in scope; any other line goes in whole when it is a transcript's
+  record (it holds a `type`); a blank line stays; anything else is left out. Records spliced on one line are each kept
+  or left on their own, in place: kept ones stay where they were, still on one line as in the source, which restore
+  reads as the store does (advise trace-264m); the whole records before a
+  piece cut short go in. After the line's first cut, every record recovered goes in only when the line around it, from
+  that first cut to the line's end, before and after it, holds no quoted `display`, `project` or `pastedContents` key
+  (`\u` escapes spelled out, any case, ſ as s, the Kelvin sign as k; review f30d2b126689c9e1): past a malformed piece
+  neither braces nor strings can be trusted, so this holds outside a cut piece's braces too (publish review
+  trace-a9823e799e63-12c8cbb7745c, advise trace-264q). Such a record that starts outside every brace the cut piece
+  opened, those braces counted from the cut piece itself across every piece recovered inside them, is recovered as the
+  store recovers it; one inside them only when the cut piece opens with `type` or `parentUuid` and the record holds a
+  uuid and a sessionId, as every record Claude Code writes on its own line does, so a content block nested in a cut
+  prompt stays out (advise trace-264i, the rule agreed to end reviews e5abb9aef27ff31f to 645f793b49e0bc38; review
+  f8f806186ab0a216). Fail closed: a record after a cut on a line that merely names one of those keys is left out of
+  the copy, though the store keeps it. In a
+  transcript's copy what is left out becomes spaces, the newline kept, so every kept byte stays at the offset the
+  import stored and mend reads an event's line from the copy (review 310c2c9837810376, advise trace-264j); a left-out
+  line's length stays visible. A prompt log's copy drops whole lines, as mend never reads one. Recovery on a broken
+  line, in the store's reader and in the copy's alike, has a budget: the decoder may read at most 4 times the line
+  plus 1 MiB across all its tries; past it the store counts the rest of the line as one bad piece and the copy keeps
+  nothing more of it, so decoding on any broken line reads a bounded multiple of its length (reviews a13cc6f9e1d73ae8,
+  347de4b8539a13ca, e9d360663819242f, advise trace-264n, trace-264o). A real splice of a few records never comes near
+  it; on a line that spends it the two readers may stop at different places, and the store may then drop a trailing
+  record the reader before the budget found after thousands of tries. On 676535 lines of real transcripts none was
+  broken, so the budget changed nothing there, though that sample exercised no recovery
+  (`TestRealBrokenLinesReadAsBefore`, run with TRACE264_REAL and TRACE264_PREFIX). Recovery after a cut is
+  tried only on lines up to 4 MiB, so the key table it reads stays bounded (the line itself is still read whole); past
+  that nothing after the line's first cut goes into the copy. Tests:
+  `TestScopedCopyCutPromptSpellingsAndGz`, `TestScopedCopyKeepsRecordsBeforeACut`,
+  `TestScopedCopyRecoversRecordsAfterGarbage`, `TestScopedCopyAfterACutTranscriptRecord`,
+  `TestScopedCopyKeepsOffsetsForMend`, `TestScopedCopyPublishReview150`, `TestScopedCopyNoPromptKeyAroundAfterACut`,
+  `TestScopedCopyRecoveryRule`; the copy is filtered as it streams, never held whole. Tests: `TestScopedHistoryNamedTranscriptDropsUnscopedPrompts`,
+  `TestScopedCopySplitsSplicedRecords`, `TestFormerPromptLogWalkedStaysFiltered`, `TestPromptLogOnceStaysFiltered`,
+  `TestPromptLogOnceStaysFilteredUnderAnotherSpelling`. Where a copy goes depends on what the import reads the file as,
+  not on its name (task 264, advise trace-264): a file named `history.jsonl` the walk reads as a transcript keeps a
+  transcript's copy in its project's place, never the prompt log's (`TestScopedHistoryNamedTranscriptKeptApart`,
+  `TestHistoryNamedTranscriptHasItsOwnCopy`); a prompt log by another name goes to
+  `raw/.claude/prompt-logs/<hash of its path as the store spells it, a ".." only the kernel resolves kept>.gz`, so two
+  of one name in two folders stay apart, and two spellings of one log, two rows each with its own copy's length, keep
+  two copies (`TestScopedCustomLogCopiedFiltered`, `TestPromptLogCopyKeepsAKernelDotDot`,
+  `TestScopedCopyCutPromptSpellingsAndGz`). A file that is itself a `.gz` copy, a prompt log or a transcript, is read and
+  not copied, with any scope: its lines cannot be filtered and its copy would be compressed twice (task 258, advise trace-258-f; review
+  e482499b534342ea; `TestScopedGzipLogNotCopied`, `TestGzipPromptLogReadNotCopied`). A copy the store records at another place inside `raw/`, or a prompt
+  log by another name read but never copied (no import before 264 copied one with a scope), is made again where it
+  now goes, from the start, at the next import, even with nothing new in the file (`TestPromptLogCopiesApartAndRebuilt`);
+  a copy left at the old place stays. Reading a file again from its start when its role changes is task 290. `raw/.claude` is TRACE's own, for its prompt logs' copies: a project
+  folder of that name is not supported, as its copy would share theirs (advise trace-264).
 - **P4.** The other tables' stored values reach an agent's output only as TRACE writes them, as task's do (T7, task
   161): a value it did not write (a hand edit) shows as `(cannot be read)` and a row it cannot scan as one fixed line
   (task 206). A time of an event, a session, a rule or a lesson is shown only when it is RFC 3339; a lesson or a
@@ -334,6 +382,9 @@ folder. TRACE behaves the same with it or without it.
 
 - **R1.** `trace restore` brings back the prompt log's copy (`raw/.claude/history.jsonl.gz`) with any scope,
   the default empty one included. The prompt log is never read as a transcript. Test: `TestRestorePromptLogAnyScope`.
+  The copies of prompt logs by other names in `raw/.claude/prompt-logs` are read as prompt logs too, each with its
+  set-aside copies, and a set-aside copy whose log's copy is gone (task 264; `TestPromptLogByAnotherNameRoundTrip`,
+  `TestPromptLogCopiesApartAndRebuilt`).
   The prompt log's copies set aside beside it (`history.jsonl.replaced-<time>.gz`, I7, I7b) are read as prompt logs
   too, in a restore only, which copies nothing (any other import, `-trigger restore` with copies included, reads the
   log alone, so nothing put beside it is copied unfiltered); a file of that name elsewhere is a transcript's copy and

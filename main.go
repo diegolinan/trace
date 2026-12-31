@@ -642,8 +642,8 @@ func cmdRestore(o opts) error {
 		return fmt.Errorf("restore needs the raw copies folder; %s is not one (set -archive)", o.archive)
 	}
 	return askedImport(o.dbPath, time.Minute, "restore", func(db *sql.DB) error {
-		// shortcut: the prompt log's copy is where the archive puts ~/.claude/history.jsonl; a -history elsewhere
-		// is archived under another folder and not restored. Upgrade if anyone moves it.
+		// the prompt log's copy is where the archive puts ~/.claude/history.jsonl; those of logs by other names,
+		// beside it in prompt-logs/, are found from it (importClaude, task 264)
 		return runImport(db, o.archive, filepath.Join(o.archive, ".claude", "history.jsonl.gz"), "", "", o.scope, "restore")
 	})
 }
@@ -928,6 +928,11 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 		if logs, err = promptLogs(history); err != nil {
 			errs = append(errs, shown(err))
 		}
+		others, err := otherPromptLogs(filepath.Join(filepath.Dir(history), promptLogsDir))
+		if err != nil {
+			errs = append(errs, shown(err))
+		}
+		logs = append(others, logs...) // the log last: importTranscripts finds its set-aside copies beside it
 	}
 	errs = append(errs, im.importTranscripts(files, logs)...)
 	for _, l := range logs {

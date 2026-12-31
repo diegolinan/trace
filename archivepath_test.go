@@ -16,7 +16,7 @@ func TestArchivePath(t *testing.T) {
 		filepath.Join(projects, "C--work", "s1", "subagents", "workflows", "wf1", "agent-y.jsonl"): filepath.Join(raw, "C--work", "s1", "subagents", "workflows", "wf1", "agent-y.jsonl.gz"),
 		filepath.Join("U", ".claude", "history.jsonl"):                                             filepath.Join(raw, ".claude", "history.jsonl.gz"),
 	} {
-		if got := archivePath(raw, in); got != want {
+		if got := archivePath(raw, in, filepath.Base(in) == "history.jsonl"); got != want { // there, the prompt log
 			t.Errorf("archivePath(%s) = %s; want %s", in, got, want)
 		}
 	}

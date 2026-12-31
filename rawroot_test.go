@@ -7,7 +7,7 @@ import (
 )
 
 // archive is archiveFrom with the transcript opened from path, as the tests name it.
-func archive(raw *os.Root, dst, path string, s span, size int64, keep func([]byte) bool) (int64, error) {
+func archive(raw *os.Root, dst, path string, s span, size int64, keep func([]byte) []byte) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err

@@ -54,7 +54,12 @@ func gunzipAll(t *testing.T, path string) string {
 // write failure instead of a short copy.
 func TestCopyLines(t *testing.T) {
 	var out strings.Builder
-	keep := func(l []byte) bool { return strings.HasPrefix(string(l), "y") }
+	keep := func(l []byte) []byte {
+		if strings.HasPrefix(string(l), "y") {
+			return l
+		}
+		return nil
+	}
 	if err := copyLines(&out, strings.NewReader("y1\nn2\ny3\nn4\ny5"), keep); err != nil || out.String() != "y1\ny3\ny5" {
 		t.Errorf("got %q, %v", out.String(), err)
 	}

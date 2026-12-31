@@ -17,7 +17,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 	"time"
 )
 
@@ -352,6 +356,9 @@ func (im *importer) importFile(path, host string) error {
 	if err != nil {
 		return err
 	}
+	if im.moved(row, path) {
+		row.archBytes = -1 // copyUnknown: copied again whole, even with nothing new (SPEC I7a)
+	}
 	if err := im.readNew(tx, host, path, st, row); err != nil {
 		return err
 	}
@@ -401,7 +408,7 @@ func (im *importer) readNew(tx *sql.Tx, host, path string, st os.FileInfo, row t
 
 // copyRaw appends the span of src just read to its raw copy archived, through the raw folder's root, and returns the
 // copy's new length. src is the transcript as the import opened it, not its path opened again (review 165f8474).
-func (im *importer) copyRaw(archived string, src *os.File, s span, size int64) (int64, error) {
+func (im *importer) copyRaw(archived string, src *os.File, s span, size int64, keep func([]byte) []byte) (int64, error) {
 	if err := linkBelow(im.archiveDir, archived); err != nil {
 		return 0, err
 	}
@@ -413,7 +420,7 @@ func (im *importer) copyRaw(archived string, src *os.File, s span, size int64) (
 	if err != nil {
 		return 0, err
 	}
-	return archiveFrom(raw, rel, src, s, size, im.keepLine(src.Name()))
+	return archiveFrom(raw, rel, src, s, size, keep)
 }
 
 // record copies the span just read to the raw folder and stores how far the file has been read.
@@ -425,15 +432,10 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 	if archBytes < 0 { // set aside whole, then the file copied from byte 0, read or not (SPEC I7a; advise trace-258-d)
 		c = span{from: 0, end: s.end, restart: true}
 	}
-	// With a scope only history.jsonl's lines are filtered (keepLine, by name: a history.jsonl read as a transcript lands
-	// in the prompt log's copy too, review 42e3537832aa928c): a prompt log by another name is not copied at all rather
-	// than copied whole, nor to a transcript's place where restore would not read it (SPEC P3; advise trace-258-f;
-	// review 6dbb750226cd19ad).
-	unfiltered := row.host == "prompt-log" && filepath.Base(f.Name()) != "history.jsonl" && strings.TrimSpace(im.scope) != ""
-	if (c.end > c.from || c.restart) && im.archiveDir != "" && !unfiltered { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
-		archived = archivePath(im.archiveDir, f.Name())
+	if (c.end > c.from || c.restart) && im.archiveDir != "" && !im.unfiltered(row.host, f.Name()) { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
+		archived = archivePath(im.archiveDir, f.Name(), row.host == "prompt-log")
 		var err error
-		if archBytes, err = im.copyRaw(archived, f, c, archBytes); err != nil {
+		if archBytes, err = im.copyRaw(archived, f, c, archBytes, im.keepLine(row.host)); err != nil {
 			return err
 		}
 	} else if s.restart && (archBytes != 0 || row.archived) { // a rewrite not copied: the copy no longer matches the file
@@ -449,6 +451,7 @@ type transcriptRow struct {
 	id, from, archBytes int64
 	tailSha             sql.NullString
 	archived            bool   // a raw copy was recorded: with archBytes 0, its length is unknown (SPEC I7a)
+	archivedAs          string // where, as recorded
 	host                string // what this import reads it as: claude-code or prompt-log
 }
 
@@ -476,9 +479,26 @@ func loadTranscriptRow(tx *sql.Tx, host, path string) (transcriptRow, error) {
 	if _, err := tx.Exec("insert or ignore into source_file(host, path) values (?, ?)", host, path); err != nil {
 		return row, err
 	}
-	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes, archived_as is not null from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes, &row.archived)
+	var archivedAs sql.NullString
+	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes, archived_as from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes, &archivedAs)
+	row.archived, row.archivedAs = archivedAs.Valid, archivedAs.String
 	row.host = host // what this import reads it as, not what an older one stored (review 1b1a1536e5d74b79)
 	return row, err
+}
+
+// moved says the file's raw copy must be made again, from byte 0, where it now goes (task 264, advise trace-264): the
+// store recorded it elsewhere, or a prompt log by another name was read but never copied, as no import before 264
+// copied one under a scope. Checked before the file is read, so a file with nothing new is copied too.
+func (im *importer) moved(row transcriptRow, path string) bool {
+	if im.archiveDir == "" || im.unfiltered(row.host, path) {
+		return false
+	}
+	log := row.host == "prompt-log"
+	if row.archived { // its place inside raw/: a home moved or restored elsewhere records another raw folder
+		rel, err := filepath.Rel(im.archiveDir, archivePath(im.archiveDir, path, log))
+		return err == nil && !strings.HasSuffix("/"+filepath.ToSlash(row.archivedAs), "/"+filepath.ToSlash(rel))
+	}
+	return log && filepath.Base(path) != "history.jsonl" && row.from > 0
 }
 
 // rewritten says the file must be read again from its start. Claude Code rewrites transcripts in place (compaction
@@ -551,20 +571,23 @@ func records(line []byte) (out []row, bad int) {
 		return []row{r}, 0
 	}
 	start := 0
+	g := newDecodeBudget(line)
 	for {
 		rest := bytes.TrimLeft(line[start:], " \t\r\n")
 		if len(rest) == 0 {
 			return out, bad
 		}
 		start = len(line) - len(rest)
-		dec := json.NewDecoder(bytes.NewReader(rest))
 		var r row
-		if dec.Decode(&r) == nil {
+		if n, err := g.decode(rest, &r); err == nil {
 			out = append(out, r)
-			start += int(dec.InputOffset())
+			start += n
 			continue
 		}
 		bad++
+		if g.exhausted() { // the rest of the line is one bad piece: recovery has spent its budget
+			return out, bad
+		}
 		next := recordStart.FindIndex(line[start+1:])
 		if next == nil {
 			return out, bad
@@ -572,6 +595,202 @@ func records(line []byte) (out []row, bad int) {
 		start += 1 + next[0]
 	}
 }
+
+// piece is one JSON value of a line, as its bytes; recovered when it came after a piece no decoder reads.
+type piece struct {
+	b         []byte
+	at        int // where in the line it starts
+	recovered bool
+}
+
+// recordPieces is each whole JSON value one line holds, a value at a time as records reads them. After a piece no
+// decoder reads it resumes, as records does, at the next record start when the cut piece opens as a transcript's
+// record and the bytes skipped up to that start name no prompt field (promptMarks); otherwise only at a record start
+// outside every brace the cut piece opened, so a cut prompt's nested object never reads as a record (task 264: a
+// scoped raw copy keeps or leaves each piece on its own; reviews e5abb9aef27ff31f, cca3c0bb47542553,
+// 1889c18de0355bab, 6af93d645b1e162c, 6e7517d0e110d77f, 645f793b49e0bc38; advise trace-264i).
+func recordPieces(line []byte) (pieces []piece) {
+	start, cutAt := 0, -1 // cutAt: where the cut piece whose braces may still be open starts; -1 outside any
+	firstCut := -1        // where the line's first cut piece starts; -1 before any
+	var scan *braceScan
+	var marks [][2]int // where, from firstCut on, a prompt's key may be (promptMarkSpans)
+	g := newDecodeBudget(line)
+	for {
+		rest := bytes.TrimLeft(line[start:], " \t\r\n")
+		if len(rest) == 0 {
+			return pieces
+		}
+		start = len(line) - len(rest)
+		var v json.RawMessage
+		n, err := g.decode(rest, &v)
+		if err == nil {
+			// after the line's first cut every piece, inside a cut piece's braces or outside them, must leave no prompt
+			// key around it from that cut on, before or after: past a malformed piece neither braces nor strings can be
+			// trusted (publish review trace-a9823e799e63-12c8cbb7745c, advise trace-264q; reviews f8f806186ab0a216,
+			// 310c2c9837810376, 2100d8cd621575bd, f30d2b126689c9e1, advise trace-264m); its own fields the decoder
+			// reads, escapes and all, in keepRecord
+			if firstCut < 0 || !marksAround(marks, firstCut, start, start+n) {
+				pieces = append(pieces, piece{line[start : start+n], start, cutAt >= 0})
+				start += n
+				continue
+			}
+			if cutAt < 0 { // outside any cut's braces: skipped whole, every piece nested in it has that key around it too
+				start += n
+				continue
+			}
+			// inside them: recovery skips to the next record outside the cut piece's braces (review
+			// 347de4b8539a13ca, advise trace-264o)
+			if start = scan.outerStartAfter(start); start < 0 {
+				return pieces
+			}
+			cutAt = -1
+			continue
+		}
+		if g.exhausted() { // recovery has spent the line's budget: nothing more of it is kept
+			return pieces
+		}
+		if cutAt < 0 {
+			if firstCut < 0 {
+				if len(line) > insideRecoveryMax {
+					return pieces // no span table past 4 MiB: nothing after the first cut is kept, fail closed
+				}
+				// once per line (review 2e555c88cca4b403), from the line's start: a key the decoder read as a string just
+				// before the cut, whose colon the cut begins at, reaches past it and counts (review 190b0f4b706350ef)
+				firstCut, marks = start, promptMarkSpans(line, 0)
+			}
+			cutAt, scan = start, &braceScan{line: line, i: start}
+		}
+		// the next record start outside every brace the cut piece opened, counted from the cut piece itself, never
+		// from a nested piece recovered since (publish review trace-a9823e799e63-e5037d9a2354)
+		next := scan.outerStartAfter(start)
+		// inside them only when the cut piece opens as a transcript's record; the record must then be whole and leave
+		// no prompt key around it, checked when it decodes above
+		if n := recordStart.FindIndex(line[start+1:]); n != nil && start+1+n[0] != next && recordStartAt.Match(line[cutAt:]) {
+			start = start + 1 + n[0] // a transcript's record cut short, as Claude Code splices them (#81843)
+			continue
+		}
+		if next < 0 {
+			return pieces
+		}
+		start, cutAt = next, -1 // outside every brace the cut piece opened: as the store recovers it
+	}
+}
+
+// decodeBudget is a line's decode budget: the bytes all decoding on one broken line may read, 4 times the line plus
+// 1 MiB, so any line, however it is broken, costs a bounded multiple of its length; deep unclosed or broken records
+// otherwise made every recovery try read to the line's end (reviews a13cc6f9e1d73ae8, 347de4b8539a13ca, advise
+// trace-264n, trace-264o). A real splice of a few records never comes near it; past it recovery on that line stops:
+// records counts the rest as one bad piece and recordPieces keeps nothing more. The two readers try different
+// candidates, so on a line that spends the budget they may stop at different places.
+type decodeBudget struct{ left int }
+
+func newDecodeBudget(line []byte) *decodeBudget { return &decodeBudget{left: 4*len(line) + 1<<20} }
+
+// decode reads the value rest starts with into v, from no more bytes than the budget has left, and charges what the
+// decoder read: up to the end of the value (a type error included), up to a syntax error, or all it was given.
+func (g *decodeBudget) decode(rest []byte, v any) (int, error) {
+	in := rest[:min(len(rest), max(g.left, 0))]
+	dec := json.NewDecoder(bytes.NewReader(in))
+	err := dec.Decode(v)
+	read := int(dec.InputOffset())
+	var se *json.SyntaxError
+	switch {
+	case read > 0:
+	case errors.As(err, &se) && se.Offset > 0:
+		read = int(se.Offset)
+	default:
+		read = len(in)
+	}
+	g.left -= max(read, 1)
+	if err != nil && len(in) < len(rest) && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
+		g.left = 0 // it failed for want of budget, not of the line: spent
+	}
+	return read, err
+}
+
+func (g *decodeBudget) exhausted() bool { return g.left <= 0 }
+
+// braceScan walks a line forward once, tracking brace depth outside JSON strings from where a cut piece starts.
+type braceScan struct {
+	line              []byte
+	i, depth          int
+	inString, escaped bool
+}
+
+// outerStartAfter is the first record start past after at which every brace opened since the scan began is closed;
+// -1 when there is none. Calls come with after growing, so the line is read once (advise trace-264m).
+func (s *braceScan) outerStartAfter(after int) int {
+	for ; s.i < len(s.line); s.i++ {
+		c := s.line[s.i]
+		switch {
+		case s.escaped:
+			s.escaped = false
+		case s.inString:
+			s.escaped, s.inString = c == '\\', c != '"'
+		case c == '"':
+			s.inString = true
+		case c == '{':
+			if s.depth == 0 && s.i > after && recordStartAt.Match(s.line[s.i:]) {
+				return s.i // not consumed: a later call past it reads it again as a brace
+			}
+			s.depth++
+		case c == '}' && s.depth > 0:
+			s.depth--
+		}
+	}
+	return -1
+}
+
+// promptMarkSpans is where in line, from from on, a prompt's key may be: promptMarks over the text with \u escapes
+// spelled out (review f30d2b126689c9e1) and folded as the decoder matches field names (any case, ſ as s, the Kelvin
+// sign as k), each span in line's own bytes. Read once per cut piece, so many candidates on one long line cost no
+// more than the line (review c9ba3b82b4b7bcf2). An escaped backslash before \u only reads fail closed.
+func promptMarkSpans(line []byte, from int) (spans [][2]int) {
+	var folded []byte
+	var at []int32 // at[k]: where in line folded[k]'s character starts; lines are at most insideRecoveryMax
+	for i := from; i < len(line); {
+		r, n := utf8.DecodeRune(line[i:])
+		if r == '\\' && i+6 <= len(line) && line[i+1] == 'u' {
+			if u, err := strconv.ParseUint(string(line[i+2:i+6]), 16, 32); err == nil {
+				r, n = rune(u), 6
+			}
+		}
+		if r = unicode.ToLower(r); r == 'ſ' {
+			r = 's'
+		}
+		before := len(folded)
+		folded = utf8.AppendRune(folded, r)
+		for range len(folded) - before {
+			at = append(at, int32(i))
+		}
+		i += n
+	}
+	at = append(at, int32(len(line)))
+	for _, m := range promptMarks.FindAllIndex(folded, -1) {
+		spans = append(spans, [2]int{int(at[m[0]]), int(at[m[1]])})
+	}
+	return spans
+}
+
+// insideRecoveryMax is the longest line recovered past a cut: past it the folded text and its table (about 6 bytes for
+// each of the line's) are not built and nothing after the line's first cut goes into the copy, an omission, never
+// more than the store (reviews e9d360663819242f, trace-a9823e799e63-12c8cbb7745c).
+const insideRecoveryMax = 4 << 20
+
+// marksAround says some span in marks that reaches past cutAt is not wholly inside [from, to): a prompt's key may be
+// around that piece, in the cut piece or after it.
+func marksAround(marks [][2]int, cutAt, from, to int) bool {
+	first := sort.Search(len(marks), func(i int) bool { return marks[i][1] > cutAt })
+	lo := sort.Search(len(marks), func(i int) bool { return marks[i][0] >= from })
+	hi := sort.Search(len(marks), func(i int) bool { return marks[i][1] > to })
+	return max(hi-max(lo, first), 0) < len(marks)-first
+}
+
+// promptMarks finds, in folded text, a prompt's key, quoted and followed by a colon, at any depth. Fail closed: a
+// mention is enough.
+var promptMarks = regexp.MustCompile(`"(?:display|project|pastedcontents)"\s*:`)
+
+var recordStartAt = regexp.MustCompile(`^\{"(?:parentUuid|type)":`)
 
 // lines yields complete lines from r starting at offset; a last line without a newline is still being
 // written and is left for the next run.
@@ -876,7 +1095,7 @@ func putAnchors(tx *sql.Tx, id int64, text, kind, toolName, speaker string) erro
 // last committed import, so a member left half-written by a killed run is dropped instead of breaking every
 // later read. dst is relative to the raw folder raw, through which every write goes (task 237); it returns the
 // copy's new length.
-func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, keep func([]byte) bool) (int64, error) {
+func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, keep func([]byte) []byte) (int64, error) {
 	if err := raw.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return 0, err
 	}
@@ -905,10 +1124,19 @@ func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, 
 
 // archivePath is where path's raw copy goes: the same place under archiveDir as under the projects folder, a
 // subagent's (<project>/<sid>/subagents/[workflows/<wf>/]agent-x.jsonl) beside its parent's, and ~/.claude/history.jsonl
-// at .claude/history.jsonl.gz, whichever Claude Code folder it was read from (SPEC I13; restore reads it there).
-func archivePath(archiveDir, path string) string {
-	if filepath.Base(path) == "history.jsonl" { // a transcript is <session id>.jsonl, never this name
+// at .claude/history.jsonl.gz, whichever Claude Code folder it was read from (SPEC I13; restore reads it there). By
+// what the import reads it as, not its name (task 264): a prompt log by another name goes to
+// .claude/prompt-logs/<its path's hash>.gz, so two of one name stay apart, and a transcript named history.jsonl keeps
+// a transcript's place.
+func archivePath(archiveDir, path string, log bool) string {
+	if log && filepath.Base(path) == "history.jsonl" {
 		return filepath.Join(archiveDir, ".claude", "history.jsonl.gz")
+	}
+	if log {
+		// the path as the store's row spells it (cleanPath, a kernel ".." kept): one copy per row, as each row keeps
+		// its own copy's length (reviews e482499b534342ea, e5abb9aef27ff31f)
+		sum := sha256.Sum256([]byte(path))
+		return filepath.Join(archiveDir, ".claude", promptLogsDir, hex.EncodeToString(sum[:8])+".gz")
 	}
 	projectsDir := filepath.Dir(filepath.Dir(path)) // <projects>/<project>/<sid>.jsonl
 	for d := filepath.Dir(path); filepath.Dir(d) != d; d = filepath.Dir(d) {
@@ -977,7 +1205,7 @@ func gzipOpens(raw *os.Root, dst string) (int64, bool, error) {
 // appendMember cuts dst (relative to the raw folder raw) back to size, then appends path's bytes from from to end as
 // one gzip member, and returns the copy's new length. The copy opens through openLeaf: never a link, a hard link or a
 // FIFO, and checked before it is cut (task 237).
-func appendMember(raw *os.Root, dst string, src io.ReaderAt, from, end, size int64, keep func([]byte) bool) (int64, error) {
+func appendMember(raw *os.Root, dst string, src io.ReaderAt, from, end, size int64, keep func([]byte) []byte) (int64, error) {
 	if size == 0 { // a new copy: whole or not at all, and nothing removed on a failure (review df4359e7)
 		return newMember(raw, dst, src, from, end, keep)
 	}
@@ -1007,7 +1235,7 @@ func appendMember(raw *os.Root, dst string, src io.ReaderAt, from, end, size int
 
 // writeMember cuts out back to size and writes there the span of src from from to end as one gzip member, and returns
 // out's new length.
-func writeMember(out *os.File, src io.ReaderAt, from, end, size int64, keep func([]byte) bool) (int64, error) {
+func writeMember(out *os.File, src io.ReaderAt, from, end, size int64, keep func([]byte) []byte) (int64, error) {
 	if err := out.Truncate(size); err != nil {
 		return 0, err
 	}
@@ -1023,7 +1251,7 @@ func writeMember(out *os.File, src io.ReaderAt, from, end, size int64, keep func
 // newMember writes the span of src from from to end as the first member of a new copy dst, through writeWholeIn: a
 // temporary file renamed over dst once whole, so a failure leaves neither an empty copy a backup would send nor a
 // removal of whatever another process put at dst. It returns the copy's length.
-func newMember(raw *os.Root, dst string, src io.ReaderAt, from, end int64, keep func([]byte) bool) (int64, error) {
+func newMember(raw *os.Root, dst string, src io.ReaderAt, from, end int64, keep func([]byte) []byte) (int64, error) {
 	// a link there is refused as one (task 173); one swapped in after this is replaced by the rename, never written through
 	if st, err := raw.Lstat(dst); err == nil && !st.Mode().IsRegular() {
 		return 0, fmt.Errorf("%s: %w", dst, errLink)
@@ -1041,7 +1269,7 @@ func newMember(raw *os.Root, dst string, src io.ReaderAt, from, end int64, keep 
 // gzipSpan writes the span of src from from to end to w as one gzip member: the span from the transcript as the import
 // read it, so a shorter one now is no copy of what was read (review 165f8474). The same bytes overwritten in place
 // meanwhile are not detected: a known limit agreed with Codex (SPEC I8a, review 5306b95d), not hashed on purpose.
-func gzipSpan(w io.Writer, src io.ReaderAt, from, end int64, keep func([]byte) bool) error {
+func gzipSpan(w io.Writer, src io.ReaderAt, from, end int64, keep func([]byte) []byte) error {
 	in := &countReader{r: io.NewSectionReader(src, from, end-from)}
 	zw := gzip.NewWriter(w)
 	if err := copyLines(zw, in, keep); err != nil {
@@ -1055,20 +1283,30 @@ func gzipSpan(w io.Writer, src io.ReaderAt, from, end int64, keep func([]byte) b
 
 var pastedRe = regexp.MustCompile(`\[Pasted text #(\d+)[^\]]*\]`)
 
+// historyLine is one prompt log line as readHistory reads it.
+type historyLine struct {
+	Display        string `json:"display"`
+	Timestamp      int64  `json:"timestamp"`
+	Project        string `json:"project"`
+	SessionID      string `json:"sessionId"`
+	PastedContents map[string]struct {
+		Content string `json:"content"`
+	} `json:"pastedContents"`
+}
+
+// historyPrompt is a prompt log line readHistory may store: it decodes as one, names its session, and its project is
+// in scope. A scoped copy of a prompt log keeps exactly these lines (publish review trace-a9823e799e63-e5037d9a2354).
+func (im *importer) historyPrompt(line []byte) (h historyLine, ok bool) {
+	ok = json.Unmarshal(line, &h) == nil && h.SessionID != "" && inScope(h.Project, im.scope)
+	return h, ok // apart: Go leaves unspecified whether h is read before or after the call (review 3183bb55dcfd98ce)
+}
+
 // readHistory imports ~/.claude/history.jsonl prompts whose session transcript no longer exists:
 // the user's typed words from sessions Claude Code already deleted.
 func (im *importer) readHistory(tx *sql.Tx, f io.Reader, from, fileID int64) (int64, error) {
 	end, err := lines(f, from, func(line []byte, at int64) error {
-		var h struct {
-			Display        string `json:"display"`
-			Timestamp      int64  `json:"timestamp"`
-			Project        string `json:"project"`
-			SessionID      string `json:"sessionId"`
-			PastedContents map[string]struct {
-				Content string `json:"content"`
-			} `json:"pastedContents"`
-		}
-		if json.Unmarshal(line, &h) != nil || h.SessionID == "" || !inScope(h.Project, im.scope) {
+		h, ok := im.historyPrompt(line)
+		if !ok {
 			return nil
 		}
 		var host string

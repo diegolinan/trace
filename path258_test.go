@@ -620,10 +620,9 @@ func TestSetAsideOfACustomLogIsNoTranscript(t *testing.T) {
 	}
 }
 
-// Review 6dbb750226cd19ad (after trace-189c48083f8f-d84c75ffaf0a): with a scope, a prompt log by another name is
-// read but not copied: copied, it would land at a transcript's place (archivePath), where it can collide with one and
-// restore does not read it. Its own place in raw/ is task 264.
-func TestScopedCustomLogNotCopied(t *testing.T) {
+// Review 6dbb750226cd19ad, task 264: with a scope, a prompt log by another name is copied to its own place in raw/,
+// .claude/prompt-logs, filtered like history.jsonl.
+func TestScopedCustomLogCopiedFiltered(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "logs", "prompts.jsonl")
 	os.MkdirAll(filepath.Dir(log), 0o755)
@@ -641,8 +640,12 @@ func TestScopedCustomLogNotCopied(t *testing.T) {
 	if n := count(t, db, "select count(*) from event where text like '%propio%'"); n != 1 {
 		t.Errorf("the in-scope prompt was stored %d times, want 1", n)
 	}
-	if _, err := os.Stat(raw); !os.IsNotExist(err) {
-		t.Errorf("the custom prompt log was copied (raw folder: %v)", err)
+	copies, _ := filepath.Glob(filepath.Join(raw, ".claude", promptLogsDir, "*.gz"))
+	if len(copies) != 1 {
+		t.Fatalf("copies %v, want one", copies)
+	}
+	if copied := gunzipAll(t, copies[0]); !strings.Contains(copied, "propio") || strings.Contains(copied, "ajeno") {
+		t.Errorf("want only the in-scope line in the copy, got %q", copied)
 	}
 }
 
@@ -662,9 +665,9 @@ func TestMendKnowsWindowsSetAsidePathsAnywhere(t *testing.T) {
 	}
 }
 
-// Review 42e3537832aa928c: a file named history.jsonl that the walk reads as a transcript goes to the prompt log's
-// copy (archivePath), so with a scope it is filtered too.
-func TestScopedHistoryNamedTranscriptFiltered(t *testing.T) {
+// Review 42e3537832aa928c, task 264: a file named history.jsonl that the walk reads as a transcript keeps a
+// transcript's copy in its project's place, never the prompt log's.
+func TestScopedHistoryNamedTranscriptKeptApart(t *testing.T) {
 	dir := t.TempDir()
 	proj := filepath.Join(dir, "projects", "acme")
 	os.MkdirAll(proj, 0o755)
@@ -679,9 +682,11 @@ func TestScopedHistoryNamedTranscriptFiltered(t *testing.T) {
 	if err := runImport(db, filepath.Join(dir, "projects"), filepath.Join(dir, "none", "history.jsonl"), "", raw, "acme", "import"); err != nil {
 		t.Fatal(err)
 	}
-	copied := gunzipAll(t, filepath.Join(raw, ".claude", "history.jsonl.gz")) // review 6dbb750226cd19ad: where it lands
-	if !strings.Contains(copied, "propio") || strings.Contains(copied, "ajeno") {
-		t.Errorf("want only the in-scope line in the copy, got %q", copied)
+	if copied := gunzipAll(t, filepath.Join(raw, "acme", "history.jsonl.gz")); !strings.Contains(copied, "propio") || strings.Contains(copied, "ajeno") {
+		t.Errorf("the transcript's copy holds %q", copied)
+	}
+	if _, err := os.Stat(filepath.Join(raw, ".claude")); !os.IsNotExist(err) {
+		t.Errorf("the transcript reached the prompt log's copy: %v", err)
 	}
 }
 

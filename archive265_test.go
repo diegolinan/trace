@@ -59,7 +59,7 @@ func TestNewCopyNeverWritesOverAnother(t *testing.T) {
 		os.WriteFile(other, []byte("{\"o\":1}\n"), 0o644)
 		dst := filepath.Join(dir, "raw", "s1.jsonl.gz")
 		raw, rel := rawAt(t, dst)
-		keep := func([]byte) bool { return true }
+		keep := func(l []byte) []byte { return l }
 		if _, err := archive(raw, rel, other, span{from: 0, end: 8}, 0, keep); err != nil { // another row's copy
 			t.Fatal(err)
 		}
