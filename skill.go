@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // skillMark is the start of the line that says TRACE wrote a skill, so uninstall removes only its own and install
@@ -110,6 +111,9 @@ var beforeSkillWrite = func(path string) {}
 // linkSkill puts the new skill in place: tests make it fail.
 var linkSkill = os.Link
 
+// restoreSkill puts the previous skill back when the new one did not go in: tests make it fail too (task 249).
+var restoreSkill = os.Link
+
 // captureSkill moves the skill at path to a new name beside it, in one rename, and returns that name when the file
 // moved still holds want; otherwise it puts the file back by a hard link (never over one made meanwhile) and says why.
 // So nothing saved there after the read is replaced or removed (review 6b576e93).
@@ -180,6 +184,9 @@ func writeSkill(path, exe, home string, w io.Writer) error {
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".SKILL-*.tmp")
 	if err != nil {
+		if old == nil { // a first install that wrote nothing leaves no .gitignore alone (task 249, review fbe8850d804e)
+			err = errors.Join(err, unignoreEmpty(path, ""))
+		}
 		return err
 	}
 	defer os.Remove(f.Name()) // gone after the rename; left only by a failure
@@ -188,6 +195,9 @@ func writeSkill(path, exe, home string, w io.Writer) error {
 		err = cerr
 	}
 	if err != nil {
+		if old == nil { // a full disk, say: the same (task 249)
+			err = errors.Join(err, unignoreEmpty(path, f.Name()))
+		}
 		return err
 	}
 	beforeSkillWrite(path)
@@ -202,8 +212,8 @@ func writeSkill(path, exe, home string, w io.Writer) error {
 	}
 	err = linkSkill(f.Name(), path)
 	if aside != "" && err != nil && !os.IsExist(err) { // the new one did not go in: the old one goes back (review d997d1fc)
-		if lerr := os.Link(aside, path); lerr != nil {
-			return fmt.Errorf("%v; the previous skill is kept at %s", err, aside)
+		if lerr := restoreSkill(aside, path); lerr != nil { // the .gitignore stays: it keeps that copy, with this computer's paths, out of commits (task 249, Diego #209)
+			return fmt.Errorf("%v; the previous skill is kept at %s, which TRACE's .gitignore beside it keeps out of a project's commits until you move it back to %s or delete it", err, aside, filepath.Base(path))
 		}
 	}
 	if aside != "" {
@@ -213,6 +223,9 @@ func writeSkill(path, exe, home string, w io.Writer) error {
 		fmt.Fprintf(w, "skill left alone: %s appeared while install wrote it\n", path)
 		return nil
 	} else if err != nil {
+		if old == nil { // a first install that did not go in (no hard links there) leaves no .gitignore alone (task 249)
+			err = errors.Join(err, unignoreEmpty(path, f.Name()))
+		}
 		return err
 	}
 	fmt.Fprintf(w, "skill written: %s (Claude Code lists it in every session: when to search this memory)\n", path)
@@ -240,10 +253,49 @@ func removeSkill(path string, w io.Writer) error {
 	if err := os.Remove(aside); err != nil {
 		return err
 	}
+	fmt.Fprintf(w, "skill removed: %s\n", path)
+	// a copy an earlier failure left, or a skill an install put back meanwhile, keeps its .gitignore (reviews 24136fa5780593cd, ae86a07fcf9a0df4)
+	if left, err := skillsLeft(path, true); err != nil || left {
+		fmt.Fprintf(w, "%s kept: a skill or a copy of one (.SKILL-*.tmp) is still there, with this computer's paths\n", filepath.Join(filepath.Dir(path), ".gitignore"))
+		return err
+	}
 	_, err = ignoreSkill(path, false)
 	os.Remove(filepath.Dir(path)) // only when empty
-	fmt.Fprintf(w, "skill removed: %s\n", path)
 	return err
+}
+
+// unignoreEmpty removes the temporary file tmp, then TRACE's .gitignore beside the skill at path, and the folder when
+// empty, unless a copy of a skill an earlier failure left (.SKILL-*.tmp) is still there: the .gitignore keeps that
+// copy, which holds this computer's paths, out of a project's commits (task 249, advise trace-249).
+func unignoreEmpty(path, tmp string) error {
+	if tmp != "" {
+		if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if kept, err := skillsLeft(path, true); err != nil || kept {
+		return err
+	}
+	_, err := ignoreSkill(path, false)
+	os.Remove(filepath.Dir(path)) // only when empty
+	return err
+}
+
+// skillsLeft says whether the folder of the skill at path holds a copy of a skill an earlier failure left
+// (.SKILL-*.tmp), or, with skill, a SKILL.md: TRACE's .gitignore keeps those out of commits, so it stays (task 249,
+// Diego #209). The folder is read as it is, never as a pattern (a folder named project[1]); unreadable, it is taken
+// as holding one (review 62e2b9674cff0742).
+func skillsLeft(path string, skill bool) (bool, error) {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return true, err
+	}
+	for _, e := range entries {
+		if n := e.Name(); skill && n == filepath.Base(path) || strings.HasPrefix(n, ".SKILL-") && strings.HasSuffix(n, ".tmp") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // skillIgnore is the .gitignore install leaves in the skill's folder: in a project under git, TRACE's files there (the

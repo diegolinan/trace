@@ -1910,7 +1910,18 @@ took only a day and a hit could not be opened (built at Diego's request).
   d997d1fc; test `TestSkillReplaceFailsAndIgnoreEdited`). Known limit (agreed with Codex, review 128b9605): an
   install and an uninstall of the same folder run at once can leave the skill without its `.gitignore`, so a
   `git add .` then could commit this computer's paths; no lock is taken for two commands a person types, and the next
-  install writes the `.gitignore` again. The skill names any home other than `~/.trace`, even one `TRACE_HOME` made
+  install writes the `.gitignore` again. A first install whose skill cannot go in (a disk without hard links) removes
+  its temporary file, then TRACE's `.gitignore` and the folder when empty, unless the folder cannot be read or holds a
+  `SKILL.md` or a `.SKILL-*.tmp` copy an earlier failure left, which the `.gitignore` keeps out of commits (task 249;
+  tests `TestSkillThatCannotGoInLeavesNoIgnoreAlone`, `TestFailedInstallKeepsTheIgnoreOfAnotherSkill`). An update
+  whose new skill cannot go in and whose previous one cannot come back says where that copy is, and the `.gitignore`
+  stays while it is there, since it holds this computer's paths (task 249; Diego, 2026-12-31, #209; test
+  `TestUpdateThatLosesTheSkillSaysWhereAndKeepsTheIgnore`). The same
+  known limit holds for two installs at once into one folder, one failing: the failed one's cleanup can remove the
+  `.gitignore` the other just relied on, so a `git add .` then could commit this computer's paths; run install again,
+  alone, before staging (advise trace-249b). If that cleanup cannot create its temporary file (a disk with no room
+  for new files), TRACE's `.gitignore` may stay, and uninstall then finds no skill to remove it with: it exposes no
+  paths, but keeps ignoring its three names (advise trace-249c). The skill names any home other than `~/.trace`, even one `TRACE_HOME` made
   the default where install ran; a skill that cannot be moved aside fails uninstall instead of being forgotten
   (review 48ebeafb; test `TestSkillHomeAndUnmovable`). Uninstall
   still forgets the hooks it removed when the skill cannot be removed. (Codex, advice on task 242.) A skill that

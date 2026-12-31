@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -154,14 +155,13 @@ func TestSearchEval(t *testing.T) {
 	var set []evalSearch
 	sc := bufio.NewScanner(f)
 	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ { // n counts every line, blank ones too, as an editor does
 		if strings.TrimSpace(sc.Text()) == "" {
 			continue
 		}
-		var e evalSearch
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Q == "" || len(e.Answers) == 0 ||
-			slices.ContainsFunc(e.Answers, func(a string) bool { return !evalAnswer.MatchString(a) }) {
-			t.Fatalf("set line %q: %v", sc.Text(), err)
+		e, err := evalLineErr(sc.Bytes())
+		if err != nil {
+			t.Fatalf("set line %d: %v", n, err) // never the line: the set's searches are private (task 249)
 		}
 		set = append(set, e)
 	}
@@ -262,10 +262,50 @@ func TestEvalAnswersWellFormed(t *testing.T) {
 	if err != nil {
 		t.Skip("no set here:", err)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		var e evalSearch
-		if json.Unmarshal([]byte(line), &e) != nil || slices.ContainsFunc(e.Answers, func(a string) bool { return !evalAnswer.MatchString(a) }) {
-			t.Errorf("set line %q", line)
+	searches := 0
+	for i, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
 		}
+		searches++
+		if _, err := evalLineErr([]byte(line)); err != nil {
+			t.Errorf("set line %d: %v", i+1, err) // never the line: the set's searches are private (task 249)
+		}
+	}
+	if searches == 0 { // an empty set is no set (review fbe8850d804e)
+		t.Error("the set holds no search")
+	}
+}
+
+// evalLineErr says what is wrong with one line of the search set, in words that quote none of it: the set's searches
+// are private (task 249); nil for a well-formed search.
+func evalLineErr(line []byte) (evalSearch, error) {
+	var e evalSearch
+	switch {
+	case json.Unmarshal(line, &e) != nil: // its error can quote the line
+		return e, errors.New("not a JSON search")
+	case e.Q == "":
+		return e, errors.New("no q")
+	case len(e.Answers) == 0:
+		return e, errors.New("no answers")
+	}
+	for i, a := range e.Answers {
+		if !evalAnswer.MatchString(a) {
+			return e, fmt.Errorf("answer %d is not <session>#<seq>", i+1)
+		}
+	}
+	return e, nil
+}
+
+// Task 249: a line of the set that is wrong is reported by its number and what is wrong, never its text.
+func TestEvalLineErrQuotesNothing(t *testing.T) {
+	for _, line := range []string{`{"q":"mi clave privada"`, `{"q":"","answers":["abcdefgh#1"]}`, `{"q":"mi clave privada","answers":[]}`,
+		`{"q":"mi clave privada","answers":["mi clave privada"]}`} {
+		if _, err := evalLineErr([]byte(line)); err == nil || strings.Contains(err.Error(), "clave") {
+			t.Errorf("line %q: %v", line, err)
+		}
+	}
+	if _, err := evalLineErr([]byte(`{"q":"x","answers":["abcdefgh#12"]}`)); err != nil {
+		t.Errorf("a good line: %v", err)
 	}
 }
