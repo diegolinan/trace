@@ -80,6 +80,9 @@ func (o opts) agreeEveryProject() error {
 
 // onDisk counts the transcripts and rollouts an import with no scope reads, and their size with the tool results.
 func onDisk(projects, codexDir string) (n int, size int64) {
+	// the folders as the kernel names them, as the import reads them (publish review trace-032655db405d-95b7e084d702)
+	projects, _ = kernelRoot(projects)
+	codexDir, _ = kernelRoot(codexDir)
 	files, results, _ := transcriptFiles(projects, "")
 	n = len(files)
 	for r := range results {

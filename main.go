@@ -43,6 +43,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -255,8 +256,8 @@ func (o *opts) defaults() {
 	}
 	def("db", &o.dbPath, filepath.Join(data, "trace.db"))
 	if claudeOn(cfg) {
-		def("projects", &o.projects, filepath.Join(claudeDir(), "projects"))
-		def("history", &o.history, filepath.Join(claudeDir(), "history.jsonl"))
+		def("projects", &o.projects, under(claudeDir(), "projects"))
+		def("history", &o.history, under(claudeDir(), "history.jsonl"))
 	}
 	def("archive", &o.archive, filepath.Join(data, "raw"))
 	o.otherStore = o.given["db"] && !samePath(o.dbPath, filepath.Join(data, "trace.db"))
@@ -641,10 +642,16 @@ func cmdRestore(o opts) error {
 	if st, err := os.Stat(o.archive); err != nil || !st.IsDir() {
 		return fmt.Errorf("restore needs the raw copies folder; %s is not one (set -archive)", o.archive)
 	}
+	// one folder for both the transcripts and the prompt log, as the kernel names it: joined by name before runImport
+	// resolves the root, the prompt log could come from another archive (review 322d34eb8b10ba64, task 263)
+	archive, err := kernelRoot(cleanPath(o.archive))
+	if err != nil || archive == "" {
+		return fmt.Errorf("restore needs the raw copies folder; %s is not one (set -archive): %v", o.archive, err)
+	}
 	return askedImport(o.dbPath, time.Minute, "restore", func(db *sql.DB) error {
 		// the prompt log's copy is where the archive puts ~/.claude/history.jsonl; those of logs by other names,
 		// beside it in prompt-logs/, are found from it (importClaude, task 264)
-		return runImport(db, o.archive, filepath.Join(o.archive, ".claude", "history.jsonl.gz"), "", "", o.scope, "restore")
+		return runImport(db, archive, filepath.Join(archive, ".claude", "history.jsonl.gz"), "", "", o.scope, "restore")
 	})
 }
 
@@ -840,6 +847,14 @@ var reportedImport = map[string]bool{"manual": true, "restore": true, "install":
 
 func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger string) error {
 	projects, history, codex, archive = cleanPath(projects), cleanPath(history), cleanPath(codex), cleanPath(archive)
+	var rootErrs []string
+	for _, r := range []*string{&projects, &codex} { // walked by lexical joins: resolved first (task 263)
+		k, err := kernelRoot(*r)
+		if err != nil {
+			rootErrs = append(rootErrs, shown(err))
+		}
+		*r = k
+	}
 	start := time.Now().UTC().Format(time.RFC3339)
 	res, err := db.Exec("insert into ingest_run(started_at, trigger) values (?, ?)", start, trigger)
 	if err != nil {
@@ -851,6 +866,7 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 		beats: newStamper(activeHome, time.Now())}
 	defer im.closeRaw()
 	files, errs := im.importClaude(projects, history, archive, scope)
+	errs = append(errs, rootErrs...)
 	if codex != "" {
 		cf, cerrs := im.importAllCodex(codex)
 		files, errs = append(files, cf...), append(errs, cerrs...)
@@ -887,6 +903,41 @@ func cleanPath(p string) string {
 		return p
 	}
 	return filepath.Clean(p)
+}
+
+// under is name in dir. A dir with a ".." only the kernel resolves is not cleaned by the join: the path keeps it, for
+// kernelRoot or the kernel to resolve (CLAUDE_CONFIG_DIR=/tmp/link/../claude, review a317a94e2ff02532).
+func under(dir, name string) string {
+	if dotDotKept(dir) {
+		return strings.TrimSuffix(dir, "/") + "/" + name
+	}
+	return filepath.Join(dir, name)
+}
+
+// kernelRoot is a folder an import walks, as the kernel names it. Off Windows a root with ".." is resolved link by
+// link (EvalSymlinks applies each ".." after following the links before it, as the kernel does), so the lexical joins
+// of the walks below it stay in that folder, never in the one a lexical clean names (task 263, advise trace-263). A
+// root that does not exist, a dangling link on the way included, is "": no source, nothing read, not even a decoy at
+// the lexical place; any other failure is an error and the root is "" too.
+func kernelRoot(p string) (string, error) {
+	if !dotDotKept(p) {
+		return p, nil
+	}
+	// the kernel first: EvalSymlinks can drop a ".." after a folder it may list but not pass through (review
+	// 322d34eb8b10ba64); a root the kernel cannot reach is not read
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("%s: %w", p, err)
+	}
+	r, err := filepath.EvalSymlinks(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", p, err)
+	}
+	return r, nil
 }
 
 // dotDotKept says p has a ".." that only the kernel can resolve: off Windows, after following links.

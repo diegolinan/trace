@@ -327,7 +327,10 @@ func pruneWhenQuiet(session, projects string, cands []string) []string {
 // quiet says whether no transcript in the served folders, other than the session's own and its subagents', was
 // written in the last 75 minutes, each file by its own modification time.
 func quiet(projects, session string) bool {
-	files, _, _ := transcriptFiles(projects, servedScope(cfg.Prune.Settings))
+	files, _, err := transcriptFiles(projects, servedScope(cfg.Prune.Settings))
+	if err != nil { // a folder it cannot read may hold a live session
+		return false
+	}
 	for _, f := range files {
 		id, _, parent, _ := sessionFor(f)
 		if fi, err := os.Stat(f); id != session && parent != session && err == nil && time.Since(fi.ModTime()) < pruneQuiet {

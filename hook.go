@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -54,18 +55,68 @@ func admitted(in hookInput, host, projects string) (ok, cwdIn bool) {
 	return host == "claude-code" && ownTranscriptInScope(in, projects), false
 }
 
+// realDir is a folder as the kernel reaches it, every link resolved; false when the kernel cannot reach it.
+func realDir(p string) (string, bool) {
+	if st, err := os.Stat(p); err != nil || !st.IsDir() { // a file is no folder to pass through (review 715b6bd7c66cddec)
+		return "", false
+	}
+	// absolute before resolving, so a relative root and an absolute transcript compare (publish review
+	// trace-032655db405d-e68bee84ad5d); joined by hand, as Abs would clean a ".." by name
+	if !filepath.IsAbs(p) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", false
+		}
+		p = wd + string(filepath.Separator) + p
+	}
+	r, err := filepath.EvalSymlinks(p)
+	return r, err == nil
+}
+
 // ownTranscriptInScope says whether a Claude Code call's transcript is its session's own and lies in the transcripts
 // folder (projects) under a project folder in scope.
 func ownTranscriptInScope(in hookInput, projects string) bool {
 	if projects == "" || in.Transcript == "" || in.SessionID == "" {
 		return false
 	}
-	// The transcript must be this session's own (or, inside a subagent, its parent's), not a path borrowed from another.
-	if id, _, parent, _ := sessionFor(in.Transcript); id != in.SessionID && parent != in.SessionID {
+	// Both as the kernel names them, as the import reads the folder: a ".." only the kernel resolves is not cleaned by
+	// name (review 9ace57fb96085b83, task 263); one that cannot be resolved admits nothing.
+	// When either holds such a "..", both are resolved whole, links included, or a link elsewhere on one path only
+	// (macOS /var) would set them apart; the transcript's folder, not the file: at a session's start the file may not
+	// be written yet.
+	root, transcript := projects, in.Transcript
+	if runtime.GOOS == "windows" {
+		// ".." is by name here, so Abs is the kernel's reading; it puts both on their drive, a drive-less rooted \x
+		// and a relative path alike (reviews 0088f56c40983a80, 7de68accedad5258)
+		r, rerr := filepath.Abs(root)
+		t, terr := filepath.Abs(transcript)
+		if rerr != nil || terr != nil {
+			return false
+		}
+		root, transcript = r, t
+	} else if dotDotKept(root) || dotDotKept(transcript) || filepath.IsAbs(root) != filepath.IsAbs(transcript) {
+		// also when only one is absolute: Rel cannot compare them otherwise (review 03daf4394e84b8d8)
+		i := strings.LastIndexAny(transcript, "/"+string(filepath.Separator))
+		if i < 0 { // a bare name is in the working folder (review 7bb35e978e3a513b)
+			transcript, i = "./"+transcript, 1
+		}
+		if i == 0 {
+			return false
+		}
+		dir, ok := realDir(transcript[:i]) // not filepath.Dir: it cleans the ".." by name
+		if root, ok = realDir(root); !ok || dir == "" {
+			return false
+		}
+		transcript = dir + transcript[i:]
+	}
+	// The transcript must be this session's own (or, inside a subagent, its parent's), not a path borrowed from
+	// another: told from the path as resolved, so a link to another session's folder is that session's (review
+	// 715b6bd7c66cddec).
+	if id, _, parent, _ := sessionFor(transcript); id != in.SessionID && parent != in.SessionID {
 		return false
 	}
 	// On an error rel is "", which fails nested below like "." and "..".
-	rel, _ := filepath.Rel(filepath.Clean(projects), filepath.Clean(in.Transcript))
+	rel, _ := filepath.Rel(filepath.Clean(root), filepath.Clean(transcript))
 	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}

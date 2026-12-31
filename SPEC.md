@@ -654,6 +654,21 @@ the project folder; nothing ran, and nothing said so.
   `TestUnknownCopySetAsideAfterAnEmptyRewrite`, `TestUnknownCopyRebuiltWhole`, `TestCleanPathKeepsExtendedPaths`, `TestDotDotThroughALinkReadsTheKernelsFile`,
   `TestPathSpelledAnotherWayIsTheSameFile`, `TestLoneOddPathTakesTheCleanOne`, `TestRelativeOddPathTakesTheCleanOne`,
   `TestTwinPathsRepaired`, `TestOlderRestoreSetAsideReadAgain`, `TestPromptLogsSameSecondOrder` (-10 after -2).
+- **I7c.** The `-projects` and `-codex` roots are walked by joining names to them, and a join cleans `..` by name: off
+  Windows a root with `..` in it is first resolved link by link, as the kernel resolves it (each `..` after the links
+  before it), so the walk, the tool results, the Codex sessions, archived sessions and session index are read from the
+  folder the kernel names, never from the one a clean by name names, and the paths stored are under it. A root that
+  does not exist, through a dangling link too, reads nothing; any other failure to resolve it is reported and reads
+  nothing either, a folder on the way the user may list but not pass through included, which the kernel is asked
+  first (task 263, advise trace-263, review 322d34eb8b10ba64). `trace restore` resolves its `-archive` the same way
+  before it names the prompt log's copy in it, so transcripts and prompt log come from one folder. The default
+  `-projects` and `-history` under a `CLAUDE_CONFIG_DIR` with such a `..` keep it (no clean by name), so the import
+  reads the profile the kernel names (review a317a94e2ff02532); a hook's transcript is admitted against that same
+  folder: when the transcripts folder or the transcript's path holds such a `..`, both are resolved whole, the
+  transcript by its folder (its file may not be written yet at a session's start), and one the kernel cannot reach
+  admits nothing (review 9ace57fb96085b83). Rows of such a
+  root read before stay as they are. Tests (off Windows): `TestProjectsRootThroughALinkAndDotDot`,
+  `TestCodexRootThroughALinkAndDotDot`, `TestRootThroughALinkAndDotDotEdges`, `TestClaudeConfigDirThroughALinkAndDotDot`.
 - **I8.** When the import cannot write a transcript's raw copy, its session names or the rule-file texts it
   loaded, that file's import fails and keeps nothing of it, so the next run reads it again. Tests:
   `TestRawCopyFailureKeepsNothing`, `TestNameStoreFailureKeepsNothing`, `TestRuleTextStoreFailureKeepsNothing`.

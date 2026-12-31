@@ -64,6 +64,14 @@ func (im *importer) closeRaw() {
 // transcript keeps only as a 2 KB preview, which Claude Code's cleanup deletes with the session. Each comes with its
 // size as the folder lists it, -1 for anything but a plain file (task 260).
 func transcriptFiles(projectsDir, scope string) (out []string, results map[string]int64, err error) {
+	// as the kernel names it, for every caller (import, prune, install's count): publish review
+	// trace-032655db405d-95b7e084d702
+	if projectsDir, err = kernelRoot(projectsDir); err != nil {
+		return nil, nil, err
+	}
+	if projectsDir == "" { // no projects folder (kernelRoot found none): nothing to walk
+		return nil, nil, nil
+	}
 	dirs, err := projectDirs(projectsDir)
 	if err != nil {
 		return nil, nil, err
