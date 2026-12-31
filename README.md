@@ -363,7 +363,7 @@ trace task sprint add|out <id>    put an open story into the open sprint, or bac
 trace task sprint close           close the open sprint and its review; refused while a story in it is open
 trace task done|drop <id>         close an open task, with the message that closed it; done refuses while a
                                   criterion is unmet, and both refuse while a task under it is open
-trace task told <id>              the user was told of a fired task: its session's Stop hook stops holding the turn
+trace task told <id> <marker>     the user was told of a fired task (the marker its reminder names): its Stop hook stops holding
 trace task board                  the board as a page: writes board.html beside the store and opens it in the browser; four
                                   columns (to do, waiting, in progress, closed in the last 14 days), with search and filters;
                                   a card opens its criteria, what it waits on and the words that asked for it; a snapshot,

@@ -25,7 +25,7 @@
 //	                        flags always go before the words; a flag after them is refused (SPEC E6)
 //	trace rules             the rule card a session in this folder gets (re-injection, opt-in)
 //	trace stats
-//	trace task add -text "<what>" [-at "YYYY-MM-DD HH:MM" [-zone UTC-3]] [-self] | done <id> | drop <id> | told <id> | list   the user's tasks
+//	trace task add -text "<what>" [-at "YYYY-MM-DD HH:MM" [-zone UTC-3]] [-self] | done <id> | drop <id> | told <id> <marker> | list   the user's tasks
 //	trace lesson add -text "<lesson>" -evidence "<words of a tool result>" [-machine] [-about <regexp>] | drop <id> | list [-all]   what agents learned by testing
 //	trace alarm [-stop]     fires tasks at their time; started by the start hook and task add -at (-stop: stop it)
 //	trace keep <folder>     recall the sessions of a project inside the system temp folder (config.json "keep")

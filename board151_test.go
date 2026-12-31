@@ -90,8 +90,13 @@ func TestAlarmDeliveredStaysWhenNamingFails(t *testing.T) {
 		t.Fatalf("due %v %v", due, err)
 	}
 	to := &liveTarget{via: "fake", id: "s1", send: func(string) error { return nil }}
-	if err := fire(alarm, now, due[0], to, ""); err == nil || !strings.Contains(err.Error(), "locked") {
-		t.Fatalf("the naming was not tried: %v", err)
+	// reported on stderr, not returned: the alarm goes on to its next task (task 153, review 7961b39693205807)
+	var ferr error
+	if said := smStderr(t, func() { ferr = fire(alarm, now, due[0], to, "") }); ferr != nil || !strings.Contains(said, "locked") {
+		t.Fatalf("a failed naming ends the alarm's round (%v) or is not reported: %q", ferr, said)
+	}
+	if got := mutStr(t, alarm, `select count(*) from task_named`); got != "0" {
+		t.Errorf("the refused naming was written")
 	}
 	if got := mutStr(t, alarm, `select fire_state from task where id = 1`); got != "delivered" {
 		t.Errorf("fire_state %q", got)

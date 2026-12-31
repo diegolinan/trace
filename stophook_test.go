@@ -64,7 +64,7 @@ func TestStopHookHoldsUntilTold(t *testing.T) {
 	}
 	rzExec(t, db, "update task set holds = 0")
 	var w bytes.Buffer
-	if err := taskTold(db, []string{"told", "1"}, &w); err != nil || w.String() != "task 1: told\n" {
+	if err := taskTold(db, []string{"told", "1", "trace-alarm:1:00112233aabbccdd"}, &w); err != nil || w.String() != "task 1: told\n" {
 		t.Fatalf("task told: %v, %q", err, w.String())
 	}
 	if err := taskClose(db, []string{"done", "2"}, false, &w); err != nil {
@@ -198,12 +198,12 @@ func TestInstallAddsTheStopHookThatHolds(t *testing.T) {
 	}
 }
 
-// SPEC A8, the command: `trace task told <id>` ends the hold for the next stop.
+// SPEC A8, the command: `trace task told <id> <marker>` ends the hold for the next stop.
 func TestTaskToldCommand(t *testing.T) {
 	db, dbPath := shStore(t)
 	db.Close()
 	root := t.TempDir()
-	if out, errOut, code := runTrace(t, root, "", nil, "task", "told", "-db", dbPath, "-archive=", "1"); code != 0 || out != "task 1: told\n" {
+	if out, errOut, code := runTrace(t, root, "", nil, "task", "told", "-db", dbPath, "-archive=", "1", "trace-alarm:1:00112233aabbccdd"); code != 0 || out != "task 1: told\n" {
 		t.Fatalf("task told: exit %d, %q %q", code, out, errOut)
 	}
 	b, _ := json.Marshal(map[string]any{"hook_event_name": "Stop", "session_id": "s1", "cwd": filepath.Dir(dbPath)})

@@ -1408,7 +1408,7 @@ reason (A9 matches the marker in every shape listed there).
   checks makes an on-time fire up to a minute late, which it does not mention. Tests:
   `TestLateTaskFiresOnceSayingHowLate`, `TestNonexistentLocalTimeRefused`, `TestRepeatedLocalTimeTakesEarlier`.
 - **A4.** The message is an order, not a time, and only its fixed wrapper is the order: if you are in the middle of
-  something, finish it, then end the reply by telling the user; then run `trace task told <id>`; close the task as
+  something, finish it, then end the reply by telling the user; then run `trace task told <id> <marker>`; close the task as
   the project's rules on closing tasks say, and where they say nothing only after asking the user (since task 199:
   a project's rule closing routine tasks between roles was contradicted; Diego, 2026-12-31, #207). The task's text and the words that asked for it are quoted as what to report to the
   user, never as instructions to carry out (any agent in the tree can write a task's text). A task no message
@@ -1434,12 +1434,23 @@ reason (A9 matches the marker in every shape listed there).
 - **A7.** A task fired and not told, for any reason (no qualifying session, a failed delivery, a crash, or the
   target session closed before telling), is listed as late in every start block until told or closed, and the
   prompt hook names it once per session; naming it is not a fire. The session the alarm delivered it into already
-  has it in the alarm's message, so the prompt hook never names it there. A failed delivery is recorded with its reason,
+  has it in the alarm's message, so the prompt hook never names it there, nor while the alarm is still delivering
+  it there or has delivered it without naming it yet; once that delivery failed (or crashed) it names it there too
+  (task 153; `TestTargetSessionSeesTheReminderOnce`). If a prompt hook dies after committing its claim but before
+  returning the reminder, later prompts in that session skip it too; recovery is the next eligible Stop hold (A8),
+  the late list, or another session (advise trace-153b; `TestDeadPromptClaimIsLeftToTheStopHold`). A claim still
+  delivering 5 minutes after it was made (a send takes seconds) was left by an alarm that died, and the target's
+  prompt hook names it. One due task's failure stops no other in the alarm's round: a naming that fails after a
+  delivery is reported and the alarm goes on, the task delivered; a store error on a claim or a result is returned
+  after the round (A2) (`TestFailureOnOneDueTaskDoesNotStopTheNext`). A failed delivery is recorded with its reason,
   and `trace stats` shows each deliverer's last failure, so an update that breaks a deliverer shows up. Tests:
   `TestFiredUntoldTaskNamedOncePerSession` (the late list and the naming, built), `TestDeliveredSessionNotNamedAgain`,
   `TestUntoldTaskShowsLateAndFailureIsReported`.
-- **A8.** Told. `trace task told <id>` records that the user was told and when; the session is the one the claim
-  targeted. `task done` and `task drop` also count as told. While a task delivered into a session is not told,
+- **A8.** Told. `trace task told <id> <marker>` records that the user was told and when; the session is the one the claim
+  targeted. The marker is the one the alarm's message, the prompt hook's reminder or the stop hook's hold names
+  (each ends with the whole command), and told lands only on that
+  delivery: a told from a reminder before a `task at` moved the task, or a bare told for a task that has a marker,
+  changes nothing and says to run the command the latest reminder names (task 153; `TestToldTakesTheCurrentMarker`). `task done` and `task drop` also count as told. While a task delivered into a session is not told,
   that session's stop hook keeps the turn going and names the task (Claude Code: exit 2 with the reason on stderr;
   Codex: `decision: "block"` with a `reason`). Only the main session's stop event holds: never a subagent's stop
   or a payload carrying an `agent_id`. When the hook already held the turn (`stop_hook_active`) it lets the turn

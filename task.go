@@ -27,7 +27,7 @@ func cmdTask(o opts) error {
 		run = taskCommands[o.args[0]]
 	}
 	if run == nil {
-		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id>, met <id> <n>, link <a> <b> [related|blocks|duplicates], note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list [-ready] [-text "<words>"] or help (the guide to the board)`)}
+		return usageError{errors.New(`task needs add -text "<what>" [-at "<when>" [-zone UTC-3] [-every day|week|<n>d|<n>h]] [-after <id>] [-needs "<what>"] [-then "<criterion>"] [-level epic|story|task|subtask] [-under <id>] [-kind story|bug|chore|spike|impediment] [-points 1|2|3|5|8|13] [-self], then <id> "<criterion>", under <id> <parent|none>, level <id> <level>, kind <id> <kind>, points <id> <n>, sizes, stop <id>, order <id> <n>, sprint -at "<when>" -text "<goal>" <id>..., sprint add|out <id>, sprint close, done <id>, drop <id>, told <id> <marker>, met <id> <n>, link <a> <b> [related|blocks|duplicates], note <id> "<what; where>" (or note -text "<what; where>" <id>), show <id>, at <id> "<when>", start <id>, list [-ready] [-text "<words>"] or help (the guide to the board)`)}
 	}
 	if o.args[0] == "at" && len(o.args) == 3 {
 		o.at = o.args[2] // read as task add reads -at, with -zone (SPEC T31)
@@ -588,8 +588,10 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 	}
 	rows, err := tx.Query(`select t.id, t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, t.announced_at, t.marker, `+tagSQL+` from task t left join event e on e.id = t.asked_event
 		left join task p on p.id = t.parent_id
-		where t.closed_at is null`+untold+` and not exists (select 1 from task_named n where n.task_id = t.id and n.session_id = ?)
-		order by t.id`, session)
+		where t.closed_at is null`+untold+` and not exists (select 1 from task_named n where n.task_id = t.id and n.session_id = ?1)
+		and not (t.fire_session is ?1 and t.id not in (select value from json_each(?2)) and (coalesce(t.fire_state, '') = 'delivered'
+			or coalesce(t.fire_state, '') = 'delivering' and cast(t.announced_at as text) > ?3))
+		order by t.id`, session, claimedIDs(claimed), clockNow().Add(-sendWait).UTC().Format(time.RFC3339)) // the alarm's message reaches this session itself (task 153)
 	if err != nil {
 		return nil, err
 	}
@@ -607,7 +609,9 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 			bad = append(bad, id) // not named: once repaired, its whole reminder still comes
 			continue
 		} else {
-			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "), taskWords(redacted(text), asked, self))) // stored before a newer rule (review 357661abfef89fb9)
+			// redacted: stored before a newer rule (review 357661abfef89fb9); told with this delivery's marker (review 0e667a18252569c2)
+			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s; once %[1]s is told, run %[5]s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "),
+				taskWords(redacted(text), asked, self), toldCmd(id, marker.String)))
 		}
 		ids = append(ids, id)
 		told[id] = [2]sql.NullString{at, marker}
@@ -718,8 +722,8 @@ func stopReason(dbPath, session string) string {
 	defer db.Close()
 	// a marker TRACE did not write for this task (a hand edit) is replaced, never dropped: without one the reason would
 	// come back as the user's words (alarmOr; task 162, Codex); glob stops at a NUL, so one is refused apart
-	rows, err := db.Query(`update task set holds = holds + 1, marker = case when typeof(marker) = 'text' and marker glob 'trace-alarm:' || id || ':`+
-		strings.Repeat("[0-9a-f]", 16)+`' and instr(marker, char(0)) = 0 then marker else `+markerSQL("id")+` end
+	// a valid marker stored as a blob keeps its value, now as text: a told a reminder named still lands (review 6d74d8dd6f59f36a)
+	rows, err := db.Query(`update task set holds = holds + 1, marker = case when `+ownMarkerTextSQL+` then cast(marker as text) else `+markerSQL("id")+` end
 		where fire_session = ? and fire_state = 'delivered' and told_at is null and closed_at is null and holds < 2 returning id, text, marker`, session)
 	if err != nil {
 		return ""
@@ -739,7 +743,7 @@ func stopReason(dbPath, session string) string {
 			marker = ""
 		}
 		lines = append(lines, strings.TrimSuffix(fmt.Sprintf("TRACE: task %d was delivered to this session and %s has not been told. Before you end, tell %s about it "+
-			"(%s), then run %s.\n%s", id, userName(), userName(), what, traceCmd("task told", fmt.Sprintf(" %d", id)), marker), "\n"))
+			"(%s), then run %s.\n%s", id, userName(), userName(), what, toldCmd(id, marker), marker), "\n"))
 	}
 	if rows.Err() != nil {
 		return ""
@@ -747,9 +751,28 @@ func stopReason(dbPath, session string) string {
 	return strings.Join(lines, "\n")
 }
 
-// taskTold records that the user was told of a fired task (SPEC A8); its session's stop hook holds no more.
-var taskTold = taskMark{`update task set told_at = ?1 where id = ?3 and announced_at is not null and told_at is null and closed_at is null`,
-	"a fired task waiting to be told", "told"}.run
+// taskTold records that the user was told of a fired task (SPEC A8); its session's stop hook holds no more. It takes
+// the marker the reminder named and lands only on that delivery: a told from a reminder before a task at, or a bare
+// one for a task that has a marker, changes nothing (task 153).
+func taskTold(db *sql.DB, args []string, w io.Writer) error {
+	if len(args) < 2 {
+		return usageError{fmt.Errorf("task told needs a task id and the marker its reminder names")}
+	}
+	marker := ""
+	if len(args) > 2 {
+		marker = args[2]
+	}
+	res, err := db.Exec(`update task set told_at = ?1 where id = ?2 and announced_at is not null and told_at is null and closed_at is null
+		and (case when ?3 = '' then not (`+ownMarkerTextSQL+`) else cast(marker as text) = ?3 end)`, clockNow().UTC().Format(time.RFC3339), args[1], marker)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("task %s is not a fired task waiting to be told by that reminder: run the task told command the latest reminder of it names; nothing changed", args[1])
+	}
+	fmt.Fprintf(w, "task %s: told\n", args[1])
+	return nil
+}
 
 // taskStop puts a task in progress back to to do, with when and the session (SPEC T16).
 var taskStop = taskMark{`update task set started_at = null, started_session = null, stopped_at = ?1, stopped_session = nullif(?2, '')
@@ -801,3 +824,17 @@ func needsParent(db *sql.DB, nothing string, except any) error {
 // beforeNaming runs between nameUntold's read and its naming: a test moves a task there, as a task at in another
 // process would.
 var beforeNaming = func(*sql.DB) {}
+
+// claimedIDs is the ids nameUntold claimed in this call, as a JSON array for json_each: those it says itself.
+func claimedIDs(claimed map[int64]string) string {
+	ids := make([]string, 0, len(claimed))
+	for id := range claimed {
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	return "[" + strings.Join(ids, ",") + "]"
+}
+
+// sendWait is how long a delivery the alarm claimed counts as on its way: past it, a claim still delivering is one an
+// alarm that died left (until the next alarm records it crashed), and the target's prompt hook names it (task 153,
+// review 7961b39693205807).
+const sendWait = 5 * time.Minute

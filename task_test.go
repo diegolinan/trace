@@ -320,7 +320,8 @@ func TestDueTaskAnnouncedOnceAtNextPrompt(t *testing.T) {
 	_, off := dueAt.Zone()
 	due := dueAt.Format("Monday 2006-01-02 15:04") + " (" + offsetName(off) + ")" // a task with no stored offset: the computer's
 	want := `Reminder for Ana: task 1, due ` + due + `: call the bank (asked: "avisame a las 10 que llame al banco")`
-	if !strings.HasPrefix(got, want+"\n\n") || !strings.Contains(got, "SM-RULE keep it") {
+	first, _, _ := strings.Cut(got, "\n\n") // the reminder ends with the told command its marker makes (task 153)
+	if !strings.HasPrefix(first, want+"; once Ana is told, run ") || !strings.Contains(first, " task told 1 trace-alarm:1:") || !strings.Contains(got, "SM-RULE keep it") {
 		t.Fatalf("want the reminder line first, then the card:\n%s", got)
 	}
 	for _, never := range []string{"no time", "closed", "later"} {

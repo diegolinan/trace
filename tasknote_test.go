@@ -122,7 +122,7 @@ func TestTaskNoteShownEverywhere(t *testing.T) {
 		t.Fatalf("due %v, %v", due, err)
 	}
 	msg := alarmMessage(due[0], "trace-alarm:1:0123456789abcdef", 0)
-	if i := strings.Index(msg, whole); i < 0 || !strings.Contains(msg, "noted 3h ago") || i > strings.Index(msg, "trace-alarm:1:") {
+	if i := strings.Index(msg, whole); i < 0 || !strings.Contains(msg, "noted 3h ago") || i > strings.LastIndex(msg, "trace-alarm:1:") { // the last: the told command names the marker too (task 153)
 		t.Errorf("the alarm's message:\n%s", msg)
 	}
 	if open := tnTaskLines(tnBlock(t, root, lsDir)); len(open) != 1 || !strings.Contains(open[0], short) || strings.Contains(open[0], whole) || !strings.Contains(open[0], "noted 3h ago") {

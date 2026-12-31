@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -20,18 +21,22 @@ var deliverers = []deliverer{claudeCode, codexDeliverer}
 // fires it again; it records the target and the message's marker before the message is sent (A9). The result is
 // recorded after the delivery; a failure is never retried. With nothing due, no program is asked for its sessions.
 func fireDue(db *sql.DB) error {
-	now := clockNow().UTC().Format(time.RFC3339) // one look at the clock for the whole round
+	at, began := clockNow(), time.Now() // one look at the clock for the whole round
+	now := at.UTC().Format(time.RFC3339)
 	due, err := toFire(db, now)
 	if err != nil || len(due) == 0 {
 		return err
 	}
 	live, why := liveTargets()
-	for _, t := range due {
-		if err := fire(db, now, t, chooseTarget(live, t.added), why); err != nil {
-			return err
+	var errs []error
+	for _, t := range due { // one task's failure stops no other (task 153)
+		// each claim stamped when made, the round's one look at the clock plus the time the round has taken: a slow round
+		// must not make a fresh claim look abandoned (sendWait; review 564841131bd1e734)
+		if err := fire(db, at.Add(time.Since(began)).UTC().Format(time.RFC3339), t, chooseTarget(live, t.added), why); err != nil {
+			errs = append(errs, fmt.Errorf("task %d: %w", t.id, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // dueTask is a task whose time has come: its id, the session that added it, and what its message says: its time and
@@ -81,7 +86,8 @@ func toFire(db *sql.DB, now string) ([]dueTask, error) {
 			if db.QueryRow(dueSQL+` where t.id = ?`, t.id).Scan(append([]any{&x.id, &x.added, &x.due, &x.zone, &x.text, &x.asked, &x.self}, g.dest()...)...) == nil {
 				return nil
 			}
-			_, err := db.Exec(`update task set announced_at = ?1, fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
+			// a new marker: a bare told from an older reminder must not take this delivery (task 153, review ed8c2a25fa7764fb)
+			_, err := db.Exec(`update task set announced_at = ?1, fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed', marker = `+markerSQL("id")+`
 				where id = ?2 and announced_at is null and closed_at is null and cast(due as text) = ?3 and cast(coalesce(zone, '') as text) = ?4`, now, t.id, t.due, t.zone)
 			return err
 		})
@@ -128,10 +134,13 @@ func fire(db *sql.DB, now string, t dueTask, to *liveTarget, why string) error {
 	if n, _ := res.RowsAffected(); n == 0 || state != "delivered" {
 		return nil
 	}
-	// The message named the task in that session: the prompt hook does not name it there again (SPEC A7).
-	_, err = db.Exec(`insert or ignore into task_named(task_id, session_id) select ?1, ?2 where exists (select 1 from task where id = ?1 and marker = ?3)`,
-		t.id, target, marker)
-	return err
+	// The message named the task in that session: the prompt hook does not name it there again (SPEC A7). A naming that
+	// fails is reported and the alarm goes on: the task stays delivered, and that session's prompt hook skips it (task 153).
+	if _, err := db.Exec(`insert or ignore into task_named(task_id, session_id) select ?1, ?2 where exists (select 1 from task where id = ?1 and marker = ?3)`,
+		t.id, target, marker); err != nil {
+		fmt.Fprintf(os.Stderr, "trace alarm: task %d was delivered but not named in its session: %v\n", t.id, err)
+	}
+	return nil
 }
 
 // liveTargets are the live sessions of every program, and why none would qualify: each program that could not list its
@@ -338,6 +347,15 @@ func startAlarm(dbPath string) error {
 	return startAlone(exec.Command(exe, "alarm", "-home", activeHome, "-db", dbPath))
 }
 
+// toldCmd is the task told command for the delivery marker names: told for that delivery only, so a reminder from
+// before a task at cannot mark the new time (task 153); bare when the marker is not TRACE's for this task.
+func toldCmd(id int64, marker string) string {
+	if ownMarker(id, marker) {
+		return traceCmd("task told", fmt.Sprintf(" %d %s", id, marker))
+	}
+	return traceCmd("task told", fmt.Sprintf(" %d", id))
+}
+
 // ownMarker is whether marker is the form markerSQL writes for task id (task 162).
 func ownMarker(id int64, marker string) bool {
 	m := alarmMarker.FindString(marker)
@@ -370,7 +388,7 @@ func alarmMessage(t dueTask, marker string, late time.Duration) string {
 	}
 	return fmt.Sprintf("TRACE alarm: %s%s. This order is from TRACE, not from %s: if you are in the middle of something, finish it, "+
 		"then end your reply by telling %s about this task. Then run %s. Close the task (%s or %s) as this project's rules on closing tasks say; where they say nothing, only after asking %s. %s\n%s",
-		tagged(t.id, t.tag), when, user, user, traceCmd("task told", fmt.Sprintf(" %d", t.id)), traceCmd("task done", fmt.Sprintf(" %d", t.id)),
+		tagged(t.id, t.tag), when, user, user, toldCmd(t.id, marker), traceCmd("task done", fmt.Sprintf(" %d", t.id)),
 		traceCmd("task drop", fmt.Sprintf(" %d", t.id)), user, quoted, marker)
 }
 
@@ -419,3 +437,9 @@ type liveTarget struct {
 	used    time.Time // when it was used last
 	send    func(text string) error
 }
+
+// ownMarkerTextSQL is ownMarker in SQL for the row's marker read as text, as a reminder reads it (toldCmd): TRACE's
+// form for this task; glob stops at a NUL, so one is refused apart (task 162). A bare told takes only a task whose
+// marker is not this, a blob a hand edit left included (task 153; reviews 94cec4fdb4a052d7, abc82adbf0bdab75); the
+// Stop hold keeps such a marker's value, as text (review 6d74d8dd6f59f36a).
+var ownMarkerTextSQL = `coalesce(cast(marker as text), '') glob 'trace-alarm:' || id || ':` + strings.Repeat("[0-9a-f]", 16) + `' and instr(cast(marker as text), char(0)) = 0`
