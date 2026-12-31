@@ -2256,7 +2256,16 @@ every day grows by ~2.5 GB a day, and that nothing restored; this section answer
   already at the final name, a hard link from it into `.staging/` (`ln`, removed at once) proves both are one file
   system before `mv`, which across two would copy and delete and could leave part of a file over the complete copy, so
   such a put fails with nothing moved (a remote that keeps no hard links fails too); a new copy is made by `ln` from
-  the staged file, whole at once and refused across two file systems, never by `mv` (review 61602bec). The listing names a link in the remote backup, as at a folder. At a folder every
+  the staged file, whole at once and refused across two file systems, never by `mv` (review 61602bec). Since task 279
+  a copy whose folder is on another file system than `.staging/` (a disk mounted inside the backup folder, told by
+  `df -P` naming two) is sent through a new file beside it, `.trace-<16 hex>.tmp`, created exclusively (`set -C`, so a
+  file already of that name is never taken or written over), checked for its size and renamed over the copy within
+  that folder, atomic; only a file this put created is removed when it fails, and none is ever removed for its name's
+  shape. Known limit: a connection cut while that file is written leaves it there, where the listing, `-check` and a
+  restore see it as a file of the backup (advise trace-279). TRACE reserves direct children of `.staging/` named
+  `<16 lowercase hexadecimal digits>.tmp` and may delete them even if created by hand (advise trace-279b). Tests:
+  `TestSSHPutAcrossFileSystems`,
+  `TestSSHPutNeverTakesAUsersFile`. The listing names a link in the remote backup, as at a folder. At a folder every
   write, removal and read goes through one `os.Root` opened at the configured folder: a link where a copy goes is
   refused and named, never written through, and a folder there swapped for a link out of it is not followed out; a
   copy is written private (0600). `restore -from` and `backup -check` read a folder backup through `openLeaf` (I8a): a

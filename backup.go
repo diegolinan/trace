@@ -551,15 +551,31 @@ func (d sshDest) put(rel string, r io.Reader, size int64) error {
 	// A new rel is made by ln from the staged file: whole at once, and refused across two file systems too (review
 	// 61602bec: a cut mv there would leave part of a file that restore takes). linkChk first, over the staging folder,
 	// the copy's folders and the copy itself; set -C: the staged file is new, never written through a link (task 268).
-	return d.run(fmt.Sprintf("%slinkChk %s %s %s %s && set -C && umask 077 && mkdir -p %s %s && cat > %s && [ $(($(wc -c < %s))) -eq %d ] && [ ! -d %s ] && "+
-		"{ if [ -e %s ]; then ln %s %s && rm -f %s && mv %s %s; else ln %s %s && rm -f %s; fi; } || { rm -f %s %s; exit 1; }",
-		linkChk, shq(d.at("")), tmp, probe, shq(p),
-		shq(d.at(stagingDir)), shq(dashSafe(path.Dir(p))), tmp, tmp, size, shq(p),
-		shq(p), shq(p), probe, probe, tmp, shq(p), tmp, shq(p), tmp, tmp, probe), io.LimitReader(r, size), io.Discard)
+	// When rel's folder is on another file system than the staging folder (a disk mounted inside the backup folder:
+	// df -P names two), the bytes go into a new file beside rel instead, created exclusively (set -C), checked, and
+	// renamed over rel within that folder, atomic; only a file this command created is removed on failure, and a
+	// connection cut halfway leaves it there, never deleted by its name's shape (task 279, advise trace-279).
+	staging, dir := shq(d.at(stagingDir)), shq(dashSafe(path.Dir(p)))
+	beside := shq(dashSafe(path.Dir(p)) + "/.trace-" + randomName() + ".tmp")
+	return d.run(fmt.Sprintf("%slinkChk %s %s %s %s %s && umask 077 && mkdir -p %s %s || exit 1; "+
+		// the two rows with their usage numbers blanked (they change under writes, review fd74bebf15ef6f75): file
+		// system and mount point; a df that fails fails the put
+		"f=$(df -P %s %s) || exit 1; if [ $(($(printf '%%s\\n' \"$f\" | tail -n 2 | awk '{ $2 = $3 = $4 = $5 = \"\"; print }' | uniq | wc -l))) -eq 1 ]; then "+
+		"set -C && cat > %s && [ $(($(wc -c < %s))) -eq %d ] && [ ! -d %s ] && "+
+		"{ if [ -e %s ]; then ln %s %s && rm -f %s && mv %s %s; else ln %s %s && rm -f %s; fi; } || { rm -f %s %s; exit 1; }; "+
+		// nothing at all of that name may be there (a FIFO passes set -C, review 6332bd065d68577c); the file is ours from
+		// its creation, so a write that fails later removes it; it is opened once (fd 3) and written through that, never
+		// reopened by name (review d0a5e9669d0396f4)
+		"else m=; set -C; { ! [ -e %s ] && ! [ -L %s ] && exec 3> %s && m=1 && cat >&3 && exec 3>&- && [ $(($(wc -c < %s))) -eq %d ] && [ ! -d %s ] && mv -f %s %s; } || { [ -z \"$m\" ] || rm -f %s; exit 1; }; fi",
+		linkChk, shq(d.at("")), tmp, probe, shq(p), beside, staging, dir,
+		staging, dir,
+		tmp, tmp, size, shq(p),
+		shq(p), shq(p), probe, probe, tmp, shq(p), tmp, shq(p), tmp, tmp, probe,
+		beside, beside, beside, beside, size, shq(p), beside, shq(p), beside), io.LimitReader(r, size), io.Discard)
 }
 
 // randomName is 16 hex digits: a name no other file has, for a temporary one.
-func randomName() string {
+var randomName = func() string { // a var: a test makes two names meet (task 279)
 	b := make([]byte, 8)
 	rand.Read(b)
 	return hex.EncodeToString(b)
