@@ -698,9 +698,12 @@ the project folder; nothing ran, and nothing said so.
   another folder, and a link to it count as another store, so they write no raw copies; Codex, reviews ee7e576bd0f43862 and
   daea4015e66cde37) never writes raw copies unless
   `-archive` is given (since task 267, 2026-12-30; Diego's decision #201). Without it, `search`, `show`, `resume`,
-  `task`, `rule` and a hook read what that store holds and import nothing, `install` makes no first import, and a hook
-  starts no detached import (Codex, review 34f73e5bb55c7320); a hook still opens it for writing (its foreground import
-  at SessionStart, `hook_out`, Stop's hold count: task 280). Since task 277 those five commands open it read-only as it is:
+  `task` and `rule` read what that store holds and import nothing, and `install` makes no first import. A hook on it
+  does nothing at all (since task 280): it says on stderr that the store is not this home's and names `-archive`,
+  prints nothing, opens and imports nothing, holds no Stop, starts no alarm and writes no heartbeat or timing line
+  (Y1, Y2e), so a refused hook never reads as a healthy one, and exits 0 like any hook error; it gives no context or
+  checks either (advise trace-280). Test: `TestOtherStoreHookChangesNothing`; the home's own Stop still holds twice,
+  then lets the turn end (`TestHomeStoreStopHoldsTwiceThenEnds`). Since task 277 those five commands open it read-only as it is:
   no lock file, no migration or mend, so `search`, `show`, `resume`, `task` and `rule` change not a byte of it (SQLite
   may make its own `-wal` and `-shm` beside it) and a write there (`task add`) is refused; a `-db` not there errors and
   makes nothing; one lacking a table, a column or a one-time mend of this TRACE's schema is refused as it is ("not a
@@ -2486,7 +2489,7 @@ below stay silent when everything works, make no model call, and add no store ro
 
 - **Y1. A heartbeat per session, not a store row.** Two small files per session in `<home>/health/`, named by the
   session id reduced as in W2, each with one kind of writer:
-  - `<id>.hook.json`, written only by that session's hooks: `version` (`trace version`'s text), `host`, `cwd`,
+  - `<id>.hook.json`, written only by that session's hooks (not one refused on another store, I8b): `version` (`trace version`'s text), `host`, `cwd`,
     `transcript`, `last_hook_at` and `last_event`; `hook_error` and `hook_error_at` (Y2c); `asked_at` and
     `asked_size` (Y2a); `stop_size`, `unwritten_turns` and `missing_since` (Y2b).
   - `<id>.import.json`, written only by the import, which runs one at a time under the import lock: `stored_at`,
@@ -2623,7 +2626,7 @@ below stay silent when everything works, make no model call, and add no store ro
     - a Stop that finds no transcript is bad at once;
     - a Stop with `agent_id` changes no count;
     - A8's hold is not an error (`TestStopHookExitsTwoForClaudeCode`).
-- **Y2e. Every hook run is timed.** Each run in scope (a hook out of scope leaves no line; an event TRACE does not listen to is written as unknown) appends one JSON line to `<home>/health/hooktimes.jsonl`: `ts`, `event`,
+- **Y2e. Every hook run is timed.** Each run in scope (a hook out of scope, or refused on another store with no `-archive` (I8b), leaves no line; an event TRACE does not listen to is written as unknown) appends one JSON line to `<home>/health/hooktimes.jsonl`: `ts`, `event`,
   `ms` (the whole run, in TRACE's own process), `out_chars` (what it printed), `error`, and `steps_ms`: opening the
   store (`open`), the prompt and tool parts (`tasks`, `checks`, `net`, `recall`, `card`, `back`) and the output-size
   row (`out_row`). Numbers only: no text, session, folder or project. Past 4 MB the file starts over and the old one

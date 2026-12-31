@@ -164,18 +164,18 @@ func TestStopHookExitsTwoForClaudeCode(t *testing.T) {
 		return string(b)
 	}
 	root := t.TempDir()
-	out, errOut, code := runTrace(t, root, payload("s1"), nil, "hook", "-db", dbPath)
+	out, errOut, code := runTrace(t, root, payload("s1"), nil, "hook", "-db", dbPath, "-archive=")
 	if code != 2 || out != "" || !strings.Contains(errOut, "trace-alarm:1:00112233aabbccdd") {
 		t.Errorf("held stop: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	// SPEC Y1, Y2c: the heartbeat is written before the exit, and the hold is no hook error.
 	writeBeat(filepath.Join(root, "trace", "health", "s1.hook.json"), hookBeat{HookError: "earlier"})
-	runTrace(t, root, payload("s1"), nil, "hook", "-db", dbPath)
+	runTrace(t, root, payload("s1"), nil, "hook", "-db", dbPath, "-archive=")
 	var h hookBeat
 	if !readBeat(filepath.Join(root, "trace", "health", "s1.hook.json"), &h) || h.LastEvent != "Stop" || h.HookError != "" {
 		t.Errorf("held stop's heartbeat: %+v", h)
 	}
-	if out, errOut, code := runTrace(t, root, payload("s2"), nil, "hook", "-db", dbPath); code != 0 || out != "" || errOut != "" {
+	if out, errOut, code := runTrace(t, root, payload("s2"), nil, "hook", "-db", dbPath, "-archive="); code != 0 || out != "" || errOut != "" {
 		t.Errorf("a stop with nothing to hold: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }
@@ -207,7 +207,7 @@ func TestTaskToldCommand(t *testing.T) {
 		t.Fatalf("task told: exit %d, %q %q", code, out, errOut)
 	}
 	b, _ := json.Marshal(map[string]any{"hook_event_name": "Stop", "session_id": "s1", "cwd": filepath.Dir(dbPath)})
-	if _, errOut, code := runTrace(t, root, string(b), nil, "hook", "-db", dbPath); code != 0 || errOut != "" {
+	if _, errOut, code := runTrace(t, root, string(b), nil, "hook", "-db", dbPath, "-archive="); code != 0 || errOut != "" {
 		t.Errorf("a stop after task told: exit %d, stderr %q", code, errOut)
 	}
 }

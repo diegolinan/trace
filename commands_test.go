@@ -65,7 +65,7 @@ func TestRestoreCommand(t *testing.T) {
 func TestHookCommandFailsOpen(t *testing.T) {
 	root := t.TempDir()
 	for _, stdin := range []string{`{"hook_event_name":"Stop","session_id":"s","cwd":"` + strings.ReplaceAll(root, `\`, `\\`) + `"}`, `not json`, ``} {
-		if out, errOut, code := runTrace(t, root, stdin, nil, "hook", "-db", filepath.Join(root, "m.db")); code != 0 || out != "" {
+		if out, errOut, code := runTrace(t, root, stdin, nil, "hook", "-db", filepath.Join(root, "m.db"), "-archive="); code != 0 || out != "" {
 			t.Fatalf("stdin %q: exit %d, stdout %q\n%s", stdin, code, out, errOut)
 		}
 	}

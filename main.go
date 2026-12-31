@@ -360,20 +360,15 @@ var commands = map[string]func(opts) error{
 // The heartbeat is written before the hook runs, so the import it starts sees the request, and after, where its error
 // is visible (SPEC Y1).
 func runHook(o opts) {
+	// another store with no -archive: the hook opens nothing and writes no heartbeat or timing line (SPEC I8b, task 280)
+	if err := o.needArchive(); err != nil {
+		fmt.Fprintln(os.Stderr, "trace hook:", err)
+		return
+	}
 	var in hookInput
 	start := time.Now()
 	failOpen(func() {
-		run := func(db *sql.DB, trigger string) error {
-			if f := o.importFn(trigger); f != nil {
-				return f(db)
-			}
-			return nil
-		}
-		if o.rawUnchosen() { // its detached import would be refused (SPEC I8b)
-			was := spawnImport
-			spawnImport = func([]string, string) error { return nil }
-			defer func() { spawnImport = was }()
-		}
+		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
 		if o.otherStore { // another store is never backed up, -archive or not: no wake, no lock touched (task 278)
 			was := hookBackup
 			hookBackup = func(hookInput, string, []string) {}

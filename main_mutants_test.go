@@ -76,7 +76,7 @@ func TestEmptyHomeIsUsageError(t *testing.T) {
 func TestHookQuietWhenFine(t *testing.T) {
 	root := t.TempDir()
 	in := `{"hook_event_name":"SubagentStart","session_id":"s","cwd":"` + strings.ReplaceAll(root, `\`, `\\`) + `"}`
-	out, errOut, code := runTrace(t, root, in, nil, "hook", "-db", filepath.Join(root, "m.db"), "-projects=", "-history=", "-codex=")
+	out, errOut, code := runTrace(t, root, in, nil, "hook", "-db", filepath.Join(root, "m.db"), "-archive=", "-projects=", "-history=", "-codex=")
 	if code != 0 || !strings.Contains(out, "You are a helper agent") || strings.Contains(errOut, "trace hook:") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
