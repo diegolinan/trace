@@ -82,7 +82,7 @@ func bdPage(t *testing.T, root string) string {
 	openPage = func(string) error { return nil }
 	defer func() { openPage = saved }()
 	out := filepath.Join(t.TempDir(), "board.html")
-	if err := taskBoard(tkStore(t, root), out, io.Discard); err != nil {
+	if err := taskBoard(tkStore(t, root), out, "s", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(out)

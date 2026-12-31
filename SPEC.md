@@ -1174,10 +1174,25 @@ Diego's objection: it made git a dependency only to jog the agent's memory.
 
 - **T24. The board as a page.** `trace task board` writes `board.html` beside the store and opens it in the
   browser. It is a snapshot: run it again to refresh. There is no server and no network, and nothing else leaves the
-  store. A `board.html` that is a link, or the same file as the store or its `-wal` or `-shm` (beside the file `-db`
-  names through any link), is refused, nothing written (task 277); any other file of that name is written over (task
-  281). Known limit: replacing `board.html` with a link or hard link to the store or its sidecars while the command
-  runs can still truncate the target (advise trace-277d).
+  store. "Beside" is the store's real folder: `-db` through a link, and a `..` after it, are resolved first (task 281).
+  The page starts with a `trace-board` meta naming its store by a hash of the store's real path, and only such a
+  page is written over: through the handle that read its start, never through a link, never a hard link (more than
+  one name). Anything else named `board.html` is refused, nothing written: a link, a hard link (to the store, a user's
+  file, or this board), a folder, the store itself, a user's file, another store's board copied in, a board an older
+  TRACE wrote, on Unix a board another user owns (its header is no secret); the message says to move it away (tasks 277, 281; advise trace-281). Moving or renaming the store's
+  folder makes its old board another's: it is refused once, like an older one. Tests: `TestBoardWrittenOnlyOverItsOwn`,
+  `TestBoardGoesToTheStoresRealFolder`, `TestBoardRefusesALink`. The page is made whole in memory first; its own
+  board is written over from its start, the same header in place, then cut to the page's length, so a write cut
+  short leaves a board that starts as its own and the next run rewrites it (review fee720448d743ad9, advise
+  trace-281c). On Unix the board is private (0600): a new one is made so, and one written again is made so first. On
+  Windows a new board takes the folder's permissions and one written again keeps its own, as before 281 (owner-only
+  access is deferred; advise trace-281c). Known limits (advise trace-281b, under Diego's rule #193): a new board whose
+  one write fails or is cut before its header is refused like another's (before 281 a retry wrote over it): move it
+  away and run again (advise trace-281d); a folder on the
+  way swapped for a link between resolving it and opening it is followed (the swap race of advise trace-277d, now on
+  the folder only); a process that opened the board while it was readable by all keeps reading later snapshots
+  through that handle: remove the readable board before refreshing, so later snapshots go to a new file; two
+  `task board` runs at once can leave a mixed page (as before 281): run it again after both end.
   - **It reads as a snapshot:** the header gives the time it was made, with its offset, and says changes are made from
     TRACE. Nothing on the page looks editable: no drag handles, create buttons or checkboxes.
   - **Layout:** one grid of four columns by state, with no row per epic: to do, waiting (an unmet `-needs` or `-after`,

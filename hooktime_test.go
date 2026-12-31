@@ -23,7 +23,7 @@ func TestHookTimesAreLogged(t *testing.T) {
 	db.Close()
 	hookSteps = map[string]float64{}
 	t.Cleanup(func() { hookSteps = map[string]float64{} })
-	start := time.Now()
+	start := time.Now().Add(-50 * time.Millisecond) // a hook can take under a millisecond on Windows (task 282)
 	var w bytes.Buffer
 	in := hookInput{Event: "UserPromptSubmit", SessionID: "secret-session", Cwd: dir, Prompt: "mi clave es hunter2"}
 	if err := ruleHook(in, "r", "claude-code", p, false, &w); err != nil {
@@ -38,7 +38,7 @@ func TestHookTimesAreLogged(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(b), &got); err != nil {
 		t.Fatalf("not one JSON line: %q", b)
 	}
-	if got.Event != "UserPromptSubmit" || got.MS <= 0 || got.Out == 0 {
+	if got.Event != "UserPromptSubmit" || got.MS < 50 || got.Out == 0 {
 		t.Errorf("line %+v", got)
 	}
 	for _, step := range []string{"open", "tasks", "card", "back"} {

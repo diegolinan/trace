@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -59,30 +64,109 @@ type boardData struct {
 	Columns                            []boardColumn
 	Epics, Details                     []*boardCard
 	Counts                             [][3]string
+	Store                              string // which store the page shows (boardTop)
 }
 
 // boardStates are the columns in order, by the key a card's State holds.
 var boardStates = [][2]string{{"todo", "To do"}, {"waiting", "Waiting"}, {"progress", "In progress"}, {"closed", "Closed, last 14 days"}}
 
-// taskBoard writes the board as one HTML page at path, prints where, and opens it (SPEC T24).
-func taskBoard(db *sql.DB, path string, w io.Writer) error {
+// boardTop starts every board page, followed by its store's id and `">`: a board.html that does not start so for
+// this store is not TRACE's board of it and is never written over (SPEC T24, task 281).
+const boardTop = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"trace-board\" content=\""
+
+// boardBeside writes the board of the open store beside it, in its real folder: a link on the way, `..` after it
+// included. The path is the one SQLite opened, links resolved (go-sqlite3's FullPathname), not -db resolved again: a
+// link repointed since would send one store's board to another (review aadd8ab8c9dc9e36). The store's id is a hash
+// of that path (advise trace-281).
+func boardBeside(db *sql.DB, w io.Writer) error {
+	real, err := mainFile(db)
+	if err != nil || real == "" {
+		return fmt.Errorf("the store's own folder cannot be found (%v); nothing written", err)
+	}
+	sum := sha256.Sum256([]byte(real))
+	return taskBoard(db, filepath.Join(filepath.Dir(real), "board.html"), hex.EncodeToString(sum[:8]), w)
+}
+
+// mainFile is the path of the file SQLite opened as main. The pragma statement, not its table-valued form: a table or
+// view the store names pragma_database_list would answer that one (review 1fe4bb9b15faad53).
+func mainFile(db *sql.DB) (string, error) {
+	rows, err := db.Query(`pragma database_list`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int
+		var name, file string
+		if err := rows.Scan(&seq, &name, &file); err != nil {
+			return "", err
+		}
+		if name == "main" {
+			return file, nil
+		}
+	}
+	return "", rows.Err()
+}
+
+// taskBoard writes the board of store as one HTML page at path, prints where, and opens it (SPEC T24).
+func taskBoard(db *sql.DB, path, store string, w io.Writer) error {
 	d, err := boardRead(db)
 	if err != nil {
 		return err
 	}
-	f, err := os.Create(path)
-	if err != nil {
+	d.Store = store
+	var page bytes.Buffer
+	if err := boardPage.Execute(&page, d); err != nil {
 		return err
 	}
-	if err := boardPage.Execute(f, d); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := boardWrite(path, boardTop+store+`">`, page.Bytes()); err != nil {
 		return err
 	}
 	fmt.Fprintln(w, "board written to", path)
 	return openPage(path)
+}
+
+// boardWrite puts page, which starts with top, at path: a new file, in one write; or, when the file there is this
+// store's board (it starts with top), through the handle that read it, written over from its start and then cut to
+// the page's length. The same header is rewritten in place, so the board starts with top at every moment and a write
+// cut short leaves a board the next run rewrites (review fee720448d743ad9, advise trace-281c). A link, a hard link, a
+// folder or any other file there is refused, nothing written: it may be the store, a user's file or another store's
+// board (tasks 277, 281). openLeaf follows no link at path.
+func boardWrite(path, top string, page []byte) error {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	name := filepath.Base(path)
+	f, err := openLeaf(root, name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if errors.Is(err, fs.ErrExist) {
+		if f, err = openLeaf(root, name, os.O_RDWR); err == nil {
+			head := make([]byte, len(top))
+			_, rerr := io.ReadFull(f, head)
+			fi, serr := f.Stat()
+			// the header is no secret: on Unix a board another user owns is theirs, header or not (publish review
+			// trace-7095b8d9925b-4ad3fec99cc9, P1)
+			if rerr != nil || string(head) != top || serr != nil || listedUnfit(fi) {
+				f.Close()
+				return fmt.Errorf("%s is not this store's board (another store's, an older TRACE's, another user's, or not TRACE's): move it away and run again; nothing written", path)
+			}
+			// private like a new one: an older board may be readable by all (review aadd8ab8c9dc9e36)
+			if err = f.Chmod(0o600); err != nil {
+				f.Close()
+			}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%v: the board is not written there: move it away and run again; nothing written", err)
+	}
+	if _, err = f.WriteAt(page, 0); err == nil {
+		err = f.Truncate(int64(len(page)))
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // boardRead reads the open tasks and those closed in the last 14 days, newest closed first, and lays them out.
@@ -343,8 +427,7 @@ func boardFontFaces() template.CSS {
 }
 
 // boardPage is the page, after PAGE's guide for Diego's site; html/template escapes every text (SPEC T24).
-var boardPage = template.Must(template.New("board").Funcs(template.FuncMap{"fonts": boardFontFaces, "more": func(n int) int { return n - 1 }}).Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+var boardPage = template.Must(template.New("board").Funcs(template.FuncMap{"fonts": boardFontFaces, "more": func(n int) int { return n - 1 }}).Parse(boardTop + `{{.Store}}"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TRACE Tasks</title>
 <style>
 {{fonts}}

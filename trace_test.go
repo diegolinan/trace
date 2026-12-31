@@ -84,6 +84,7 @@ func TestMain(m *testing.M) {
 	codexRun = func(string, ...string) (io.ReadWriteCloser, error) {
 		return nil, errors.New("tests start no real Codex")
 	}
+	openPage = func(string) error { return nil } // no test opens a browser, runTrace's children included (review b76fa370f10841bc)
 	if w, err := time.ParseDuration(os.Getenv("TRACE_TEST_RECORD_WAIT")); err == nil { // a minute is too long for a test
 		recordWait = w
 	}

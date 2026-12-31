@@ -43,7 +43,7 @@ func TestTaskBoardPage(t *testing.T) {
 	defer func() { openPage = saved }()
 	out := filepath.Join(t.TempDir(), "board.html")
 	var w strings.Builder
-	if err := taskBoard(db, out, &w); err != nil {
+	if err := taskBoard(db, out, "s", &w); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(out)
@@ -145,7 +145,7 @@ func TestTaskBoardStart(t *testing.T) {
 	openPage = func(string) error { return nil }
 	defer func() { openPage = saved }()
 	out := filepath.Join(t.TempDir(), "board.html")
-	if err := taskBoard(tkStore(t, root), out, io.Discard); err != nil {
+	if err := taskBoard(tkStore(t, root), out, "s", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(out)
