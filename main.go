@@ -1171,6 +1171,9 @@ func searchTries(q string) []searchTryKind {
 	return tries
 }
 
+// searchKept, when set (tests), is told how many bytes of text a search's hits keep once read (task 248).
+var searchKept func(bytes int)
+
 // searchTry runs one search and prints its hits, each with its exchange or, with oneline, on one line, saying first
 // when it is not the every-word one; it returns how many it printed.
 func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any, oneline bool) (hits int, err error) {
@@ -1191,10 +1194,23 @@ func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any, on
 		scanned                            bool
 	}
 	var found []hit
+	kept := 0
 	for rows.Next() {
 		var h hit
 		h.scanned = rows.Scan(&h.ts, &h.role, &h.speaker, &h.kind, &h.sid, &h.seq, &h.snip) == nil
+		if h.scanned { // only the fragment is kept, not the event's whole text: -n -1 can read every event (task 248)
+			if oneline {
+				h.snip = snippetIn(h.snip, t.q, t.table == "event_tri", 120)
+			} else {
+				h.snip = snippet(h.snip, t.q, t.table == "event_tri")
+			}
+			h.snip = strings.Clone(h.snip) // a fragment sliced from the text would keep the whole text alive
+		}
+		kept += len(h.snip)
 		found = append(found, h)
+	}
+	if searchKept != nil {
+		searchKept(kept)
 	}
 	if err := rows.Err(); err != nil { // a read that failed midway is no answer, never "not found" (review 7f26b562)
 		rows.Close()
@@ -1210,9 +1226,9 @@ func searchTry(db *sql.DB, t searchTryKind, i int, filter string, args []any, on
 		case !h.scanned:
 			fmt.Println(unreadEvent)
 		case oneline:
-			hitOneLine(h.ts, h.speaker, h.kind, h.sid, h.seq, snippetIn(h.snip, t.q, t.table == "event_tri", 120))
+			hitOneLine(h.ts, h.speaker, h.kind, h.sid, h.seq, h.snip)
 		default:
-			hitLine(h.ts, shownRole(h.role, mended), h.speaker, h.kind, h.sid, h.seq, snippet(h.snip, t.q, t.table == "event_tri"))
+			hitLine(h.ts, shownRole(h.role, mended), h.speaker, h.kind, h.sid, h.seq, h.snip)
 			hitExchange(db, h.sid, h.seq)
 		}
 	}
