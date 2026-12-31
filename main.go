@@ -863,7 +863,7 @@ func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger str
 	runID, _ := res.LastInsertId()
 	// restore copies nothing; -trigger restore on an import that copies is no restore (advise trace-258-f)
 	im := &importer{db: db, archiveDir: archive, scope: scope, restore: trigger == "restore" && archive == "", touched: map[string]struct{}{}, unmapped: map[string]int{},
-		beats: newStamper(activeHome, time.Now())}
+		beats: newStamper(activeHome, time.Now()), projects: projects, defaultLog: cleanPath(under(claudeDir(), "history.jsonl"))}
 	defer im.closeRaw()
 	files, errs := im.importClaude(projects, history, archive, scope)
 	errs = append(errs, rootErrs...)
@@ -952,6 +952,25 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 	files, results, err := transcriptFiles(projects, scope)
 	if err != nil {
 		return files, []string{shown(err)}
+	}
+	if im.restore && projects != "" { // a project folder named .claude has its copies under raw/.claude/projects (rawPlace, task 289); no raw folder, no walk (review ae224377902884ce)
+		// its folders plain, as prompt-logs': a link there would lead outside raw/ (review d640cc9ac69df823)
+		dotted, err := plainFolders(filepath.Dir(projectsUnderRaw(projects)), projectsUnderRaw(projects))
+		if err == nil && dotted {
+			var more []string
+			if more, _, err = transcriptFiles(projectsUnderRaw(projects), scope); err == nil {
+				for _, f := range more { // only the project folder rawPlace moves there (review 50aea4e3766088aa)
+					rel, _ := filepath.Rel(projectsUnderRaw(projects), f)
+					st, lerr := os.Lstat(f) // a plain file: a link would lead outside raw/ (review ae224377902884ce; the main walk is task 293)
+					if project, _, _ := strings.Cut(filepath.ToSlash(rel), "/"); strings.EqualFold(project, ".claude") && lerr == nil && st.Mode().IsRegular() {
+						files = append(files, f)
+					}
+				}
+			}
+		}
+		if err != nil {
+			return files, []string{shown(err)}
+		}
 	}
 	var errs []string
 	todo, err := im.unkept(archive, results)

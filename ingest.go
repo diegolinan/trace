@@ -36,6 +36,8 @@ type importer struct {
 	raw        *os.Root            // archiveDir opened once, at the first copy (task 237); closeRaw closes it
 	restore    bool                // trace restore: the prompt log's set-aside copies are read too (SPEC R1)
 	logs       []os.FileInfo       // this import's prompt logs, so the walk never reads one as a transcript
+	projects   string              // the transcripts folder walked, as the kernel names it: copies keep its layout
+	defaultLog string              // the default prompt log, ~/.claude/history.jsonl or CLAUDE_CONFIG_DIR's (task 289)
 }
 
 // rawRoot is the raw folder as a root, opened (and made, when missing) at the first copy of this import.
@@ -174,7 +176,7 @@ func keepResults(projectsDir, archive string, results []string) (map[string]int6
 	for _, rel := range results {
 		resultChecked(rel)
 		size := int64(-1)
-		err := linkBelow(archive, filepath.Join(archive, rel))
+		err := linkBelow(archive, filepath.Join(archive, rawPlace(rel)))
 		if err == nil {
 			size, err = keepResult(src, raw, rel)
 		}
@@ -234,6 +236,7 @@ func (im *importer) keptSizes(archive string) (map[string]int64, error) {
 // are checked as a copy's are (linkBelow) and listed through the raw root, so a folder that is a link, or linked out
 // of the raw folder, lists nothing and its results are opened, and refused (Codex review 45ab584ca901e595).
 func (im *importer) rawListed(archive string, listed map[string]map[string]int64, rel string) int64 {
+	rel = rawPlace(rel) // its place in raw/ (task 289)
 	dir := filepath.Dir(rel)
 	if _, ok := listed[dir]; !ok {
 		listed[dir] = map[string]int64{}
@@ -282,10 +285,11 @@ func keepResult(src, raw *os.Root, rel string) (int64, error) {
 	if err != nil {
 		return -1, err
 	}
-	if sameCopy(raw, rel, st.Size()) {
+	dst := rawPlace(rel) // its place in raw/ (task 289)
+	if sameCopy(raw, dst, st.Size()) {
 		return st.Size(), nil
 	}
-	return st.Size(), writeWholeIn(raw, rel, f)
+	return st.Size(), writeWholeIn(raw, dst, f)
 }
 
 // errLink is a copy's place held by a link (on Windows any reparse point): never written through (task 173).
@@ -364,6 +368,16 @@ func (im *importer) importFile(path, host string) error {
 	if err != nil {
 		return err
 	}
+	if displaced, err := im.place(tx, &row, path); err != nil {
+		return err
+	} else if displaced {
+		// committed before a byte is written, then read again: a crash in between leaves every file concerned to start
+		// its copy over, never one appending to a copy another wrote (review 50aea4e3766088aa)
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return im.importFile(path, host)
+	}
 	if im.moved(row, path) {
 		row.archBytes = -1 // copyUnknown: copied again whole, even with nothing new (SPEC I7a)
 	}
@@ -441,7 +455,7 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 		c = span{from: 0, end: s.end, restart: true}
 	}
 	if (c.end > c.from || c.restart) && im.archiveDir != "" && !im.unfiltered(row.host, f.Name()) { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
-		archived = archivePath(im.archiveDir, f.Name(), row.host == "prompt-log")
+		archived = archivePath(im.archiveDir, im.projects, f.Name(), row.host == "prompt-log", row.canonical)
 		var err error
 		if archBytes, err = im.copyRaw(archived, f, c, archBytes, im.keepLine(row.host)); err != nil {
 			return err
@@ -451,6 +465,10 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 	}
 	_, err := tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = bad_lines + ?, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null where id = ?",
 		st.Size(), st.ModTime().UTC().Format(time.RFC3339), s.end, tailHash(f, s.end), bad, archived, archBytes, row.id)
+	if err == nil && row.canonical && row.defaultLog && archived != "" && s.end > 0 {
+		// pinned with what it copied, also when its first line was finished after place looked (review 2495248f7a129255)
+		_, err = tx.Exec("update source_file set default_log = 1 where id = ?", row.id)
+	}
 	return err
 }
 
@@ -461,6 +479,8 @@ type transcriptRow struct {
 	archived            bool   // a raw copy was recorded: with archBytes 0, its length is unknown (SPEC I7a)
 	archivedAs          string // where, as recorded
 	host                string // what this import reads it as: claude-code or prompt-log
+	canonical           bool   // a prompt log that copies to .claude/history.jsonl.gz (place, task 289)
+	defaultLog          bool   // the default prompt log: pinned once a line of it is copied there
 }
 
 // copyUnknown says the store does not know the length of the file's raw copy (SPEC I7a): -1, or 0 with a copy recorded.
@@ -494,6 +514,139 @@ func loadTranscriptRow(tx *sql.Tx, host, path string) (transcriptRow, error) {
 	return row, err
 }
 
+// place decides, in the import's transaction, whether a prompt log named history.jsonl copies to the canonical place,
+// .claude/history.jsonl.gz (task 289, advise trace-289a..d). A log takes it when no other file is recorded there (the
+// first writer, so a single log never moves); the default log also takes it from holders that are not pinned, once,
+// and is then pinned (default_log), so a second profile's default never takes it: copies stay put across
+// CLAUDE_CONFIG_DIR changes. A displaced holder loses its claim and is copied again where it now goes, and the default
+// starts its copy over, so the copy they shared is set aside whole, never cut. Any file recorded at the place that
+// now goes elsewhere (a log, a transcript of a project folder named .claude) makes every other file recorded there
+// start over too, for the same reason.
+func (im *importer) place(tx *sql.Tx, row *transcriptRow, path string) (displaced bool, err error) {
+	if im.archiveDir == "" || im.unfiltered(row.host, path) {
+		return false, nil
+	}
+	// the default log under another spelling of its name (History.jsonl where case folds) is still the default
+	// (publish review trace-7370977acc62-0168aaede6d4)
+	// and a log pinned at the place keeps it, whatever the default now is (review 0789ad4d499d2d48)
+	pinnedHere, err := im.pinnedHere(tx, *row)
+	if err != nil {
+		return false, err
+	}
+	if def := row.host == "prompt-log" && im.isDefaultLog(path); row.host == "prompt-log" && (filepath.Base(path) == "history.jsonl" || def || pinnedHere) {
+		holders, pinned, err := im.holders(tx, row.id)
+		if err != nil {
+			return false, err
+		}
+		if len(holders) > 0 && def && !pinned && hasBytes(path) { // an empty default waits for a prompt (review 9189db6d8a106ec9)
+			// the holders lose their claim and start over; the default too, pinned: the caller commits this first
+			for _, id := range holders {
+				if _, err := tx.Exec("update source_file set archived_as = null, archive_bytes = -1 where id = ?", id); err != nil {
+					return false, err
+				}
+			}
+			// the place recorded as the default's now, so a takeover cut short leaves it held (review f7cb5f09d9365bda)
+			_, err := tx.Exec("update source_file set archived_as = ?, archive_bytes = -1, default_log = 1 where id = ?",
+				archivePath(im.archiveDir, "", path, true, true), row.id)
+			return err == nil, err
+		}
+		row.canonical, row.defaultLog = len(holders) == 0, def
+		// pinned here only when its copy is already there with something read; a new copy is pinned by record, once a
+		// line is copied (publish review trace-7370977acc62-2266ff88ae1d, review 1b148eb52d4557dc)
+		if row.canonical && def && row.archived && im.atCanonical(row.archivedAs) && row.from > 0 {
+			if _, err := tx.Exec("update source_file set default_log = 1 where id = ?", row.id); err != nil {
+				return false, err
+			}
+		}
+	}
+	if row.archived && !row.canonical && im.atCanonical(row.archivedAs) {
+		holders, _, err := im.holders(tx, row.id)
+		for _, id := range holders {
+			if err == nil {
+				_, err = tx.Exec("update source_file set archive_bytes = -1 where id = ?", id)
+			}
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// pinnedHere says the row is recorded at the canonical place and pinned there.
+// A lookup that fails is an error, not "unpinned" (review 11f79f213c966f3e).
+func (im *importer) pinnedHere(tx *sql.Tx, row transcriptRow) (bool, error) {
+	if !row.archived || !im.atCanonical(row.archivedAs) {
+		return false, nil
+	}
+	var pin int64
+	err := tx.QueryRow("select default_log from source_file where id = ?", row.id).Scan(&pin)
+	return err == nil && pin == 1, err
+}
+
+// hasBytesSeen replaces hasBytes in a test that plays a line finished after the look.
+var hasBytesSeen func(string) bool
+
+// hasBytes says the file at path holds a whole line, so something the import can store (review ac05bbd0c11ae931).
+func hasBytes(path string) bool {
+	if hasBytesSeen != nil {
+		return hasBytesSeen(path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for { // a long first line is scanned in pieces, never held whole
+		if _, err := r.ReadSlice('\n'); !errors.Is(err, bufio.ErrBufferFull) {
+			return err == nil
+		}
+	}
+}
+
+// holders is the files other than id recorded at the canonical place, and whether one of them is pinned.
+func (im *importer) holders(tx *sql.Tx, id int64) (ids []int64, pinned bool, err error) {
+	rows, err := tx.Query("select id, archived_as, default_log from source_file where id != ? and archived_as is not null", id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var other, pin int64
+		var at string
+		if err := rows.Scan(&other, &at, &pin); err != nil {
+			return nil, false, err
+		}
+		if im.atCanonical(at) {
+			ids, pinned = append(ids, other), pinned || pin == 1
+		}
+	}
+	return ids, pinned, rows.Err()
+}
+
+// atCanonical says a recorded copy is the canonical place: inside this raw folder exactly, elsewhere (a raw folder
+// moved) by its end, which a project folder named .claude's copy under .claude/projects does not count as. Without
+// case: on Windows and macOS a copy recorded at .CLAUDE/History.jsonl.gz is the same file (review d640cc9ac69df823).
+func (im *importer) atCanonical(at string) bool {
+	if rel, err := filepath.Rel(im.archiveDir, at); err == nil && !upward(rel) {
+		return strings.EqualFold(filepath.ToSlash(rel), ".claude/history.jsonl.gz")
+	}
+	s := strings.ToLower("/" + filepath.ToSlash(at))
+	return strings.HasSuffix(s, "/.claude/history.jsonl.gz") && !strings.HasSuffix(s, "/.claude/projects/.claude/history.jsonl.gz")
+}
+
+// upward says a relative path leaves its base: ".." or a first ".." folder, not a name like "..work".
+func upward(rel string) bool { return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) }
+
+// isDefaultLog says path is the default prompt log: by its spelling, or by the file itself (two spellings of it).
+func (im *importer) isDefaultLog(path string) bool {
+	if im.defaultLog == "" || path == im.defaultLog {
+		return im.defaultLog != ""
+	}
+	a, err := os.Stat(path)
+	b, err2 := os.Stat(im.defaultLog)
+	return err == nil && err2 == nil && os.SameFile(a, b)
+}
+
 // moved says the file's raw copy must be made again, from byte 0, where it now goes (task 264, advise trace-264): the
 // store recorded it elsewhere, or a prompt log by another name was read but never copied, as no import before 264
 // copied one under a scope. Checked before the file is read, so a file with nothing new is copied too.
@@ -503,10 +656,17 @@ func (im *importer) moved(row transcriptRow, path string) bool {
 	}
 	log := row.host == "prompt-log"
 	if row.archived { // its place inside raw/: a home moved or restored elsewhere records another raw folder
-		rel, err := filepath.Rel(im.archiveDir, archivePath(im.archiveDir, path, log))
+		rel, err := filepath.Rel(im.archiveDir, archivePath(im.archiveDir, im.projects, path, log, row.canonical))
+		// inside this raw folder the place must be the same exactly; only a copy recorded under another raw folder
+		// (moved, restored) is matched by its end (review ac05bbd0c11ae931)
+		if was, werr := filepath.Rel(im.archiveDir, row.archivedAs); werr == nil && !upward(was) {
+			return err == nil && was != rel
+		}
 		return err == nil && !strings.HasSuffix("/"+filepath.ToSlash(row.archivedAs), "/"+filepath.ToSlash(rel))
 	}
-	return log && filepath.Base(path) != "history.jsonl" && row.from > 0
+	// any prompt log read but never copied (an import without a raw folder, or before 264) is copied whole: its earlier
+	// prompts would be missing from restore otherwise (review 48ead7cd08dda6b2)
+	return log && row.from > 0
 }
 
 // rewritten says the file must be read again from its start. Claude Code rewrites transcripts in place (compaction
@@ -1136,8 +1296,12 @@ func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, 
 // what the import reads it as, not its name (task 264): a prompt log by another name goes to
 // .claude/prompt-logs/<its path's hash>.gz, so two of one name stay apart, and a transcript named history.jsonl keeps
 // a transcript's place.
-func archivePath(archiveDir, path string, log bool) string {
-	if log && filepath.Base(path) == "history.jsonl" {
+// The place .claude/history.jsonl.gz is one prompt log's, canonical (place decides which, task 289); every other log
+// goes to prompt-logs. A transcript's place is its path below projects, the transcripts folder walked (the nearest
+// "subagents" above it when projects is not known); a project folder named .claude goes under .claude/projects, so
+// nothing of it lands on TRACE's own copies there (rawPlace).
+func archivePath(archiveDir, projects, path string, log, canonical bool) string {
+	if log && canonical {
 		return filepath.Join(archiveDir, ".claude", "history.jsonl.gz")
 	}
 	if log {
@@ -1145,6 +1309,9 @@ func archivePath(archiveDir, path string, log bool) string {
 		// its own copy's length (reviews e482499b534342ea, e5abb9aef27ff31f)
 		sum := sha256.Sum256([]byte(path))
 		return filepath.Join(archiveDir, ".claude", promptLogsDir, hex.EncodeToString(sum[:8])+".gz")
+	}
+	if rel, err := filepath.Rel(projects, path); projects != "" && err == nil && !upward(rel) {
+		return filepath.Join(archiveDir, rawPlace(rel)+".gz")
 	}
 	projectsDir := filepath.Dir(filepath.Dir(path)) // <projects>/<project>/<sid>.jsonl
 	for d := filepath.Dir(path); filepath.Dir(d) != d; d = filepath.Dir(d) {
@@ -1154,8 +1321,21 @@ func archivePath(archiveDir, path string, log bool) string {
 		}
 	}
 	rel, _ := filepath.Rel(projectsDir, path) // projectsDir is a folder above path: Rel cannot fail
-	return filepath.Join(archiveDir, rel+".gz")
+	return filepath.Join(archiveDir, rawPlace(rel)+".gz")
 }
+
+// rawPlace is where, inside raw/, a file at rel below the transcripts folder is copied: the same place, but a project
+// folder named .claude (any case: Windows and macOS fold it) goes under .claude/projects, as raw/.claude holds TRACE's
+// copies of the prompt logs (task 289, advise trace-289c).
+func rawPlace(rel string) string {
+	if project, _, _ := strings.Cut(filepath.ToSlash(rel), "/"); strings.EqualFold(project, ".claude") {
+		return filepath.Join(".claude", "projects", rel)
+	}
+	return rel
+}
+
+// projectsUnderRaw is where restore finds the copies of a project folder named .claude (rawPlace).
+func projectsUnderRaw(raw string) string { return filepath.Join(raw, ".claude", "projects") }
 
 // keepReplaced moves the copy of a transcript that was rewritten (possibly losing history, #104123) beside the new
 // one, named by when it was replaced; dst is relative to the raw folder raw.

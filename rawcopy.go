@@ -120,18 +120,28 @@ func (im *importer) unfiltered(_, path string) bool {
 	return strings.HasSuffix(path, ".gz")
 }
 
+// plainFolders says each of dirs, in order, is a plain folder: false at the first one missing, an error at one that
+// is a link or no folder (a junction reads as irregular), as a linked folder would lead outside raw/ (review
+// 772c8288bbe15004).
+func plainFolders(dirs ...string) (bool, error) {
+	for _, d := range dirs {
+		if st, err := os.Lstat(d); os.IsNotExist(err) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		} else if !st.IsDir() {
+			return false, fmt.Errorf("%s: %w", d, errLink)
+		}
+	}
+	return true, nil
+}
+
 // otherPromptLogs is the copies of prompt logs by other names in dir (raw/.claude/prompt-logs, task 264), each log's
 // set-aside copies before its copy, as promptLogs orders them; a set-aside copy whose log's copy is gone is read too
 // (advise trace-264). Only plain files: a FIFO would block the restore.
 func otherPromptLogs(dir string) ([]string, error) {
-	for _, d := range []string{filepath.Dir(dir), dir} { // a linked folder would lead outside raw/ (review 772c8288bbe15004)
-		if st, err := os.Lstat(d); os.IsNotExist(err) {
-			return nil, nil
-		} else if err != nil {
-			return nil, err
-		} else if !st.IsDir() {
-			return nil, fmt.Errorf("%s: %w", d, errLink)
-		}
+	if ok, err := plainFolders(filepath.Dir(dir), dir); !ok || err != nil {
+		return nil, err
 	}
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {

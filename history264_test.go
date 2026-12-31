@@ -174,7 +174,7 @@ func TestPromptLogCopyKeepsAKernelDotDot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows resolves .. by name")
 	}
-	if archivePath("/raw", "/work/link/../prompts.jsonl", true) == archivePath("/raw", "/work/prompts.jsonl", true) {
+	if archivePath("/raw", "", "/work/link/../prompts.jsonl", true, false) == archivePath("/raw", "", "/work/prompts.jsonl", true, false) {
 		t.Error("two files share one copy")
 	}
 }

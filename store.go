@@ -574,6 +574,8 @@ func addColumns(db *sql.DB) error {
 		// Raw copy length at the last commit; for copies made before the column, their current size.
 		{"alter table source_file add column archive_bytes integer not null default 0", backfillArchiveBytes},
 		{"alter table source_file add column skipped text", nil}, // why a file is never read (a Codex thread outside scope)
+		// 1 on the default prompt log that holds raw/.claude/history.jsonl.gz: no other log takes the place (task 289)
+		{"alter table source_file add column default_log integer not null default 0", nil},
 		// The alarm's columns (SPEC A), all at once, so the store's shape is settled before the parts that use them.
 		{"alter table task add column added_session text", nil}, // the session that ran task add (A5)
 		{"alter table task add column fire_state text", nil},    // announced_at's claim: delivering, then delivered or failed (A2)

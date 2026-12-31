@@ -308,8 +308,30 @@ folder. TRACE behaves the same with it or without it.
   e482499b534342ea; `TestScopedGzipLogNotCopied`, `TestGzipPromptLogReadNotCopied`). A copy the store records at another place inside `raw/`, or a prompt
   log by another name read but never copied (no import before 264 copied one with a scope), is made again where it
   now goes, from the start, at the next import, even with nothing new in the file (`TestPromptLogCopiesApartAndRebuilt`);
-  a copy left at the old place stays. Reading a file again from its start when its role changes is task 290. `raw/.claude` is TRACE's own, for its prompt logs' copies: a project
-  folder of that name is not supported, as its copy would share theirs (advise trace-264).
+  a copy left at the old place stays. Reading a file again from its start when its role changes is task 290.
+  `raw/.claude/history.jsonl.gz` is one prompt log's (task 289, advise trace-289a..d): a log named `history.jsonl`
+  takes it when no other file is recorded there (the first writer, so a single log never moves); the default log
+  (`history.jsonl` in `CLAUDE_CONFIG_DIR`, or `~/.claude`, by its path or as the same file) also takes it, once, from
+  holders not pinned, once it holds something (an empty one waits), and is then pinned in the store (`default_log`);
+  the takeover is committed, with the place recorded as the default's, before a byte is written, so one cut short
+  leaves the place held and every file concerned to start over (`TestTakeoverInterruptedAfterTheWrite`,
+  `TestEmptyDefaultWaits`); a default that first takes a free place is pinned only once a line of it is copied
+  (`TestDefaultPinnedWhenItsFirstLineIsCopied`, `TestDefaultNotPinnedWithNothingCopied`), while a takeover pins at
+  once, so a default whose line is cut back between the look and the read, or that never copies a line, keeps the
+  place's name indefinitely; no byte is lost either way, only which log holds the name (review 3f0098da8ba68dea,
+  advise trace-289h), so another profile's default never takes it
+  and copies stay put across `CLAUDE_CONFIG_DIR` changes; any other `history.jsonl` goes to `prompt-logs/` like a log
+  by another name. A pin is only made when the default is imported: an install whose first import after this change
+  is another profile's default gives that profile the place for good. A displaced holder loses its claim and is
+  copied again, from its start, where it now goes; the default starts its copy over, so the copy they shared is set
+  aside whole and never cut; any file recorded at the place that now goes elsewhere makes every other file recorded
+  there start over too, once each is imported again. A project folder named `.claude` (any case) is copied, with its
+  subagents and tool results, under `raw/.claude/projects/.claude/`, where restore also looks, so nothing of it lands
+  on the prompt logs' copies; a copy of it made before stays where it was, and restore may read both. A transcript's
+  place is its path below the transcripts folder walked. Tests: `TestDefaultLogTakesItsPlaceOnce`,
+  `TestTwoProfilesKeepTheirCopies`, `TestUnchangedDefaultIsPinned`, `TestSharedPlaceFromBefore289`,
+  `TestDotClaudeProjectHasItsOwnPlace`; on real data `TestRealCopiesStayPut` (TRACE289_DB and its companions): over
+  this project's 1510 copied files and its prompt log, none moves.
 - **P4.** The other tables' stored values reach an agent's output only as TRACE writes them, as task's do (T7, task
   161): a value it did not write (a hand edit) shows as `(cannot be read)` and a row it cannot scan as one fixed line
   (task 206). A time of an event, a session, a rule or a lesson is shown only when it is RFC 3339; a lesson or a
