@@ -1050,8 +1050,33 @@ var secretNamed = regexp.MustCompile(`(?i)\[REDACTED:|password|passwd|pwd|secret
 // splitsAtJSON says a lesson's evidence may split this redacted result at JSON's punctuation (SPEC L1): not when it names a
 // secret, was cut at import, or holds a JSON escape other than \\ (\u, \/, \n...), which can hide the space or text a pattern needs.
 func splitsAtJSON(text string) bool {
-	return !secretNamed.MatchString(withoutTokenCounts(text)) && !strings.Contains(text, " chars cut, full text in the raw copy") && !strings.Contains(strings.ReplaceAll(text, `\\`, ""), `\`) // a path's \\ hides no space
+	return !secretNamed.MatchString(withoutNamedSafe(text)) && !strings.Contains(text, " chars cut, full text in the raw copy") && !strings.Contains(strings.ReplaceAll(text, `\\`, ""), `\`) // a path's \\ hides no space
 }
+
+// withoutNamedSafe is text without the words that name no secret though secretNamed would read one (task 190, advise
+// trace-190): a model's token counts, a tokenizer, and a field of a plain name whose whole value was redacted, its
+// secret gone. A marker in a longer value or under a key that is no plain name still names one.
+func withoutNamedSafe(text string) string {
+	// the field first, so a "tokenizer" key keeps its name; then the words, again while one goes, as a match takes the
+	// blank the next one needs (review 4509279e9df00b17)
+	s := redactedField.ReplaceAllStringFunc(withoutTokenCounts(text), func(f string) string {
+		m := redactedField.FindStringSubmatch(f)
+		if !slices.ContainsFunc(secretPatterns, func(p secretPattern) bool { return p.name == m[1] }) {
+			return f // a kind the redactor never writes is no redaction (review 0a6768caf196e8b9)
+		}
+		return m[2]
+	})
+	for t := tokenizerWord.ReplaceAllString(s, "$1$2"); t != s; t = tokenizerWord.ReplaceAllString(s, "$1$2") {
+		s = t
+	}
+	return s
+}
+
+var (
+	// edges in any script: RE2's \b knows only ASCII, so tokenizer密钥 would pass as a word (review bc9cb1fb77d82b99)
+	tokenizerWord = regexp.MustCompile(`(?i)(^|[^\p{L}\p{M}\p{N}_])tokeni[sz](?:e|es|ed|er|ers|ing|ation)([^\p{L}\p{M}\p{N}_]|$)`)
+	redactedField = regexp.MustCompile(`"[A-Za-z][A-Za-z0-9_-]*"\s*:\s*"\[REDACTED:([a-z0-9-]+)\]"\s*([,}\]])`)
+)
 
 // hidesSecret says splitting this result at JSON's punctuation shows a secret the redactor missed in it whole, so it is
 // no lesson's evidence at all (SPEC L1).
@@ -1064,7 +1089,7 @@ func wordsSpaced(text string) string { return strings.Join(strings.Fields(jsonSp
 // tokenCounts are fields named like a model's usage counters ("…_tokens") whose value is a number. Such a number could
 // be a code, but the same field written with spaces is quotable too, and no pattern redacts a bare number (SPEC L1's bar).
 // Only the word "tokens" leaves the field's name: password_reset_tokens still names a password.
-var tokenCounts = regexp.MustCompile(`(?i)"\w*_?tokens"\s*:\s*\d+\s*[,}]`)
+var tokenCounts = regexp.MustCompile(`(?i)"(?:\w*_?tokens|tokens_in_context_window)"\s*:\s*\d+\s*[,}]`)
 
 func withoutTokenCounts(text string) string {
 	return tokenCounts.ReplaceAllStringFunc(text, func(s string) string { return tokensWord.ReplaceAllString(s, "count") })
