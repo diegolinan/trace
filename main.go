@@ -43,6 +43,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -372,8 +373,11 @@ func runHook(o opts) {
 		return
 	}
 	var in hookInput
-	var printed string // what reached stdout, for a run that panics after printing (advise trace-196)
+	out := stdoutTee{w: os.Stdout} // what reached stdout, for a run that panics after printing (advise trace-196)
 	start := time.Now()
+	hookStart = start // a prompt's budget counts from here (SPEC A11a)
+	defer func() { hookStart = time.Time{} }()
+	cutAt("") // one process answers one hook; tests run several in one
 	failOpen(func() {
 		run := func(db *sql.DB, trigger string) error { return o.importFn(trigger)(db) }
 		if o.otherStore { // another store is never backed up, -archive or not: no wake, no lock touched (task 278)
@@ -383,14 +387,18 @@ func runHook(o opts) {
 		}
 		in = readHookInput(os.Stdin)
 		beat, wrote := beatBefore(o.home, in, o.host, o.projects, time.Now())
-		var out strings.Builder
 		err := hook(in, os.Args[2:], o.dbPath, o.host, o.projects, run, &out)
-		n, werr := os.Stdout.WriteString(out.String())
-		printed = out.String()[:n]
+		printed := out.printed.String()
+		werr := out.err
 		if werr != nil {
 			unraise() // all or part of it did not leave: the stopped tasks come up again rather than be lost (SPEC T34a)
 		}
-		timed("out_row", func() string { logHookOut(o.dbPath, in, printed); return "" })
+		row := func() { timed("out_row", func() string { logHookOut(o.dbPath, in, printed); return "" }) }
+		if in.Event != "UserPromptSubmit" {
+			row()
+		} else if !wasCut() { // the host drops what was printed if the run passes its 10 s (SPEC A11a)
+			waitAtMost(time.Until(start.Add(hookBudget)), row)
+		}
 		h := holdTurn{}
 		held := errors.As(err, &h)
 		if held {
@@ -399,8 +407,15 @@ func runHook(o opts) {
 		if werr != nil { // the agent got part of its output or none: not a healthy run (review 4d158df5930516f3)
 			err = errors.Join(err, fmt.Errorf("writing the output: %w", werr))
 		}
-		beatAfter(o.home, in, o.host, o.projects, beat, wrote, err, time.Now())
-		logHookTime(o.home, in, o.host, o.projects, start, printed, err != nil) // SPEC Y2e: what reached the agent
+		health := func() {
+			beatAfter(o.home, in, o.host, o.projects, beat, wrote, err, time.Now())
+			logHookTime(o.home, in, o.host, o.projects, start, printed, err != nil) // SPEC Y2e: what reached the agent
+		}
+		if in.Event == "UserPromptSubmit" { // a disk that stalls here must not make the host drop the prompt's output (A11a)
+			waitAtMost(healthWait(start), health)
+		} else {
+			health()
+		}
 		if held {
 			fmt.Fprintln(os.Stderr, h.reason)
 			os.Exit(2) // the one exit 2 a hook gives: a Claude Code Stop that keeps the turn going (SPEC A8)
@@ -409,9 +424,63 @@ func runHook(o opts) {
 			fmt.Fprintln(os.Stderr, "trace hook:", shown(err))
 		}
 	}, func(err error) {
-		defer logHookTime(o.home, in, o.host, o.projects, start, printed, true) // even if the heartbeat panics (SPEC Y2e)
-		beatFailed(o.home, in, o.host, o.projects, err, time.Now())
+		health := func() {
+			defer logHookTime(o.home, in, o.host, o.projects, start, out.printed.String(), true) // even if the heartbeat panics (SPEC Y2e)
+			beatFailed(o.home, in, o.host, o.projects, err, time.Now())
+		}
+		if in.Event == "UserPromptSubmit" { // bounded as after a run that ended (A11a; advise trace-271w)
+			waitAtMost(healthWait(start), health)
+		} else {
+			health()
+		}
 	})
+}
+
+// stdoutTee is a hook's output: written to w as the hook writes it, so a prompt's output has left before it gives back
+// what a reminder not shown marked (SPEC A11a), and kept as printed, with the first write error; a short write is one.
+type stdoutTee struct {
+	w       io.Writer
+	printed strings.Builder
+	err     error
+}
+
+func (t *stdoutTee) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	t.printed.Write(p[:n])
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if t.err == nil {
+		t.err = err
+	}
+	return n, err
+}
+
+// healthFloor is the least a prompt's heartbeat and timing line get, even when the run used all its 8 s: they say what
+// happened, a cut included, so a healthy disk gets the time to write them. A wait, not a promise they are written: a
+// panic in the normal path's writes waits once more in failOpen, about 9 s at worst, under the host's 10 s (Codex
+// review ece0de63766f2d50, advise trace-271y).
+const healthFloor = 500 * time.Millisecond
+
+// healthWait is how long a prompt's run waits for its heartbeat and timing line: what is left of hookBudget, and at
+// least healthFloor.
+func healthWait(start time.Time) time.Duration { return max(time.Until(start.Add(hookBudget)), healthFloor) }
+
+// waitAtMost runs f and waits for it d at most; past d it leaves f running, which only a process about to end may do.
+// A panic in f is raised again here, where failOpen catches it (SPEC Y1).
+func waitAtMost(d time.Duration, f func()) {
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		f()
+	}()
+	select {
+	case p := <-done:
+		if p != nil {
+			panic(p)
+		}
+	case <-time.After(d):
+	}
 }
 
 // logHookOut records how many characters a hook call wrote to the agent (SPEC K2); a call that wrote nothing logs

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -537,55 +538,252 @@ const untold = " and t.announced_at is not null and t.told_at is null"
 
 // dueTasks fires on a typed prompt the open tasks whose time has come (SPEC T4), then names every fired task not told
 // yet that this session was not shown, one line each (SPEC A7). A store that does not exist yet has none and is not
-// created here.
-func dueTasks(in hookInput, host string, store *lazyStore) string {
+// created here. What it marked for a line that never reaches the agent is given back (reminders.takeBack).
+func dueTasks(in hookInput, host string, store *lazyStore) reminders {
 	if in.Event != "UserPromptSubmit" {
-		return ""
+		return reminders{}
 	}
 	if _, err := os.Stat(store.path); err != nil {
-		return ""
+		return reminders{}
 	}
 	d := store.open()
 	if d == nil {
-		return ""
+		return reminders{}
 	}
-	lines, err := nameUntold(d, in.SessionID)
+	r, err := nameReminders(store.cutCtx(), d, in.SessionID, store.soon, store.room)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "trace: tasks:", shown(err))
 	}
-	return strings.Join(lines, "\n")
+	return r
 }
 
 // nameUntold fires the due tasks into this session, then names once in it each task fired and not told, the ones just
 // fired included. Naming is not a fire.
 func nameUntold(d *sql.DB, session string) ([]string, error) {
-	// One statement claims, so two sessions never both fire a task. The line below delivers it into the prompting
-	// session (SPEC A2), so the alarm never fires it again. Claim, read and failure marks are one transaction: a refused
-	// mark undoes the claim, for the next prompt to make again (task 161).
-	tx, err := d.Begin()
+	r, err := nameReminders(context.Background(), d, session, time.Time{}, 0)
+	return r.lines, err
+}
+
+// reminders is what one prompt's naming did: the lines to say, the task each is about, and what it marked for them, so
+// what never reached the agent can be given back (SPEC A11a, task 271).
+type reminders struct {
+	session string
+	lines   []string
+	ids     []int64
+	named   map[int64][2]sql.NullString // named by this call, with the delivery (announced_at, marker) named
+	claimed map[int64]string            // claimed by this call, with the claim's marker
+}
+
+// text is the lines as the prompt prints them.
+func (r reminders) text() string { return strings.Join(r.lines, "\n") }
+
+// takeBack gives back what naming marked for each task not said (notShown): its naming in this session, only for the
+// delivery it was named for (a task at and a new naming since stay), and this call's claim, only while nothing marked
+// it since (a Stop hold, a naming anywhere, a told, a close, another delivery). One transaction, best effort: a store
+// too busy or a process killed first leaves the marks, and the Stop hook still names a claim left so (SPEC A11a, A8).
+func (r reminders) takeBack(ctx context.Context, d *sql.DB, said bool) error {
+	named, claimed := r.notShown(said)
+	if len(named)+len(claimed) == 0 || d == nil {
+		return nil
+	}
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
+	for _, id := range named {
+		at, marker := r.named[id][0], r.named[id][1]
+		if err := execEach(ctx, tx, stmt{unnameSQL, []any{id, r.session, at, marker}}, stmt{freeLastSQL, []any{id, at, marker}}); err != nil {
+			return err
+		}
+	}
+	for _, id := range claimed {
+		args := []any{id, r.claimed[id], r.session}
+		if err := execEach(ctx, tx, stmt{unclaimSQL, args}, stmt{withdrawSQL, args}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// The statements takeBack runs for each task (SPEC A11a).
+const (
+	// unnameSQL removes the session's naming of that very delivery (a task at and a newer naming since stay).
+	unnameSQL = `delete from task_named where task_id = ?1 and session_id = ?2 and exists (select 1 from task
+		where id = ?1 and cast(announced_at as text) is ?3 and cast(marker as text) is ?4)`
+	// freeLastSQL: the last naming of a delivery another session withdrew from itself (withdrawSQL) gives the claim back
+	// too, so the alarm fires it again without waiting for a prompt (Codex review a8edfd814524b560).
+	freeLastSQL = `update task set announced_at = null, fire_state = null, fire_session = null, fire_reason = null, marker = null
+		where id = ?1 and cast(announced_at as text) is ?2 and cast(marker as text) is ?3 and fire_state = 'delivered' and fire_session is null
+		and holds = 0 and told_at is null and closed_at is null and not exists (select 1 from task_named where task_id = ?1)`
+	// unclaimSQL undoes this call's claim, as before the fire (an unfired task has these empty: task add, task at),
+	// while nothing marked it since.
+	unclaimSQL = `update task set announced_at = null, fire_state = null, fire_session = null, fire_reason = null, marker = null
+		where id = ?1 and cast(marker as text) = ?2 and fire_state = 'delivered' and fire_session is ?3 and holds = 0 and told_at is null
+		and closed_at is null and not exists (select 1 from task_named where task_id = ?1)`
+	// withdrawSQL: named in another session meanwhile, the claim stays, but no longer as delivered into this one, whose
+	// prompts skip such a delivery: the next one says it here (Codex review 5039c3aa57140d28).
+	withdrawSQL = `update task set fire_session = null where id = ?1 and cast(marker as text) = ?2 and fire_state = 'delivered'
+		and fire_session is ?3 and holds = 0 and told_at is null and closed_at is null`
+)
+
+// stmt is one statement with its arguments.
+type stmt struct {
+	query string
+	args  []any
+}
+
+// execEach runs each statement in order and stops at the first error.
+func execEach(ctx context.Context, tx *sql.Tx, stmts ...stmt) error {
+	for _, s := range stmts {
+		if _, err := tx.ExecContext(ctx, s.query, s.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// owesBack says whether a task this call named or claimed was not said: none of them when said is false.
+func (r reminders) owesBack(said bool) bool {
+	named, claimed := r.notShown(said)
+	return len(named)+len(claimed) > 0
+}
+
+// notShown are the tasks this call named, and those it claimed, that were not said: those without a line, and all of
+// them when said is false (the lines did not reach the agent).
+func (r reminders) notShown(said bool) (named, claimed []int64) {
+	kept := map[int64]bool{}
+	for _, id := range r.ids {
+		kept[id] = said
+	}
+	for id := range r.named {
+		if !kept[id] {
+			named = append(named, id)
+		}
+	}
+	for id := range r.claimed {
+		if !kept[id] {
+			claimed = append(claimed, id)
+		}
+	}
+	return named, claimed
+}
+
+// fitReminder shortens only a reminder line longer than max, the bytes the output has for it after the prompt's time,
+// so one too long for the output never holds back those after it, prompt after prompt (SPEC A11a; Codex reviews
+// ccfa9d8052c11c63, 5039c3aa57140d28): its words before told (the command that tells it) are clipped, and what follows
+// told (what it waits on, its note) too when it takes more than half, so the task and its command stay whole.
+func fitReminder(line, told string, max int) string {
+	i := strings.Index(line, told)
+	room := max - len(told) - 2*len("…")
+	if len(line) <= max || told == "" || i < 0 || room < 8 {
+		return line
+	}
+	head, tail := line[:i], line[i+len(told):]
+	if len(tail) > room/2 && len(head)+len(tail) > room {
+		tail = clip(tail, room/2)
+	}
+	return clip(head, room-len(tail)) + told + tail
+}
+
+// fitLine is line within room, the bytes the tasks part has: whole when it fits, else shortened by fitReminder; ok
+// says whether it fits then (one whose command alone passes the room never does). room 0 is no limit.
+func fitLine(line, told string, room int) (string, bool) {
+	if room <= 0 || len(line) <= room {
+		return line, true
+	}
+	l := fitReminder(line, told, room)
+	return l, len(l) <= room
+}
+
+// nameReminders is nameUntold with what it marked; ctx ending stops a claim not yet made (SPEC A11a). room is the
+// bytes its lines may take together, joined by newlines (0: no limit): a reminder that does not fit in what is left is
+// not named, and its claim goes back with the rest, for a later prompt (SPEC A11a, advise trace-271r1).
+func nameReminders(ctx context.Context, d *sql.DB, session string, soon time.Time, room int) (reminders, error) {
+	r := reminders{session: session}
+	// A panic after the claim committed gives back what this call marked before it goes on: nothing of it is said
+	// (SPEC A11a; Codex publish review trace-ef21178b35b0-99273c002b1d). Registered first, it runs after the rollback.
+	defer func() {
+		if p := recover(); p != nil {
+			r.takeBack(context.Background(), d, false)
+			panic(p)
+		}
+	}()
+	q, err := claimAndRead(ctx, d, session)
+	if err != nil {
+		return r, err
+	}
+	r.claimed, r.named = q.claimed, map[int64][2]sql.NullString{}
+	if err := q.complete(ctx, d, soon, room); err != nil {
+		return r, err
+	}
+	beforeNaming(d)
+	return r, q.nameInto(ctx, d, &r)
+}
+
+// dueRead is what one prompt's claim read: the readable due tasks, one line each, with the delivery each was read
+// with and the command that tells it, and apart the unreadable ones, said after the rest (SPEC A7, A11a).
+type dueRead struct {
+	claimed map[int64]string            // this call's own claims, with their markers: only these may be marked failed
+	ids     []int64                     // the readable tasks, one per line, in order
+	lines   []string                    // as read; complete makes them whole and keeps only those that fit
+	told    map[int64][2]sql.NullString // each task's delivery as read: naming lands only while it holds
+	toldAt  map[int64]string            // each reminder's ending: the command that tells it (fitLine keeps it)
+	bad     []int64                     // the unreadable ones: not named, said while still due
+	unread  []string
+}
+
+// claimAndRead claims the due tasks and reads those to say in the session. One statement claims, so two sessions never
+// both fire a task; the naming after delivers it into the prompting session (SPEC A2), so the alarm never fires it
+// again. Claim, read and failure marks are one transaction: a refused mark undoes the claim, for the next prompt to
+// make again (task 161).
+func claimAndRead(ctx context.Context, d *sql.DB, session string) (dueRead, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return dueRead{}, err
+	}
+	defer tx.Rollback()
+	claimed, err := claimDue(tx, session)
+	if err != nil {
+		return dueRead{}, err
+	}
+	q, err := readToSay(tx, session, claimed)
+	if err != nil {
+		return dueRead{}, err
+	}
+	if err := q.markUnreadable(tx); err != nil {
+		return dueRead{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return dueRead{}, err
+	}
+	return q, nil
+}
+
+// claimDue claims every due task no one claimed, for session, and says each with its claim's marker.
+func claimDue(tx *sql.Tx, session string) (map[int64]string, error) {
 	claim, err := tx.Query(`update task set announced_at = ?1, fire_state = 'delivered', fire_session = ?2, marker = `+markerSQL("id")+`
 		where closed_at is null and announced_at is null and cast(due as text) <= ?1 returning id, marker`, clockNow().UTC().Format(time.RFC3339), session)
 	if err != nil {
 		return nil, err
 	}
-	claimed := map[int64]string{} // this call's own claims: only these may be marked failed below
+	defer claim.Close()
+	claimed := map[int64]string{}
 	for claim.Next() {
 		var id int64
 		var marker string
 		if err := claim.Scan(&id, &marker); err != nil {
-			claim.Close()
 			return nil, err
 		}
 		claimed[id] = marker
 	}
-	claim.Close()
-	if err := claim.Err(); err != nil {
-		return nil, err
-	}
+	return claimed, claim.Err()
+}
+
+// readToSay reads the tasks to say in session: fired and not told, not named in it yet, and not a delivery into it by
+// another call still on its way (task 153).
+func readToSay(tx *sql.Tx, session string, claimed map[int64]string) (dueRead, error) {
+	q := dueRead{claimed: claimed, told: map[int64][2]sql.NullString{}, toldAt: map[int64]string{}}
 	rows, err := tx.Query(`select t.id, t.due, coalesce(t.zone, ''), t.text, coalesce(e.text, ''), t.self, t.announced_at, t.marker, `+tagSQL+` from task t left join event e on e.id = t.asked_event
 		left join task p on p.id = t.parent_id
 		where t.closed_at is null`+untold+` and not exists (select 1 from task_named n where n.task_id = t.id and n.session_id = ?1)
@@ -593,11 +791,12 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 			or coalesce(t.fire_state, '') = 'delivering' and cast(t.announced_at as text) > ?3))
 		order by t.id`, session, claimedIDs(claimed), clockNow().Add(-sendWait).UTC().Format(time.RFC3339)) // the alarm's message reaches this session itself (task 153)
 	if err != nil {
-		return nil, err
+		return q, err
 	}
-	var lines, unread []string // unread apart: lines and ids stay one to one for withWaiting and withNotes
-	var ids, bad []int64
-	told := map[int64][2]sql.NullString{} // each named task's delivery as read: naming lands only while it holds
+	defer rows.Close() // read whole before writing: the store has one connection
+	// the name clipped so every reminder, its task and its command fit the output: one too long never holds back those
+	// after it (SPEC A11a; advise trace-271za, Codex reviews e9ee15bfe8c088ba, trace-ef21178b35b0-87f9f90f049f)
+	name := clip(userName(), 80)
 	for rows.Next() {
 		var id int64
 		var due, zone, text, asked string
@@ -605,62 +804,147 @@ func nameUntold(d *sql.DB, session string) ([]string, error) {
 		var g taskTag
 		var at, marker sql.NullString
 		if rows.Scan(append([]any{&id, &due, &zone, &text, &asked, &self, &at, &marker}, g.dest()...)...) != nil { // never the error: it can quote a stored value
-			unread = append(unread, fmt.Sprintf("Reminder for %s: task %d is due, but a stored value of it cannot be read", userName(), id))
-			bad = append(bad, id) // not named: once repaired, its whole reminder still comes
+			q.unread = append(q.unread, fmt.Sprintf("Reminder for %s: task %d is due, but a stored value of it cannot be read", name, id))
+			q.bad = append(q.bad, id) // not named: once repaired, its whole reminder still comes
 			continue
-		} else {
-			// redacted: stored before a newer rule (review 357661abfef89fb9); told with this delivery's marker (review 0e667a18252569c2)
-			lines = append(lines, fmt.Sprintf("Reminder for %s: %s%s: %s; once %[1]s is told, run %[5]s", userName(), tagged(id, g.String()), dueText(due, zone, ", due "),
-				taskWords(redacted(text), asked, self), toldCmd(id, marker.String)))
 		}
-		ids = append(ids, id)
-		told[id] = [2]sql.NullString{at, marker}
+		// redacted: stored before a newer rule (review 357661abfef89fb9); told with this delivery's marker (review 0e667a18252569c2)
+		q.toldAt[id] = fmt.Sprintf("; once %s is told, run %s", name, toldCmd(id, marker.String))
+		q.lines = append(q.lines, fmt.Sprintf("Reminder for %s: %s%s: %s", name, tagged(id, g.String()), dueText(due, zone, ", due "),
+			taskWords(redacted(text), asked, self))+q.toldAt[id])
+		q.ids = append(q.ids, id)
+		q.told[id] = [2]sql.NullString{at, marker}
 	}
-	rows.Close() // read whole before writing: the store has one connection
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, id := range bad { // the doctor shows it; only a claim this call made, by its marker, never another delivery
-		if marker, ok := claimed[id]; ok {
-			res, err := tx.Exec(`update task set fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
-				where id = ? and fire_state = 'delivered' and marker = ?`, id, marker)
-			if err != nil {
-				return nil, err
-			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 { // claimed in this transaction, so exactly its row
-				return nil, fmt.Errorf("task %d could not be marked unreadable", id)
-			}
+	return q, rows.Err()
+}
+
+// markUnreadable marks failed each unreadable task this call claimed, by its marker, never another delivery; the
+// doctor shows it (task 161).
+func (q dueRead) markUnreadable(tx *sql.Tx) error {
+	for _, id := range q.bad {
+		marker, ok := q.claimed[id]
+		if !ok {
+			continue
+		}
+		res, err := tx.Exec(`update task set fire_state = 'failed', fire_reason = 'unreadable: a stored value of the task is malformed'
+			where id = ? and fire_state = 'delivered' and marker = ?`, id, marker)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 { // claimed in this transaction, so exactly its row
+			return fmt.Errorf("task %d could not be marked unreadable", id)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	return nil
+}
+
+// room is what the reminders may take of a prompt's output: bytes, lines joined by newlines; 0 is no limit.
+type room struct{ max, used int }
+
+// take takes line's bytes, a newline before it, when they fit in what is left, and says whether they did.
+func (b *room) take(line string) bool {
+	n := min(b.used, 1) + len(line)
+	if b.max > 0 && b.used+n > b.max {
+		return false
 	}
-	full := withNotes(d, withWaiting(d, lines, ids), ids, wholeNotes) // still one line per id, in order
-	beforeNaming(d)
-	var said []string
-	for i, id := range ids {
-		// a task at in another process since the read cleared this delivery: its old reminder is not said, so no task told
-		// can take it for the new one, which is said when it comes (T31; Codex review 12bba1e71)
-		res, err := d.Exec(`insert or ignore into task_named(task_id, session_id) select ?1, ?2
+	b.used += n
+	return true
+}
+
+// complete makes each reminder whole (what it waits on, its notes) and keeps those that fit in max bytes, in order,
+// the unreadable ones after the rest. Task by task: once a prompt's time has run out after the claim, no more is read,
+// so the part gives the claims back before the hook's 8 s end; only the task being read then still ends first (SPEC
+// A11a; Codex review 53fc5ca337e4cd36, advise trace-271h). Past soon (a prompt's parts are near their end) no further
+// task is completed, and none is started when the slowest so far would end past it: those done are said now, and the
+// claims of the rest are given back for the next prompt (advise trace-271n, 271o). At the first reminder that does
+// not fit in what is left no further task is read; one whose command alone passes max is left out (advise
+// trace-271r1).
+func (q *dueRead) complete(ctx context.Context, d *sql.DB, soon time.Time, limit int) error {
+	left := room{max: limit}
+	var ids []int64
+	var lines []string
+	var slowest time.Duration
+	for i, id := range q.ids {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if i > 0 && pastSoon(soon, slowest) {
+			break
+		}
+		began := time.Now()
+		line, ok := q.whole(d, i, limit)
+		slowest = max(slowest, time.Since(began))
+		if !ok {
+			continue
+		}
+		if !left.take(line) {
+			break
+		}
+		ids, lines = append(ids, id), append(lines, line)
+	}
+	q.ids, q.lines = ids, lines
+	for j := range q.bad {
+		if !left.take(q.unread[j]) {
+			q.bad, q.unread = q.bad[:j], q.unread[:j]
+			break
+		}
+	}
+	return nil
+}
+
+// pastSoon says whether a task started now, as slow as the slowest so far, would end past soon (0: never).
+func pastSoon(soon time.Time, slowest time.Duration) bool {
+	return !soon.IsZero() && time.Now().Add(slowest).After(soon)
+}
+
+// whole is reminder i with what it waits on and its notes, fitted to limit (fitLine).
+func (q dueRead) whole(d *sql.DB, i, limit int) (string, bool) {
+	id := q.ids[i]
+	beforeEnrich(id)
+	one := []int64{id}
+	return fitLine(withNotes(d, withWaiting(d, []string{q.lines[i]}, one), one, wholeNotes)[0], q.toldAt[id], limit)
+}
+
+// nameInto names each reminder in r's session and says those named, then the unreadable ones still due. A task at in
+// another process since the read cleared a delivery: its old reminder is not said, so no task told can take it for the
+// new one, which is said when it comes (T31; Codex review 12bba1e71).
+func (q dueRead) nameInto(ctx context.Context, d *sql.DB, r *reminders) error {
+	for i, id := range q.ids {
+		res, err := d.ExecContext(ctx, `insert or ignore into task_named(task_id, session_id) select ?1, ?2
 			where exists (select 1 from task where id = ?1 and closed_at is null and told_at is null
 			and cast(announced_at as text) is ?3 and cast(marker as text) is ?4)`, // as text: a blob is never "is" its string
-			id, session, told[id][0], told[id][1])
+			id, r.session, q.told[id][0], q.told[id][1])
 		if err != nil { // said unnamed, as before task 161: the next prompt says them again, never loses them
-			return append(append(said, full[i:]...), unread...), err
+			r.say(q.lines[i:], q.ids[i:])
+			r.say(q.unread, q.bad)
+			return err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
-			said = append(said, full[i])
+			r.say(q.lines[i:i+1], q.ids[i:i+1])
+			r.named[id] = q.told[id]
 		}
 	}
-	for i, id := range bad { // an unreadable one still due, not moved, closed or told meanwhile
+	return q.sayUnreadable(d, r)
+}
+
+// sayUnreadable says each unreadable task still due, not moved, closed or told meanwhile.
+func (q dueRead) sayUnreadable(d *sql.DB, r *reminders) error {
+	for i, id := range q.bad {
 		var due bool
 		if err := d.QueryRow(`select count(*) from task where id = ? and closed_at is null and told_at is null and announced_at is not null`, id).Scan(&due); err != nil {
-			return append(said, unread[i:]...), err // said rather than lost, with the error
-		} else if due {
-			said = append(said, unread[i])
+			r.say(q.unread[i:], q.bad[i:]) // said rather than lost, with the error
+			return err
+		}
+		if due {
+			r.say(q.unread[i:i+1], q.bad[i:i+1])
 		}
 	}
-	return said, nil
+	return nil
+}
+
+// say adds lines, one per id, to what r says.
+func (r *reminders) say(lines []string, ids []int64) {
+	r.lines, r.ids = append(r.lines, lines...), append(r.ids, ids...)
 }
 
 // dueText is a stored time as the user reads it, in the offset it was said in (the computer's for a task stored before
@@ -824,6 +1108,9 @@ func needsParent(db *sql.DB, nothing string, except any) error {
 // beforeNaming runs between nameUntold's read and its naming: a test moves a task there, as a task at in another
 // process would.
 var beforeNaming = func(*sql.DB) {}
+
+// beforeEnrich runs before a claimed task's line is completed (what it waits on, its note): a test makes it slow there.
+var beforeEnrich = func(int64) {}
 
 // claimedIDs is the ids nameUntold claimed in this call, as a JSON array for json_each: those it says itself.
 func claimedIDs(claimed map[int64]string) string {

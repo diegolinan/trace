@@ -1719,6 +1719,53 @@ reason (A9 matches the marker in every shape listed there).
     check into one not run. Why: the host cancels the prompt hook at 10 s, and SQLite's 10 s
     wait made it do so four times in one week while another process wrote, so those prompts went without the time and
     the rules. Test: `TestPromptHookDoesNotWaitOutABusyStore`.
+  - **A slow part never costs a prompt the rest.** A prompt's parts (Y2e) run one after another with 6 seconds in all
+    from the start of the run, whatever they wait for: a lock, the disk, a long session to read. When the time runs out
+    in a part, the hook prints the time and the parts already done, leaves that part and those after it for a later
+    prompt, and names the part in the run's timing line (`cut`, Y2e). The part left running writes no mark it has not
+    started yet (the net's question, the rules shown, the card). The tasks part starts no further reminder that, as
+    slow as the slowest so far, would end past three quarters of that time: those done are said, the rest come at the
+    next prompt, so reminders slow to read still get through, the first ones at each prompt; one single reminder slower
+    than the whole time is still cut, and so is the whole part when a later reminder is suddenly much slower than those
+    before it, which the estimate cannot foresee (`TestSlowRemindersStillGetThrough`, advise trace-271n to 271p). All the
+    run's work that TRACE bounds, the output-size row (K2) and giving back (below) included, stays within 8 seconds,
+    save the heartbeat and timing line (Y2e) written at the end: they always get at least half a second, even past the
+    8 s, and a panic in them waits once more, so such a run ends by about 9 s; after a cut that row is not written. Writing the output itself is not bounded: a host that stopped reading the
+    hook's output without closing it can hold the write (task 310). Hooks after a tool call keep their own limit, since
+    their checks may take 45 s (C2). Why: the host cancels the prompt hook at 10 s and then drops all it printed; from
+    2026-12-26 to 2027-01-01 the net's read of the session took up to 6.2 s, and on 2026-12-31 eight prompts were
+    cancelled so, with no timing line left to say which part was slow (task 271; Diego accepted these days in place of
+    the rotated 2026-12-22 ones). Test: `TestPromptTimeRunsOutInTheNet`.
+  - **A reminder is marked only when it was shown.** The reminders (A7) come first, right after the time, so their
+    room is known before any is named: the 9,500 characters less the time. Each reminder, once read whole, takes its
+    bytes of that room; at the first that does not fit in what is left no further task is read, and it and those after
+    it are not named, their claims going back for a later prompt (`TestTasksStopAtTheFirstThatDoesNotFit`). The
+    unreadable tasks' lines (A7) take room too, after the rest; their claims are marked failed, not given back, as
+    before (`TestRoomHoldsForUnreadableAndFailedNaming`). So the clip never cuts a reminder: it only reaches the parts
+    after them, and a clip right at a line's end puts its "…" on a line of its own (`TestClipInsideAReminderLeavesItOut`,
+    `TestReminderFillingTheRoomIsSaid`). Only a reminder longer than the whole room is shortened: its words are
+    clipped, and what it waits on and its note too when they take more than half, keeping the task and the command
+    that tells it, so it never holds back those after it; one whose command alone passes the room is left out
+    (`TestLongReminderDoesNotHoldBackTheRest`, `TestReminderThatFitsStaysWhole`, `TestReminderUpToTheRoomLeftStaysWhole`,
+    `TestFitLine`; Codex reviews ccfa9d8052c11c63 and 5039c3aa57140d28, advise trace-271e, 271r1). The output is
+    written as soon as it is ready, and only then are the reminders given back whose marks did not reach the agent: all
+    of them when the write failed or was short, all those of a tasks part the time ran out in, and all of a prompt whose
+    later part failed with an internal error (`TestPanicAfterTheTasksGivesBack`). A claim another session named meanwhile
+    stays, but no longer as delivered into this session: its next prompt names it, and its Stop hook no longer holds
+    the turn for it, since the delivery was withdrawn (`TestFailedWriteAfterAnotherSessionNamedIt`, advise
+    trace-271f). The net's question is formatted before it is marked asked; that the question was delivered is not
+    confirmed before the mark (task 307). Giving back removes the
+    session's naming of that very delivery (a `task at` and a newer naming since stay) and this prompt's claim of the
+    task, unless something marked it since (a Stop hold, a naming anywhere, a told, a close, another delivery), so the
+    next prompt, in this session or another, says it; the last naming given back of a delivery no session holds frees
+    the claim too, so the alarm fires it again (`TestBothWritesFailTheReminderStillComes`). It is best effort: a store
+    too busy, or a process killed between the claim and the giving back (the host's 10 s, or on Unix SIGPIPE when the
+    host closed the pipe, as in T34a and Y2e), leaves the marks, and the Stop hook (A8) still names a delivery left so. The rule
+    card, the rules shown and the net's question (D6, D6a, K1) keep their marks when clipped or not written, as before
+    task 271 (task 307). Why: a reminder marked named but never printed was not said again in that session (task 271,
+    agreed with Codex in advise trace-271a to 271d). Tests: `TestPromptCutInTheTasksGivesBackTheClaim`,
+    `TestPromptClipGivesBackTheRest`, `TestPromptFailedWriteGivesBack`, `TestGiveBackLeavesANewerDelivery`,
+    `TestTwoPromptsAtOnceSayAReminderOnce`.
 - **A11b. A prompt says when the user is back.** A prompt the user typed 30 minutes or more after their previous one
   in the same session (the last stored `prompt` or `steering`) adds "<user> writes again, <gap> after their previous
   message here: if a question you asked is still unanswered and this message is not about something else, ask it
@@ -2919,7 +2966,8 @@ below stay silent when everything works, make no model call, and add no store ro
 - **Y2e. Every hook run is timed.** Each run in scope (a hook out of scope, or refused on another store with no `-archive` (I8b), leaves no line; an event TRACE does not listen to is written as unknown) appends one JSON line to `<home>/health/hooktimes.jsonl`: `ts`, `event`,
   `ms` (the whole run, in TRACE's own process), `out_chars` (what it printed), `error`, and `steps_ms`: opening the
   store (`open`), the prompt and tool parts (`tasks`, `checks`, `net`, `recall`, `card`, `back`) and the output-size
-  row (`out_row`). `out_chars` and `error` are always there, 0 and false included. A run that panics still leaves its
+  row (`out_row`). A prompt's run whose time ran out (A11a) adds `cut`, the name of the part left unfinished; no other
+  text. `out_chars` and `error` are always there, 0 and false included. A run that panics still leaves its
   line, with `error` true and `out_chars` counting what reached stdout before the panic, written even if its heartbeat
   write panics too (task 196, advise trace-196; test `TestHookTimeLineForAPanicAndASilentRun`); output that cannot be
   written makes the run an error. Known gap, older than 196 (advise trace-196b): on Unix a host that closed the hook's

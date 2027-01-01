@@ -22,7 +22,7 @@ func decidedBefore(in hookInput, role string, store *lazyStore) string {
 	if err != nil {
 		return ""
 	}
-	seen := firstShow(db, in)
+	seen := firstShowUntil(store.cutCtx(), db, in)
 	var lines []string
 	for _, r := range recallHits(readRecords(recs), said) {
 		if len(lines) < 3 && seen("rule", r.id) {

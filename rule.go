@@ -783,7 +783,7 @@ func ruleNetText(msgs []ruleTyped) string {
 
 // promptNet is the net at a prompt (SPEC D6): once the user has typed 10 messages in this session since the last record
 // made in it and since the last time it was asked, the question with those messages; never for a subagent.
-func promptNet(in hookInput, store *lazyStore) string {
+func promptNet(in hookInput, store *lazyStore, beforeNet func()) string {
 	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" {
 		return ""
 	}
@@ -794,6 +794,7 @@ func promptNet(in hookInput, store *lazyStore) string {
 	if d == nil {
 		return ""
 	}
+	beforeNet()
 	var asked string
 	d.QueryRow(`select at from rule_ask where session_id = ?`, in.SessionID).Scan(&asked)
 	msgs := ruleTypedSince(d, in.SessionID, asked)
@@ -801,9 +802,15 @@ func promptNet(in hookInput, store *lazyStore) string {
 		return ""
 	}
 	// The newest message shown, not the clock: a message imported late is still counted next time.
-	d.Exec(`insert into rule_ask(session_id, at) values (?1, ?2) on conflict(session_id) do update set at = ?2`, in.SessionID, msgs[len(msgs)-1].ts)
-	return ruleNetText(msgs)
+	// The question is ready before it is marked asked: a prompt's time running out after the mark leaves only the return
+	// (SPEC A11a; the clip and a failed write are task 307).
+	text := ruleNetText(msgs)
+	d.ExecContext(store.cutCtx(), `insert into rule_ask(session_id, at) values (?1, ?2) on conflict(session_id) do update set at = ?2`, in.SessionID, msgs[len(msgs)-1].ts)
+	return text
 }
+
+// beforeNet runs as the net starts reading: a test makes it slow there, as a cold read of a long session is (task 271).
+var beforeNet = func() {}
 
 // compactNet is the net after a compaction (SPEC D7): the question with the messages since the last record made in
 // this session, or "" when there are none.

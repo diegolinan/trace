@@ -235,18 +235,256 @@ func anyCheckApplies(in hookInput, cs []check) bool {
 // own folder.
 func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer) error {
 	store := &lazyStore{path: dbPath}
+	if in.Event == "UserPromptSubmit" {
+		return promptHook(in, role, host, store, w)
+	}
 	defer store.close()
 	parts := slices.DeleteFunc([]string{promptNow(in), // each part timed for hooktimes.jsonl (SPEC Y2e)
-		timed("tasks", func() string { return dueTasks(in, host, store) }),
+		timed("tasks", func() string { return dueTasks(in, host, store).text() }),
 		timed("checks", func() string { return checksAfter(in, checks, store) }),
-		timed("net", func() string { return promptNet(in, store) }),
+		timed("net", func() string { return promptNet(in, store, beforeNet) }),
 		timed("recall", func() string { return decidedBefore(in, role, store) }),
 		timed("card", func() string { return dueCard(in, role, host, store) }),
 		timed("back", func() string { return userBack(in, host, store) })}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
 		return nil
 	}
-	return contextOut(w, in.Event, clip(strings.Join(parts, "\n\n"), 9500))
+	return contextOut(w, in.Event, clip(strings.Join(parts, "\n\n"), outMax))
+}
+
+// outMax is where a hook's text is clipped, under Claude Code's 10,000-character cap; a prompt's clip at the end of a
+// line adds "\n…", so it prints at most 4 bytes more (promptHook).
+const outMax = 9500
+
+// promptPart is what one part of a prompt's hook gave: its text and, for the tasks, what naming them marked.
+type promptPart struct {
+	text   string
+	tasks  reminders
+	panicV any
+}
+
+// promptHook is ruleHook for a prompt (SPEC A11a, task 271). Its parts run one after another, each in a goroutine,
+// within promptBudget of the run's start. When the time runs out in a part, the hook prints the time and the parts
+// done, names that part in the timing line and leaves it and those after it for a later prompt: the part's result is
+// main's only if main takes it in time, over an unbuffered channel; else the part gives back what it marked itself.
+// A reminder that is not wholly in what was written, clipped or lost to a failed write, gives back its marks too.
+func promptHook(in hookInput, role, host string, store *lazyStore, w io.Writer) error {
+	start := hookBegan()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cleanup, stopCleanup := context.WithDeadline(context.Background(), start.Add(hookBudget))
+	defer stopCleanup()
+	r := &promptRun{start: start, ctx: ctx, cancel: cancel, cleanup: cleanup, store: store, parts: []promptPart{{text: promptNow(in)}}}
+	store.ctx, store.soon = ctx, start.Add(promptBudget*3/4)
+	// the tasks part runs first, right after the time: what is left of the output is its room (advise trace-271r1)
+	store.room = outMax - len(r.parts[0].text) - len("\n\n")
+	r.run(promptSteps(in, role, host, store))
+	err := r.say(w, in.Event)
+	r.settle()
+	return err
+}
+
+// promptStep is one part of a prompt's hook, named for the timing line (SPEC Y2e).
+type promptStep struct {
+	step string
+	run  func() promptPart
+}
+
+// promptSteps are a prompt's parts, in the order they run and print.
+func promptSteps(in hookInput, role, host string, store *lazyStore) []promptStep {
+	pause := beforeNet // read before any part starts: a part left running never reads the seam (advise trace-271zg)
+	return []promptStep{
+		{"tasks", func() promptPart { r := dueTasks(in, host, store); return promptPart{text: r.text(), tasks: r} }},
+		{"checks", func() promptPart { return promptPart{text: checksAfter(in, false, store)} }},
+		{"net", func() promptPart { return promptPart{text: promptNet(in, store, pause)} }},
+		{"recall", func() promptPart { return promptPart{text: decidedBefore(in, role, store)} }},
+		{"card", func() promptPart { return promptPart{text: dueCard(in, role, host, store)} }},
+		{"back", func() promptPart { return promptPart{text: userBack(in, host, store)} }},
+	}
+}
+
+// promptRun is one prompt's hook run: its time, the store its parts share, and the parts done (SPEC A11a).
+type promptRun struct {
+	start     time.Time
+	ctx       context.Context // ends when the prompt's time runs out: a part cut then makes no mark it has not started
+	cancel    context.CancelFunc
+	cleanup   context.Context // ends with the hook's 8 s: giving back and closing stay within them
+	store     *lazyStore
+	parts     []promptPart
+	left      <-chan struct{} // closed when a tasks part cut by the time has given back its marks
+	abandoned bool            // a part left running owns the store (it closes it)
+}
+
+// inTime says whether the prompt's time for its parts still lasts.
+func (r *promptRun) inTime() bool { return time.Now().Before(r.start.Add(promptBudget)) }
+
+// end is when the hook's 8 s end.
+func (r *promptRun) end() time.Time { return r.start.Add(hookBudget) }
+
+// run runs the steps one after another while the time lasts; where it runs out, that part is named as cut and it and
+// those after it are left for a later prompt. One not started yet then is not started at all (Codex publish review
+// 56932f7499d8).
+func (r *promptRun) run(steps []promptStep) {
+	for _, p := range steps {
+		if !r.inTime() || !r.runPart(p) {
+			cutAt(p.step)
+			r.cancel()
+			return
+		}
+	}
+}
+
+// runPart runs p in a goroutine and takes its result while the time lasts; false when the time ran out. The result is
+// main's only if main takes it in time, over an unbuffered channel; else the part gives back what it marked itself.
+func (r *promptRun) runPart(p promptStep) bool {
+	got, ended := make(chan promptPart), make(chan struct{})
+	go r.work(p, got, ended)
+	timer := time.NewTimer(time.Until(r.start.Add(promptBudget)))
+	defer timer.Stop()
+	select {
+	case d := <-got:
+		if d.panicV != nil {
+			r.giveUp(d)
+		}
+		if r.inTime() {
+			r.parts = append(r.parts, d)
+			return true
+		}
+		// taken in the same pick as the expired timer: late, so not said; main owns it and gives its marks back
+		// (advise trace-271w)
+		r.giveBack(d.tasks, false)
+		return false
+	case <-timer.C:
+		r.abandoned = true
+		if p.step == "tasks" {
+			r.left = ended
+		}
+		return false
+	}
+}
+
+// work is p's goroutine: it hands its result to main, or, once the time ran out, gives back what it marked and closes
+// the store, which are its own then.
+func (r *promptRun) work(p promptStep, got chan<- promptPart, ended chan<- struct{}) {
+	defer close(ended)
+	var d promptPart
+	func() {
+		defer func() { d.panicV = recover() }()
+		d = timedPart(p.step, p.run)
+	}()
+	select {
+	case got <- d:
+	case <-r.ctx.Done():
+		d.tasks.takeBack(r.cleanup, r.store.db, false) // nothing of it was said
+		r.store.close()
+	}
+}
+
+// giveUp is a part's panic: nothing is printed, so the reminders named so far give back their marks first, and the
+// panic goes on where failOpen catches it (SPEC Y1).
+func (r *promptRun) giveUp(d promptPart) {
+	for _, p := range append(r.parts, d) {
+		r.giveBack(p.tasks, false)
+	}
+	waitAtMost(time.Until(r.end()), r.store.close) // a close that stalls is left to the process's end
+	panic(d.panicV)
+}
+
+// giveBack gives back what t marked and did not say, within the hook's 8 s: past them the host would drop even what
+// was written (Codex review 17d1864c6a80c828); giving back left running then is the A11a residual.
+func (r *promptRun) giveBack(t reminders, said bool) {
+	if t.owesBack(said) {
+		giveBackBy(r.end(), r.cleanup, r.store.path, t, said)
+	}
+}
+
+// say writes the parts done, clipped to the output, and gives back the reminders whose marks did not reach the agent:
+// said is written, and the reminders' block whole before the clip; with their room kept it always is, and if a later
+// change broke that, nothing of it would count as said (advise trace-271r1).
+func (r *promptRun) say(w io.Writer, event string) error {
+	full, tasks, tasksEnd := joinParts(r.parts)
+	text, kept := clipOutput(full)
+	err := contextOut(w, event, text)
+	r.giveBack(tasks, err == nil && tasksEnd <= kept)
+	return err
+}
+
+// settle waits, within the hook's 8 s, for a tasks part cut by the time to give back its marks (main.go exits when the
+// hook returns), and closes the store unless a part left running owns it (Codex publish review 81431531de54).
+func (r *promptRun) settle() {
+	if r.left != nil {
+		select {
+		case <-r.left:
+		case <-r.cleanup.Done():
+		}
+	}
+	if !r.abandoned {
+		waitAtMost(time.Until(r.end()), r.store.close)
+	}
+}
+
+// joinParts is the parts' text, with the reminders they said and the byte their block ends at (0: none). A tasks part
+// with nothing to say but claims of its own still gives them back (Codex review df8498001fe8776a).
+func joinParts(parts []promptPart) (string, reminders, int) {
+	var b strings.Builder
+	var tasks reminders
+	tasksEnd := 0
+	for _, p := range parts {
+		if p.text == "" {
+			if len(p.tasks.claimed) > 0 {
+				tasks = p.tasks
+			}
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(p.text)
+		if len(p.tasks.lines) > 0 {
+			tasks, tasksEnd = p.tasks, b.Len()
+		}
+	}
+	return b.String(), tasks, tasksEnd
+}
+
+// clipOutput is full clipped to outMax, and how many of its bytes are kept. A clip right at a line's end puts its "…"
+// on a line of its own, so a line ending there keeps its told command intact (Codex 99273c002b1d, 3126292a73c5).
+func clipOutput(full string) (string, int) {
+	text, kept := clipAt(full, outMax)
+	if kept < len(full) && full[kept] == '\n' {
+		text = full[:kept] + "\n…"
+	}
+	return text, kept
+}
+
+// timedPart runs a prompt's part as step (SPEC Y2e).
+func timedPart(step string, run func() promptPart) promptPart {
+	defer addStep(step, time.Now())
+	return run()
+}
+
+// openGiveBack opens the store giveBack writes to; a test makes it stall, as a slow disk would.
+var openGiveBack = openHookDB
+
+// giveBackBy gives back, within the hook's time (ending at end), the marks of the reminders not said (notShown). The
+// opener is read before the worker starts, so a worker left running never reads it (advise trace-271ze).
+func giveBackBy(end time.Time, ctx context.Context, path string, r reminders, said bool) {
+	open := openGiveBack
+	waitAtMost(time.Until(end), func() { giveBack(ctx, open, path, r, said) })
+}
+
+// giveBack gives back the marks of the reminders not said, over a store of its own: after a cut the hook's store
+// belongs to the part left running.
+func giveBack(ctx context.Context, open func(string) (*sql.DB, error), path string, r reminders, said bool) {
+	d, err := open(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "trace: reminders not shown keep their marks:", err)
+		return
+	}
+	defer d.Close()
+	if err := r.takeBack(ctx, d, said); err != nil {
+		fmt.Fprintln(os.Stderr, "trace: reminders not shown keep their marks:", err)
+	}
 }
 
 // promptNow is the time for a prompt, which the host stamps with none (SPEC A11a); a tool call gets "".
@@ -417,7 +655,7 @@ func dueCard(in hookInput, role, host string, store *lazyStore) string {
 		return ""
 	}
 	text, _ := sessionCard(d, in.Cwd, in.Transcript, role, host, reinjectBudget())
-	out, _, err := reinjection(d, in.SessionID, ctx, text, reinjectFactor(), time.Now())
+	out, _, err := reinjectionUntil(store.cutCtx(), d, in.SessionID, ctx, text, reinjectFactor(), time.Now())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "trace: re-injection:", shown(err))
 	}
@@ -431,6 +669,17 @@ type lazyStore struct {
 	db     *sql.DB
 	failed bool // tried once: the hook's other parts go without, not each with a second of its own (SPEC A11a)
 	busy   bool // it failed because another process held the lock: check runs may open it again (C3)
+	ctx    context.Context // ends when a prompt's time runs out: a part cut then makes no mark it has not started (A11a)
+	soon   time.Time       // a prompt's parts are near their end: the tasks part completes no further reminder (A11a)
+	room   int             // the bytes a prompt's reminders may take, after its time (A11a); 0: no limit
+}
+
+// cutCtx is the context a prompt part's marks are written under; a tool call's never ends.
+func (s *lazyStore) cutCtx() context.Context {
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
 }
 
 // storeOf is a lazyStore over an open store, or over none for nil.

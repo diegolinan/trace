@@ -80,6 +80,11 @@ func callNotes(in hookInput, role string, store *lazyStore) []string {
 // firstShow says whether a rule or lesson is to be shown to this session or subagent now, and records it: not when
 // it was shown already and the context has not shrunk since (SPEC D11). Without a store everything is shown.
 func firstShow(db *sql.DB, in hookInput) func(kind string, id int64) bool {
+	return firstShowUntil(context.Background(), db, in)
+}
+
+// firstShowUntil is firstShow whose records are not written once cut ends (a prompt's time ran out, SPEC A11a).
+func firstShowUntil(cut context.Context, db *sql.DB, in hookInput) func(kind string, id int64) bool {
 	ctx := sync.OnceValue(func() int { return contextTokens(in.Transcript, "claude-code") }) // read only when something matches
 	return func(kind string, id int64) bool {
 		if db == nil || in.SessionID == "" {
@@ -90,7 +95,7 @@ func firstShow(db *sql.DB, in hookInput) func(kind string, id int64) bool {
 		if err == nil && ctx() >= last {
 			return false
 		}
-		db.Exec(`insert into about_shown(session_id, agent_id, kind, item_id, ctx_tokens) values (?, ?, ?, ?, ?)
+		db.ExecContext(cut, `insert into about_shown(session_id, agent_id, kind, item_id, ctx_tokens) values (?, ?, ?, ?, ?)
 			on conflict(session_id, agent_id, kind, item_id) do update set ctx_tokens = excluded.ctx_tokens`, in.SessionID, in.AgentID, kind, id, ctx())
 		return true
 	}

@@ -173,8 +173,8 @@ func contextHook(in hookInput, role, host, dbPath string, cwdIn bool, w io.Write
 		return preToolHook(in, role, dbPath, cwdIn, w)
 	case "PostToolUseFailure":
 		return contextOut(w, in.Event, loopGuard(in, activeHome))
-	case "UserPromptSubmit":
-		markTurn(in, activeHome)
+	case "UserPromptSubmit": // a stalled nudge folder must not spend the prompt's time (SPEC A11a; Codex 4108bf3480fb)
+		waitAtMost(time.Until(hookBegan().Add(promptBudget)), func() { markTurn(in, activeHome) })
 	case "PostToolUse":
 		noteRead(in, activeHome)
 	}

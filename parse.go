@@ -447,13 +447,19 @@ func answers(toolUseResult json.RawMessage) (text string, ok bool) {
 }
 
 func clip(s string, n int) string {
+	c, _ := clipAt(s, n)
+	return c
+}
+
+// clipAt is clip and how many bytes of s it kept.
+func clipAt(s string, n int) (string, int) {
 	if len(s) <= n {
-		return s
+		return s, len(s)
 	}
 	for n > 0 && (s[n]&0xC0) == 0x80 {
 		n--
 	}
-	return s[:n] + "…"
+	return s[:n] + "…", n
 }
 
 // alarmMarker is on every message the alarm or its stop hook writes (SPEC A4, A9).

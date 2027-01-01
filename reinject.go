@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -351,6 +352,11 @@ func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToSt
 // otherwise. A smaller context than at the last record means a compaction or a clear: the baseline restarts there.
 // It records each decision except "nothing", so the common call writes nothing.
 func reinjection(db *sql.DB, sid string, ctx int, text string, factor float64, now time.Time) (out, reason string, err error) {
+	return reinjectionUntil(context.Background(), db, sid, ctx, text, factor, now)
+}
+
+// reinjectionUntil is reinjection whose record is not committed once cut ends (a prompt's time ran out, SPEC A11a).
+func reinjectionUntil(cut context.Context, db *sql.DB, sid string, ctx int, text string, factor float64, now time.Time) (out, reason string, err error) {
 	if text == "" || ctx == 0 || sid == "" {
 		return "", "", nil
 	}
@@ -363,13 +369,14 @@ func reinjection(db *sql.DB, sid string, ctx int, text string, factor float64, n
 	}
 	// Parallel tool calls fire their hooks at once: the read and the record are one write transaction, so only one
 	// of them injects. openDB keeps a single connection, so these statements all run on it.
-	if _, err := db.Exec("begin immediate"); err != nil {
+	if _, err := db.ExecContext(cut, "begin immediate"); err != nil {
 		return "", "", err
 	}
 	defer func() {
 		if err == nil {
-			_, err = db.Exec("commit")
-		} else {
+			_, err = db.ExecContext(cut, "commit")
+		}
+		if err != nil {
 			db.Exec("rollback")
 		}
 	}()

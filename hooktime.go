@@ -19,6 +19,38 @@ var (
 	hookStepsMu sync.Mutex
 )
 
+// Prompt budget (SPEC A11a, task 271): the host cancels a prompt's hook at 10 s and then drops all it printed, so a
+// prompt's parts have promptBudget from the start of the run, and all its work, the output-size row included, hookBudget.
+// hookStart is that start (runHook's clock); a hook called directly, as tests do, starts when it is called. Variables
+// so tests can shorten them.
+var (
+	promptBudget, hookBudget = 6 * time.Second, 8 * time.Second
+	hookStart                time.Time
+	hookCut                  string // the part a prompt's hook left unfinished when its time ran out
+)
+
+// hookBegan is the start the prompt budget counts from.
+func hookBegan() time.Time {
+	if hookStart.IsZero() {
+		return time.Now()
+	}
+	return hookStart
+}
+
+// cutAt names the part the prompt's time ran out in, for the timing line.
+func cutAt(step string) {
+	hookStepsMu.Lock()
+	defer hookStepsMu.Unlock()
+	hookCut = step
+}
+
+// wasCut says whether this hook's time ran out in one of its parts.
+func wasCut() bool {
+	hookStepsMu.Lock()
+	defer hookStepsMu.Unlock()
+	return hookCut != ""
+}
+
 // timed runs f and adds its time to step.
 func timed(step string, f func() string) string {
 	defer addStep(step, time.Now())
@@ -40,6 +72,7 @@ type hookTiming struct {
 	Out   int                `json:"out_chars"` // always there, 0 and false included (task 196)
 	Err   bool               `json:"error"`
 	Steps map[string]float64 `json:"steps_ms,omitempty"`
+	Cut   string             `json:"cut,omitempty"` // the part a prompt's time ran out in (SPEC A11a)
 }
 
 // hookTimesMax is the size at which the file starts over, the old one kept as hooktimes.1.jsonl.
@@ -67,7 +100,7 @@ func logHookTime(home string, in hookInput, host, projects string, start time.Ti
 		os.Rename(path, filepath.Join(dir, "hooktimes.1.jsonl"))
 	}
 	hookStepsMu.Lock()
-	line, _ := json.Marshal(hookTiming{time.Now().UTC().Format(time.RFC3339), event, ms(time.Since(start)), len([]rune(out)), failed, hookSteps})
+	line, _ := json.Marshal(hookTiming{time.Now().UTC().Format(time.RFC3339), event, ms(time.Since(start)), len([]rune(out)), failed, hookSteps, hookCut})
 	hookStepsMu.Unlock()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
