@@ -64,7 +64,7 @@ func withTool(matcher, tool string) string {
 }
 
 // claudeSettings is Claude Code's user settings file; CLAUDE_CONFIG_DIR moves it.
-func claudeSettings() string { return filepath.Join(claudeDir(), "settings.json") }
+func claudeSettings() string { return under(profileDir(claudeDir()), "settings.json") }
 
 // isTraceCmd recognises a hook entry that runs a trace binary, wherever it was installed.
 func isTraceCmd(h any) bool {
@@ -349,6 +349,9 @@ func refusal(path, exe, home string, legacy int, foreign []string, migrate bool)
 // writeSettings writes the new settings over old, keeping the previous file as settings.json.trace-backup.
 func writeSettings(path string, old []byte, settings map[string]any) error {
 	out, _ := json.MarshalIndent(settings, "", "  ")
+	if err := reachable(path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

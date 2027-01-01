@@ -132,9 +132,6 @@ func TestPruneEvidence(t *testing.T) {
 	if got := servedScope(filepath.Join("u", ".claude", "settings.json")); got != "acme,beta" {
 		t.Errorf("the user settings serve %q", got)
 	}
-	if got := escapeGlob(`D:\a[1]*?`); got != `D:\a[[]1][*][?]` {
-		t.Errorf("escapeGlob: %q", got)
-	}
 	f := filepath.Join(t.TempDir(), "a.md")
 	mmWrite(t, f, "---\ntools: [Read, \"Grep\", Bash(git log:*)]\nallowed-tools: WebFetch,Monitor\nother: Skill\n---\n")
 	if got := declaredTools(f); !slices.Equal(got, []string{"Read", "Grep", "Bash", "log:*)", "WebFetch", "Monitor"}) {

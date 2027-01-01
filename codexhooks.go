@@ -253,6 +253,9 @@ type filePlan struct {
 func (p filePlan) changed() bool { return p.next != nil && string(p.next) != string(p.old) }
 
 func (p filePlan) write() error {
+	if err := reachable(p.path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
 		return err
 	}
@@ -272,7 +275,7 @@ func (p filePlan) undo() error {
 
 // planCodexHooks works out codexDir/hooks.json with this home's hooks added (exe != "") or removed.
 func planCodexHooks(codexDir, exe, home string) (filePlan, error) {
-	p := filePlan{path: filepath.Join(codexDir, "hooks.json")}
+	p := filePlan{path: under(profileDir(codexDir), "hooks.json")} // as the kernel names it (task 292)
 	old, err := os.ReadFile(p.path)
 	if err != nil && !os.IsNotExist(err) {
 		return p, err

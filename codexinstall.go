@@ -156,8 +156,12 @@ func installCodex(home, dir, codexDir, mode, exe, user string, migrate bool, w i
 		// No default: the two modes give different guarantees (hooks run on their own once trusted; AGENTS.md only asks).
 		return fmt.Errorf("install -host codex needs -mode hooks (Codex hooks, run once you trust them) or -mode agents (a request in AGENTS.md), not %q; nothing done", mode)
 	}
+	codexDir = profileDir(codexDir) // as the kernel names it (task 292)
+	if err := reachable(under(codexDir, "hooks.json")); err != nil { // checked once, before anything (review 1880f761f6dc1ce8)
+		return err
+	}
 	in := &codexInstall{home: home, dir: dir, codexDir: codexDir, mode: mode, exe: exe, user: user, w: w,
-		agents: filepath.Join(dir, "AGENTS.md"), hooksPath: filepath.Join(codexDir, "hooks.json")}
+		agents: filepath.Join(dir, "AGENTS.md"), hooksPath: under(codexDir, "hooks.json")}
 	text, err := in.check(migrate)
 	if err != nil {
 		return err
@@ -356,7 +360,13 @@ func reportRollouts(w io.Writer, codexDir, dir, cfgPath string) {
 // rolloutFolders counts the rollouts in codexDir by the folder they ran in.
 func rolloutFolders(codexDir string) map[string]int {
 	cwds := map[string]int{}
-	for _, f := range codexFiles(codexDir) {
+	// as the import's roots: through an unreachable "..", none, never the folder a lexical clean names (review
+	// ce9db32dbbf44dac)
+	root, err := kernelRoot(codexDir)
+	if err != nil || root == "" {
+		return cwds
+	}
+	for _, f := range codexFiles(root) {
 		if m, ok, _ := rolloutMeta(f); ok && m.Cwd != "" {
 			cwds[m.Cwd]++
 		}
@@ -389,6 +399,9 @@ func uninstallCodex(home, dir, codexDir string, migrate bool, w io.Writer) error
 	// Both files are planned before either is written, so a refusal leaves both as they were.
 	var hooks filePlan
 	if codexDir != "" {
+		if err := reachable(under(profileDir(codexDir), "hooks.json")); err != nil { // before either file (review 1880f761f6dc1ce8)
+			return err
+		}
 		var err error
 		if hooks, err = planCodexHooks(codexDir, "", home); err != nil {
 			return err

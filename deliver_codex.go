@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -129,7 +128,7 @@ func codexDaemonExe() string {
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	return filepath.Join(codexHome(), "packages", "app-server-daemon", "current", "bin", exe)
+	return under(profileDir(codexHome()), "packages/app-server-daemon/current/bin/"+exe)
 }
 
 // codexRun starts a program and returns its stdin and stdout as one stream; a variable so tests start no process.

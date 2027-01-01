@@ -929,7 +929,12 @@ the project folder; nothing ran, and nothing said so.
   or writes there: the transcripts (`projects/`), the prompt log (`history.jsonl`), the settings file and the live
   sessions. Install and import never disagree on it, so a separate Claude Code profile is stored, and nothing from
   the default profile is read for it. Found by a newcomer's install on 2026-11-19: the hooks went to the profile, the
-  import read `~/.claude`. Test: `TestClaudeConfigDirIsReadToo`.
+  import read `~/.claude`. Test: `TestClaudeConfigDirIsReadToo`. Off Windows a `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  spelled through a link and then `..` names the folder the kernel names for the hooks' settings file, the live
+  sessions, the Codex daemon, Codex's `hooks.json` and prune's protected tools, as the import's roots do (task 263):
+  its part up to the last `..` resolved link by link, the rest joined to it, so a folder install makes later is named
+  right too; a part the kernel cannot reach stays as given (task 292; `TestProfileThroughALinkAndDotDot`,
+  `TestProfileNotMadeYet`).
 - **I17. Excluded means only "not recalled".** An excluded session (I4) is left out of what other sessions are
   shown: the session the start block and `trace resume` pick (G4), the default search (`-all` finds it), and the
   alarm's targets (A5), so a probe never takes a reminder. Nothing that protects the user switches off in an

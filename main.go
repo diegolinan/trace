@@ -480,6 +480,11 @@ func (o opts) installClaude() error {
 	if o.folder != "" {
 		o.folder = filepath.Clean(o.folder) // with a trailing separator the project would be outside its own scope (SPEC U6)
 	}
+	// a settings file past an unreachable "..": nothing read, written or removed there, the skill beside it included
+	// (review 881f40f76e87c9c2)
+	if err := reachable(settingsFor(o.folder)); err != nil {
+		return err
+	}
 	if o.cmd != "install" {
 		path := settingsFor(o.folder)
 		if err := install(path, "", o.home, nil, o.migrate, os.Stdout); err != nil { // no name, no folder check (SPEC U10)
@@ -938,6 +943,51 @@ func kernelRoot(p string) (string, error) {
 		return "", fmt.Errorf("%s: %w", p, err)
 	}
 	return r, nil
+}
+
+// profileDir is a profile folder (CLAUDE_CONFIG_DIR, CODEX_HOME) as the kernel names it, for the joins outside the
+// import: off Windows its part up to the last ".." is resolved link by link, the rest, plain names, joined to it, so
+// it may not exist yet (install creates it). A part the kernel cannot reach stays as given, for the kernel to fail on
+// alike: callers join names to it with under, never a lexical clean (task 292, review 5a814b9b46c72f4e).
+func profileDir(p string) string {
+	if !dotDotKept(p) {
+		return p
+	}
+	// the whole path first: a failure other than a missing folder (too many links) stays the kernel's, unresolved
+	// (publish review trace-95120eae8984-4f96ed85f98b)
+	if _, err := os.Stat(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return p
+	}
+	parts := strings.Split(p, "/")
+	k := len(parts) - 1 // the last whole ".." component, not a name starting with ".." (dotDotKept: there is one)
+	for parts[k] != ".." {
+		k--
+	}
+	head, rest := strings.Join(parts[:k+1], "/"), strings.Join(parts[k+1:], "/")
+	if !filepath.IsAbs(head) { // from the working folder, joined as it is: EvalSymlinks leaves a relative ".." as given (review e047f748edf55c49)
+		wd, err := os.Getwd()
+		if err != nil {
+			return p
+		}
+		head = strings.TrimSuffix(wd, "/") + "/" + head
+	}
+	if _, err := os.Stat(head); err != nil {
+		return p
+	}
+	r, err := filepath.EvalSymlinks(head)
+	if err != nil {
+		return p
+	}
+	return filepath.Join(r, rest)
+}
+
+// reachable refuses a file to write whose path still holds a ".." profileDir could not resolve: its folder, made by a
+// lexical clean, would be another one (review 845f5031698a7a3b).
+func reachable(path string) error {
+	if dotDotKept(path) {
+		return fmt.Errorf("%s: its folder goes through a \"..\" after a folder that cannot be reached; nothing written", path)
+	}
+	return nil
 }
 
 // dotDotKept says p has a ".." that only the kernel can resolve: off Windows, after following links.

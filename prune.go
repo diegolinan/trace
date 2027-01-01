@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -222,21 +223,36 @@ func protectedTools() map[string]bool {
 	for _, t := range pruneProtected {
 		out[t] = true
 	}
-	for _, root := range []string{claudeDir(), filepath.Dir(cfg.Prune.Settings)} {
-		agents, _ := filepath.Glob(filepath.Join(escapeGlob(root), "agents", "*.md"))
-		skills, _ := filepath.Glob(filepath.Join(escapeGlob(root), "skills", "*", "SKILL.md"))
-		for _, f := range append(agents, skills...) {
+	// the settings file's folder as the kernel names it, no lexical clean of a ".." (review 9f5283c2fdf5a301)
+	beside := profileDir(cfg.Prune.Settings)
+	if dotDotKept(beside) {
+		beside = beside[:strings.LastIndex(beside, "/")]
+	} else {
+		beside = filepath.Dir(beside)
+	}
+	for _, root := range []string{profileDir(claudeDir()), beside} {
+		// the folders read as folders, no pattern and no lexical clean of a ..: a folder's own [ stays itself and no
+		// parent is listed (task 292, publish review trace-95120eae8984-4f96ed85f98b)
+		var files []string
+		agents, _ := os.ReadDir(under(root, "agents"))
+		for _, d := range agents {
+			if strings.HasSuffix(d.Name(), ".md") {
+				files = append(files, under(root, "agents/"+d.Name()))
+			}
+		}
+		skills, _ := os.ReadDir(under(root, "skills"))
+		for _, d := range skills {
+			if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+				files = append(files, under(root, "skills/"+d.Name()+"/SKILL.md"))
+			}
+		}
+		for _, f := range files {
 			for _, t := range declaredTools(f) {
 				out[t] = true
 			}
 		}
 	}
 	return out
-}
-
-// escapeGlob makes a folder's own [, ], * and ? literal in a pattern.
-func escapeGlob(p string) string {
-	return strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]").Replace(p)
 }
 
 // declaredTools are the names on a file's tools: or allowed-tools: line, each cut at its "(".

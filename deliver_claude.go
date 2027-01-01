@@ -39,17 +39,25 @@ type claudeEntry struct {
 
 func (e claudeEntry) used() int64 { return max(e.UpdatedAt, e.StartedAt) }
 
+// claudeSessionsDir is the live sessions' registry in Claude Code's folder.
+func claudeSessionsDir() string { return under(profileDir(claudeDir()), "sessions") }
+
 // claudeDial connects to an inbox, and processAlive says whether a pid runs: variables, so tests open no real inbox.
 var claudeDial, processAlive = dialInbox, pidAlive
 
 // claudeLive lists the live sessions: the registry's entries whose process runs, one per session, the window used last
 // (a session can be open in two). No registry is no live session.
 func claudeLive() ([]liveTarget, error) {
-	dir := filepath.Join(claudeDir(), "sessions")
-	names, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	dir := claudeSessionsDir()
+	// the registry read as a folder, no pattern: a folder's own [ or \ stays itself, and no parent is listed (reviews
+	// 5a814b9b46c72f4e, 1880f761f6dc1ce8)
+	entries, _ := os.ReadDir(dir)
 	latest := map[string]claudeEntry{}
-	for _, name := range names {
-		if e, ok := claudeRead(name); ok && e.used() >= latest[e.SessionID].used() {
+	for _, d := range entries {
+		if !strings.HasSuffix(d.Name(), ".json") {
+			continue
+		}
+		if e, ok := claudeRead(under(dir, d.Name())); ok && e.used() >= latest[e.SessionID].used() {
 			latest[e.SessionID] = e
 		}
 	}
