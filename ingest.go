@@ -463,8 +463,11 @@ func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcrip
 	} else if s.restart && (archBytes != 0 || row.archived) { // a rewrite not copied: the copy no longer matches the file
 		archBytes = -1 // so the next import that copies sets it aside, not over (task 265)
 	}
-	_, err := tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = bad_lines + ?, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null where id = ?",
-		st.Size(), st.ModTime().UTC().Format(time.RFC3339), s.end, tailHash(f, s.end), bad, archived, archBytes, row.id)
+	// a read from the start counts the file's broken lines anew, not on top of the last count (review 96faaf38030ae460);
+	// a prompt log counts none, so a read as one leaves the count, unless a rewrite replaced the lines it counted
+	// (reviews eba6b0e4a9a7b6e0, trace-c00dc88c80bd-15942ce15c09)
+	_, err := tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = case when ? = 'prompt-log' then case when ? then 0 else bad_lines end when ? = 0 then ? else bad_lines + ? end, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null, read_as = ? where id = ?",
+		st.Size(), st.ModTime().UTC().Format(time.RFC3339), s.end, tailHash(f, s.end), row.host, s.restart, s.from, bad, bad, archived, archBytes, row.host, row.id)
 	if err == nil && row.canonical && row.defaultLog && archived != "" && s.end > 0 {
 		// pinned with what it copied, also when its first line was finished after place looked (review 2495248f7a129255)
 		_, err = tx.Exec("update source_file set default_log = 1 where id = ?", row.id)
@@ -481,6 +484,7 @@ type transcriptRow struct {
 	host                string // what this import reads it as: claude-code or prompt-log
 	canonical           bool   // a prompt log that copies to .claude/history.jsonl.gz (place, task 289)
 	defaultLog          bool   // the default prompt log: pinned once a line of it is copied there
+	otherRole           bool   // last read as the other role: parsed again from byte 0 (task 290)
 }
 
 // copyUnknown says the store does not know the length of the file's raw copy (SPEC I7a): -1, or 0 with a copy recorded.
@@ -499,6 +503,9 @@ func (row transcriptRow) start(f *os.File, size int64, gz bool) (span, bool) {
 	if row.rewritten(f, size, gz) {
 		return span{restart: true}, true // uuids keep the re-read idempotent
 	}
+	if row.otherRole { // parsed from the start, the stored offset kept for the rewrite check above (review 11042a0ffff09312)
+		return span{from: 0}, size > 0
+	}
 	return span{from: row.from}, size != row.from
 }
 
@@ -508,7 +515,11 @@ func loadTranscriptRow(tx *sql.Tx, host, path string) (transcriptRow, error) {
 		return row, err
 	}
 	var archivedAs sql.NullString
-	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes, archived_as from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes, &archivedAs)
+	var readAs string
+	err := tx.QueryRow("select id, read_to_byte, tail_sha, archive_bytes, archived_as, coalesce(read_as, host) from source_file where path = ?", path).Scan(&row.id, &row.from, &row.tailSha, &row.archBytes, &archivedAs, &readAs)
+	// read before as the other role: what that role skipped was never parsed as this one, so it is read again from its
+	// start (task 290, advise trace-290a); the events keyed by uuid or by prompt are not stored twice
+	row.otherRole = err == nil && readAs != host
 	row.archived, row.archivedAs = archivedAs.Valid, archivedAs.String
 	row.host = host // what this import reads it as, not what an older one stored (review 1b1a1536e5d74b79)
 	return row, err
@@ -1199,6 +1210,12 @@ func shellSucceeded(e *ev) bool {
 // took event_session and walked every event of a long session for each result, minutes per import; numbers from a
 // nearly empty store can make it scan the table; and by the call id alone a thread reusing one id walks all its uses
 // (task 139).
+// transcriptEvent tells an event (e) read from a Claude Code transcript by its file (f): one stored as a transcript,
+// or one stored as a prompt log and read later as a transcript (task 290); a prompt read from either (its hist: key)
+// is none, and a prompt log's events always carry a key.
+const transcriptEvent = `(f.host = 'claude-code' and coalesce(e.uuid, '') not like 'hist:%'
+	or f.host = 'prompt-log' and e.uuid not like 'hist:%')`
+
 const callNameSQL = "select tool_name from event indexed by event_call where session_id = ? and tool_use_id = ? and kind = 'tool_call' order by seq desc limit 1"
 
 // finish updates the session's record with what the rows said.
@@ -1211,7 +1228,7 @@ func (t *transcriptRead) finish() error {
 		title = case when ? <> '' then ? else title end,
 		started_at = min(coalesce(started_at, ?), coalesce(nullif(?, ''), started_at)), agent_type = coalesce(?, agent_type),
 		host = case when exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id
-			and f.host = 'claude-code') then 'claude-code' else host end where id = ?`, // prompt log first, still Claude Code's once a transcript event is stored (SPEC I21)
+			and `+transcriptEvent+`) then 'claude-code' else host end where id = ?`, // prompt log first, still Claude Code's once a transcript event is stored (SPEC I21)
 		t.lastTs, t.lastBranch, t.lastVersion, t.model, t.ss.compaction, t.title, t.title, t.firstTs, t.firstTs, t.agentType, t.sid)
 	return err
 }

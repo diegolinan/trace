@@ -358,13 +358,41 @@ func migrate(db *sql.DB) error {
 	// Read first: an update takes the write lock even when it changes nothing, and a command that only reads must open
 	// while another process writes (task 157).
 	const promptLogged = `host = 'prompt-log'
-		and exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id and f.host = 'claude-code')`
+		and exists (select 1 from event e join source_file f on f.id = e.file_id where e.session_id = session.id and ` + transcriptEvent + `)`
 	var stale bool
 	if err := db.QueryRow(`select exists (select 1 from session where ` + promptLogged + `)`).Scan(&stale); err != nil {
 		return err
 	}
 	if stale {
 		if _, err := db.Exec(`update session set host = 'claude-code' where ` + promptLogged); err != nil {
+			return err
+		}
+	}
+	// The other way (task 290, review 33beb83a17e46265): a session made Claude Code's only by prompts read from a file
+	// once a transcript holds no transcript event; as Claude Code's, readHistory skipped its later prompts. The uuid
+	// range uses the unique index, so a store with no such prompts reads nothing more.
+	const promptOnly = `host = 'claude-code' and id in (select session_id from event where uuid >= 'hist:' and uuid < 'hist;')
+		and not exists (select 1 from event e where e.session_id = session.id and coalesce(e.uuid, '') not like 'hist:%')`
+	if err := db.QueryRow(`select exists (select 1 from session where ` + promptOnly + `)`).Scan(&stale); err != nil {
+		return err
+	}
+	if stale {
+		// every prompt log is read again from its start, so the prompts skipped meanwhile come in, from any log; the stored
+		// ones keep their keys (reviews eb921b2c2e434726, 62fec43907a369ec). A role no import has (replay) parses from
+		// byte 0 as a role change does, the offset and hash kept for the rewrite check; one transaction, so no import
+		// reads a log again while the session is still Claude Code's (review 6731a2e90f009d94).
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`update source_file set read_as = 'replay' where coalesce(read_as, host) = 'prompt-log'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`update session set host = 'prompt-log' where ` + promptOnly); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
 			return err
 		}
 	}
@@ -562,6 +590,18 @@ func markNotTypedByUser(db *sql.DB) error {
 	return nil
 }
 
+// promptLogCopy says a row's raw copy is in a prompt log's place (archivePath): .claude/prompt-logs/<16 hex digits>.gz,
+// as the name ends, not anywhere in the raw folder's own path (publish review trace-c00dc88c80bd-a010c700049c). A copy
+// ending in .claude/history.jsonl.gz is the canonical prompt log's or a transcript of that name, at any depth (reviews
+// 1504701671ee3b88, 79d9d8b40f3d0194): it tells neither role (ambiguousCopy).
+// A leading / lets a relative place (-archive .) match as well (review a73bfc36718a4283).
+const promptLogCopy = `(lower('/' || replace(archived_as, '\', '/')) glob '*/.claude/` + promptLogsDir + `/` + hex16 + `.gz')`
+
+const ambiguousCopy = `('/' || replace(archived_as, '\', '/') like '%/.claude/history.jsonl.gz')`
+
+// hex16 is a glob for 16 lower-case hex digits, a prompt log's copy name (archivePath).
+const hex16 = `[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]`
+
 // addColumns adds the columns added after the first import; "duplicate column" means the store already has them.
 // A column's fill runs once, when the column is added: the rows from before it get their value then.
 func addColumns(db *sql.DB) error {
@@ -576,6 +616,18 @@ func addColumns(db *sql.DB) error {
 		{"alter table source_file add column skipped text", nil}, // why a file is never read (a Codex thread outside scope)
 		// 1 on the default prompt log that holds raw/.claude/history.jsonl.gz: no other log takes the place (task 289)
 		{"alter table source_file add column default_log integer not null default 0", nil},
+		// the role the file was last read as (claude-code or prompt-log); host stays whose its events are (task 290).
+		// A file from before it that holds events of the role it was not first stored as, whose raw copy is in the other
+		// role's place, or that has no copy to tell (none, or one whose length is unknown: a later read did not reach it),
+		// may have been read last as that role: it is read once more, from its start (publish reviews
+		// trace-c00dc88c80bd-15942ce15c09, trace-c00dc88c80bd-f704c96a761b, trace-c00dc88c80bd-b80bf07e3609,
+		// trace-c00dc88c80bd-8c4a6342b1e1: 0 with a copy recorded is unknown too, as copyUnknown; reviews 670b0977cdf01779,
+		// 1504701671ee3b88, 79d9d8b40f3d0194: a copy ending in .claude/history.jsonl.gz is either role's).
+		{"alter table source_file add column read_as text", fillWith(`update source_file set read_as = 'replay' where
+			host in ('claude-code', 'prompt-log') and (archived_as is null or archive_bytes <= 0 or ` + ambiguousCopy + `)
+			or host = 'claude-code' and (id in (select file_id from event where uuid >= 'hist:' and uuid < 'hist;') or ` + promptLogCopy + `
+				or default_log = 1) -- pinned by a read as the default prompt log (publish review trace-c00dc88c80bd-401735bca123)
+			or host = 'prompt-log'`)}, // prompt logs are few: each is read once more, whatever its signals say (advise trace-290j)
 		// The alarm's columns (SPEC A), all at once, so the store's shape is settled before the parts that use them.
 		{"alter table task add column added_session text", nil}, // the session that ran task add (A5)
 		{"alter table task add column fire_state text", nil},    // announced_at's claim: delivering, then delivered or failed (A2)

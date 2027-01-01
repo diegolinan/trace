@@ -308,7 +308,47 @@ folder. TRACE behaves the same with it or without it.
   e482499b534342ea; `TestScopedGzipLogNotCopied`, `TestGzipPromptLogReadNotCopied`). A copy the store records at another place inside `raw/`, or a prompt
   log by another name read but never copied (no import before 264 copied one with a scope), is made again where it
   now goes, from the start, at the next import, even with nothing new in the file (`TestPromptLogCopiesApartAndRebuilt`);
-  a copy left at the old place stays. Reading a file again from its start when its role changes is task 290.
+  a copy left at the old place stays. A file read before as the other role (a transcript of the walk, then given as
+  `-history`, or the other way) is read again from its start, as the role last read is kept apart from whose its
+  events are (`read_as` beside `host`), so what the new role finds reaches the store, once: events are keyed by uuid
+  or by prompt, and a read from the start counts its broken lines anew (task 290, advise trace-290a;
+  `TestRoleChangeReadsAgainFromTheStart`, `TestRoleChangeCountsBrokenLinesOnce`); a read as a prompt log counts none
+  and leaves the count, unless the file was rewritten, when it clears it (`TestRewriteReadAsPromptLogClearsBrokenLines`,
+  publish review trace-c00dc88c80bd-15942ce15c09). A prompt read from a file once a
+  transcript (its `hist:` key) does not make its session a Claude Code one (SPEC I21), on opening the store or at a
+  transcript's finish, so that session's later prompts are stored too (`TestRoleChangePromptKeepsItsSessionAPromptLogOne`);
+  opening the store gives such a session, made Claude Code's by an earlier version, back to the prompt log
+  (`TestPromptOnlySessionIsMendedOnOpen`), and every prompt log is read again from its start, so the prompts skipped
+  meanwhile come in, from any log (`TestPromptOnlySessionGetsItsSkippedPrompts`,
+  `TestPromptOnlySessionGetsSkippedPromptsOfAnotherLog`; reviews eb921b2c2e434726, 62fec43907a369ec): marked with a
+  role no import has, so the reread keeps each log's offset and hash for the rewrite check, in the same transaction
+  as the session's change (`TestPromptOnlyMendKeepsTheRewriteCheck`, review 6731a2e90f009d94). The reread sets each
+  log's copy aside and writes a full one, so the disk holds one more copy per log for each reread that commits; a
+  reread cut short after the copy and before the commit leaves another when it runs again. Nothing is lost, and
+  this happens only in a store that held such a session (review f1c60bdd536b3fab P3, advise trace-290d). A file stored
+  as a prompt log and read later as a transcript makes its session Claude Code's by its transcript events
+  (`TestPromptLogFirstThenTranscriptIsClaudeCode`); one predicate, `transcriptEvent`, says which events those are. The `hist:` prefix, in any ASCII case, is reserved for prompt-log event
+  keys: TRACE takes a transcript record's uuid as written, and Claude Code writes a UUIDv4 there, so a hand-made
+  transcript whose uuid starts with it would be taken for prompts (review 83b0444c76d2723e, advise trace-290c). A row from before `read_as` under
+  `prompt-log` is read once more from its start, whatever it shows: prompt logs are few (advise trace-290j). One under
+  `claude-code` takes its `host` as the role last read, unless it holds a `hist:` event, its raw copy is in a prompt
+  log's place (`.claude/prompt-logs/<16 hex digits>.gz`), it is pinned as the default prompt log (`default_log`,
+  `TestLegacyPinnedDefaultLogIsReadAgain`, publish review trace-c00dc88c80bd-401735bca123), or it has no copy to tell (none, one of unknown length, or one
+  ending in `.claude/history.jsonl.gz`, the canonical prompt log's or a transcript of that name at any depth, a relative
+  place too): then it may have been read last as a prompt log, and the column's fill marks it for one reread from its
+  start. On the store measured that is the main prompt log alone, its copy set aside once (review 79d9d8b40f3d0194) (`TestLegacyRoleChangeIsReadAgain`,
+  `TestLegacyTranscriptReadOfAPromptLogIsReadAgain`, `TestLegacyUncopiedRewriteIsReadAgain`,
+  `TestLegacyCopyOfUnknownLengthIsReadAgain`, `TestLegacyRelativeCopyPlaceIsRead`,
+  `TestLegacyPromptLogWithBrokenLinesIsReadAgain`; publish reviews trace-c00dc88c80bd-15942ce15c09,
+  trace-c00dc88c80bd-f704c96a761b, trace-c00dc88c80bd-b80bf07e3609, trace-c00dc88c80bd-8c4a6342b1e1,
+  trace-c00dc88c80bd-a010c700049c, trace-c00dc88c80bd-e5ab0050efc3; reviews 670b0977cdf01779, 1504701671ee3b88,
+  a73bfc36718a4283). A role change from
+  before `read_as` that stored no event of the other role and made no copy, after a copy in its own role's place,
+  cannot be detected from the store: its file keeps its offset and may skip what the other role would read. A blanket replay would read every file again and set
+  aside every raw copy; the store measured had no detectable role mismatch. This holds however many times the role
+  switched: a finding in this class is closed unless it brings a signal the store holds, a new measurement, or a new
+  recovery requirement (reviews 2a93fee91811ea79, 25703757811982e8, 0f55acf55e211c58,
+  trace-c00dc88c80bd-0754bc97144d; advise trace-290b, 290e, 290f, 290h, 290i).
   `raw/.claude/history.jsonl.gz` is one prompt log's (task 289, advise trace-289a..d): a log named `history.jsonl`
   takes it when no other file is recorded there (the first writer, so a single log never moves); the default log
   (`history.jsonl` in `CLAUDE_CONFIG_DIR`, or `~/.claude`, by its path or as the same file) also takes it, once, from
