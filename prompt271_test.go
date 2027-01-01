@@ -835,9 +835,12 @@ func TestUnreadableMarkedAndClosedNotSaid(t *testing.T) {
 
 // Mutation run: the first reminder is read even when the soft end is already past as the tasks part starts.
 func TestFirstReminderReadPastTheSoftEnd(t *testing.T) {
-	budget271(t, 6*time.Second)
+	budget271(t, 40*time.Second)
+	hookBudget = time.Minute // the hook's own time far from over: its store is closed before it returns
 	db, p := store271(t, 2, 3)
-	hookStart = time.Now().Add(-5 * time.Second) // the soft end (4.5 s) is past, the parts' time (6 s) is not
+	// the soft end (30 s) is past, the parts' time (40 s) is not: 9 s left even on a slow runner (CI run 53174932213:
+	// with the hook's time already out, the store's close outlived the test and its temp folder)
+	hookStart = time.Now().Add(-31 * time.Second)
 	t.Cleanup(func() { hookStart = time.Time{} })
 	var w bytes.Buffer
 	if err := ruleHook(prompt271("s1"), "r", "claude-code", p, false, &w); err != nil {
