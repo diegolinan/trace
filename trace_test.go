@@ -510,6 +510,10 @@ func TestHookGate(t *testing.T) {
 	projects := filepath.Join(base, "u", ".claude", "projects")
 	mine := filepath.Join(projects, "D--Work-acme", "s1.jsonl")
 	acme, other, scratch := filepath.Join(base, "Work", "acme"), filepath.Join(base, "Work", "other"), filepath.Join(base, "Temp", "scratch")
+	// the folders a transcript sits in exist when its hooks run; admission resolves them (task 293)
+	for _, d := range []string{filepath.Join(projects, "D--Work-acme", "s1", "subagents"), filepath.Join(projects, "D--Work-other"), filepath.Join(base, "elsewhere", "D--Work-acme")} {
+		os.MkdirAll(d, 0o755)
+	}
 	for _, c := range []struct {
 		name      string
 		in        hookInput

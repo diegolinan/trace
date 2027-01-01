@@ -350,9 +350,18 @@ func sessionFor(path string) (id, role, parent, excluded string) {
 }
 
 func (im *importer) importFile(path, host string) error {
-	st, err := os.Stat(path)
+	// A transcript is looked at, not followed: a link there would store another file under its name (task 293). The
+	// prompt log is followed, as a dotfile manager may link it.
+	stat := os.Stat
+	if host == "claude-code" {
+		stat = os.Lstat
+	}
+	st, err := stat(path)
 	if err != nil {
 		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s: %w; not read", path, errLink)
 	}
 	if !st.Mode().IsRegular() { // a FIFO would block on open (review 9297eead7914ac79)
 		return fmt.Errorf("%s is not a plain file; not read", path)
@@ -390,7 +399,11 @@ func (im *importer) importFile(path, host string) error {
 // readNew reads what the file holds past the stored offset (all of it when it was rewritten), then copies those bytes
 // to the raw folder and stores the new offset.
 func (im *importer) readNew(tx *sql.Tx, host, path string, st os.FileInfo, row transcriptRow) error {
-	f, err := os.Open(path)
+	open := os.Open
+	if host == "claude-code" { // a link swapped in after importFile looked is refused too (advise trace-293a)
+		open = openNoLink
+	}
+	f, err := open(path)
 	if err != nil {
 		return err
 	}

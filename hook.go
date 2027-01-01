@@ -69,7 +69,7 @@ func realDir(p string) (string, bool) {
 		}
 		p = wd + string(filepath.Separator) + p
 	}
-	r, err := filepath.EvalSymlinks(p)
+	r, err := finalPath(p) // junctions too (task 293)
 	return r, err == nil
 }
 
@@ -81,9 +81,10 @@ func ownTranscriptInScope(in hookInput, projects string) bool {
 	}
 	// Both as the kernel names them, as the import reads the folder: a ".." only the kernel resolves is not cleaned by
 	// name (review 9ace57fb96085b83, task 263); one that cannot be resolved admits nothing.
-	// When either holds such a "..", both are resolved whole, links included, or a link elsewhere on one path only
-	// (macOS /var) would set them apart; the transcript's folder, not the file: at a session's start the file may not
-	// be written yet.
+	// Both are resolved whole, links and junctions included, on every system (task 293): a project folder linked out of
+	// the transcripts folder or onto another project is judged where the kernel takes it, and a link elsewhere on one
+	// path only (macOS /var) does not set them apart. The transcript's folder, not the file: at a session's start the
+	// file may not be written yet.
 	root, transcript := projects, in.Transcript
 	if runtime.GOOS == "windows" {
 		// ".." is by name here, so Abs is the kernel's reading; it puts both on their drive, a drive-less rooted \x
@@ -94,20 +95,26 @@ func ownTranscriptInScope(in hookInput, projects string) bool {
 			return false
 		}
 		root, transcript = r, t
-	} else if dotDotKept(root) || dotDotKept(transcript) || filepath.IsAbs(root) != filepath.IsAbs(transcript) {
-		// also when only one is absolute: Rel cannot compare them otherwise (review 03daf4394e84b8d8)
-		i := strings.LastIndexAny(transcript, "/"+string(filepath.Separator))
-		if i < 0 { // a bare name is in the working folder (review 7bb35e978e3a513b)
-			transcript, i = "./"+transcript, 1
-		}
-		if i == 0 {
-			return false
-		}
-		dir, ok := realDir(transcript[:i]) // not filepath.Dir: it cleans the ".." by name
-		if root, ok = realDir(root); !ok || dir == "" {
-			return false
-		}
-		transcript = dir + transcript[i:]
+	}
+	i := strings.LastIndexAny(transcript, "/"+string(filepath.Separator))
+	if i < 0 { // a bare name is in the working folder (review 7bb35e978e3a513b)
+		transcript, i = "./"+transcript, 1
+	}
+	// not filepath.Dir: it cleans the ".." by name; a file at a root takes the root, never a drive-relative C: (advise
+	// trace-293a)
+	head := transcript[:i]
+	if len(head) <= len(filepath.VolumeName(transcript)) {
+		head = transcript[:i+1]
+	}
+	dir, ok := realDir(head)
+	if root, ok = realDir(root); !ok || dir == "" {
+		return false
+	}
+	transcript = filepath.Join(dir, transcript[i+1:])
+	// The transcript itself, when written, is a plain file: a link or a junction there could name another session's
+	// file or one outside the folder, which a check by name would vouch for (task 293).
+	if st, err := os.Lstat(transcript); err == nil && !st.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
 	}
 	// The transcript must be this session's own (or, inside a subagent, its parent's), not a path borrowed from
 	// another: told from the path as resolved, so a link to another session's folder is that session's (review

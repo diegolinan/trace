@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -57,3 +58,48 @@ func plainFile(f *os.File, rel string) error {
 
 // openNoWait is nothing here: Windows has no FIFO a plain open would wait on.
 const openNoWait = 0
+
+// openNoLink opens path to read, never through a reparse point at its last name (a symlink, a junction): the point
+// itself opens and is refused, so a transcript swapped for a link after it was looked at is not read under the link's
+// name (task 293, advise trace-293a). A hard link stays readable: the prompt log linked as a transcript is told apart
+// by its handle (task 258).
+func openNoLink(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		f.Close()
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		f.Close()
+		return nil, fmt.Errorf("%s: %w; not read", path, errLink)
+	}
+	return f, nil
+}
+
+// finalPath is the folder p as the system reaches it, every symlink and junction resolved: filepath.EvalSymlinks
+// leaves a junction as it is since Go 1.23, which reads one as irregular, not as a link (task 293).
+func finalPath(p string) (string, error) {
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return "", err
+	}
+	h, err := windows.CreateFile(name, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", &os.PathError{Op: "open", Path: p, Err: err}
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0) // VOLUME_NAME_DOS | FILE_NAME_NORMALIZED
+	if err != nil || int(n) > len(buf) {
+		return "", &os.PathError{Op: "resolve", Path: p, Err: err}
+	}
+	r := windows.UTF16ToString(buf[:n])
+	if strings.HasPrefix(r, `\\?\UNC\`) {
+		return `\\` + r[len(`\\?\UNC\`):], nil
+	}
+	return strings.TrimPrefix(r, `\\?\`), nil
+}

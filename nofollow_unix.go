@@ -74,3 +74,29 @@ func plainFile(fd int, rel string) error {
 // openNoWait makes an open of a FIFO return at once instead of waiting for a writer; it changes nothing for a
 // regular file (codex-review after e64c1cfe5).
 const openNoWait = unix.O_NONBLOCK
+
+// openNoLink opens path to read, never through a link at its last name and never waiting on a FIFO: a transcript
+// swapped for a link after it was looked at is refused, not read under the link's name (task 293, advise trace-293a).
+// A hard link stays readable: the prompt log linked as a transcript is told apart by its handle (task 258).
+func openNoLink(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, unix.ELOOP):
+		return nil, fmt.Errorf("%s: %w; not read", path, errLink)
+	case err != nil:
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		unix.Close(fd)
+		return nil, fmt.Errorf("%s is not a plain file; not read", path)
+	}
+	if err := unix.SetNonblock(fd, false); err != nil {
+		unix.Close(fd)
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// finalPath is the folder p as the kernel reaches it, every link resolved.
+func finalPath(p string) (string, error) { return filepath.EvalSymlinks(p) }

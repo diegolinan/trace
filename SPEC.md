@@ -766,7 +766,13 @@ the project folder; nothing ran, and nothing said so.
   reads the profile the kernel names (review a317a94e2ff02532); a hook's transcript is admitted against that same
   folder: when the transcripts folder or the transcript's path holds such a `..`, both are resolved whole, the
   transcript by its folder (its file may not be written yet at a session's start), and one the kernel cannot reach
-  admits nothing (review 9ace57fb96085b83). Rows of such a
+  admits nothing (review 9ace57fb96085b83). Since task 293 both are resolved whole always, symlinks and Windows
+  junctions included, so a project folder linked out of the transcripts folder or onto a project out of scope is
+  judged where it leads; a transcript already written must be a plain file, not a link (one to another session's
+  file would pass a check by name), and one not written yet is admitted under its resolved folder. The import and
+  restore read no transcript that is a link, neither when listed nor when opened (no link followed at the last
+  name, no FIFO waited on); the prompt log may still be a link. Tests: `TestHookAdmissionRefusesLinks`,
+  `TestHookAdmissionRefusesAJunction`, `TestImportSkipsALinkedTranscript`, `TestOpenNoLink`. Rows of such a
   root read before stay as they are. Tests (off Windows): `TestProjectsRootThroughALinkAndDotDot`,
   `TestCodexRootThroughALinkAndDotDot`, `TestRootThroughALinkAndDotDotEdges`, `TestClaudeConfigDirThroughALinkAndDotDot`.
 - **I8.** When the import cannot write a transcript's raw copy, its session names or the rule-file texts it
