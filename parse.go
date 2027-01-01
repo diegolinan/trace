@@ -184,7 +184,7 @@ type rowParser struct {
 
 // add keeps an event that has words.
 func (rp *rowParser) add(e ev) {
-	if rp.scheduled && e.kind == "prompt" && !alarmMarker.MatchString(e.text) { // the alarm's keeps its filing (SPEC A9)
+	if rp.scheduled && e.kind == "prompt" && !alarmText(e.text) { // the alarm's keeps its filing (SPEC A9)
 		e.speaker, e.kind = "harness", "boundary"
 	}
 	if rp.suggested && e.kind == "prompt" {
@@ -225,9 +225,14 @@ func (rp *rowParser) user(r *row) {
 	default:
 		var bs []block
 		json.Unmarshal(r.Message.Content, &bs)
-		for _, b := range bs {
-			switch b.Type {
+		for i := 0; i < len(bs); i++ {
+			switch b := bs[i]; b.Type {
 			case "text":
+				if text, n := alarmBlocks(bs[i:]); n > 1 && rp.asker != "assistant" { // never what the agent said (alarmOr)
+					rp.add(ev{speaker: rp.asker, kind: "prompt", text: text})
+					i += n - 1
+					continue
+				}
 				rp.add(typed(rp.asker, b.Text))
 			case "tool_result":
 				rp.p.events = append(rp.p.events, toolResult(r, b, rp.asker)...)
@@ -236,13 +241,39 @@ func (rp *rowParser) user(r *row) {
 	}
 }
 
-// meta is a harness-written user row: only a subagent's hand-back and a relayed message are words.
+// alarmBlocks is the alarm's message split over the text blocks that bs starts with, joined, and how many blocks it
+// takes: from one that opens the envelope to the one that brings the marker; 0 when bs does not start so. The blocks
+// after it keep their own filing (reviews e178565d4759a0d1, 4c4c8406b867d6fd, 02b63c7470b3c9d4).
+func alarmBlocks(bs []block) (string, int) {
+	if len(bs) == 0 || bs[0].Type != "text" || !alarmOpens(bs[0].Text) {
+		return "", 0
+	}
+	var parts []string
+	for n, b := range bs {
+		if b.Type != "text" || n > 0 && alarmOpens(b.Text) { // another envelope begins: this one had no marker (review ea0e35c3ee5be9a3)
+			break
+		}
+		if parts = append(parts, b.Text); alarmMarker.MatchString(b.Text) {
+			n++
+			if n < len(bs) && bs[n].Type == "text" && strings.TrimSpace(bs[n].Text) == "</cross-session-message>" { // its closing tag, alone
+				parts, n = append(parts, bs[n].Text), n+1
+			}
+			return strings.Join(parts, "\n"), n
+		}
+	}
+	return "", 0
+}
+
+// meta is a harness-written user row: only a subagent's hand-back and a relayed message are words; the /loop notice,
+// the one harness row a /loop leaves, is kept as the harness's (I22, task 159).
 func (rp *rowParser) meta(s string) {
 	switch {
 	case strings.Contains(s, "<agent-message"):
 		rp.add(ev{speaker: "subagent", kind: "handback", text: s})
-	case strings.Contains(s, "<cross-session-message"), alarmMarker.MatchString(s): // the alarm's: insertEvent files it (SPEC A9)
+	case strings.Contains(s, "<cross-session-message"), alarmText(s): // the alarm's: insertEvent files it (SPEC A9)
 		rp.add(ev{speaker: "relay", kind: "relay", text: s})
+	case loopWakeup.MatchString(s):
+		rp.add(ev{speaker: "harness", kind: "boundary", text: s})
 	}
 }
 
@@ -255,9 +286,7 @@ func (rp *rowParser) userText(s string) {
 	case strings.HasPrefix(t, "<local-command-"):
 	case strings.HasPrefix(t, "<bash-stdout"):
 		rp.add(ev{speaker: "tool", kind: "tool_result", text: headTail(s)})
-	case strings.HasPrefix(t, "<agent-message"):
-		rp.add(ev{speaker: "subagent", kind: "handback", text: s})
-	default: // typed text
+	default: // typed text, or a hand-back or notice that typed() tells apart as in a text block
 		rp.add(typed(rp.asker, s))
 	}
 }
@@ -323,7 +352,7 @@ func (rp *rowParser) queued(a attachment) {
 	case "peer":
 		rp.add(ev{speaker: "subagent", kind: "handback", text: s})
 	default:
-		if alarmMarker.MatchString(s) { // the alarm's: insertEvent files it (SPEC A9)
+		if alarmText(s) { // the alarm's: insertEvent files it (SPEC A9)
 			rp.add(ev{speaker: "relay", kind: "relay", text: s})
 		}
 	}
@@ -352,8 +381,10 @@ func (rp *rowParser) instructions(a attachment) {
 func typed(asker, s string) ev {
 	t := strings.TrimSpace(s)
 	switch {
-	case strings.HasPrefix(t, "[Request interrupted by user"):
+	case strings.HasPrefix(t, "[Request interrupted by user"), loopWakeup.MatchString(t):
 		return ev{speaker: "harness", kind: "boundary", text: s}
+	case strings.HasPrefix(t, "<agent-message"): // a string or a text block alike, a cron's row too (task 159)
+		return ev{speaker: "subagent", kind: "handback", text: s}
 	case strings.HasPrefix(t, "[[bridge-"):
 		return ev{speaker: "relay", kind: "relay", text: s}
 	case strings.HasPrefix(t, "<command-name>"), strings.HasPrefix(t, "<command-message>"), strings.HasPrefix(t, "<bash-input>"):
@@ -428,13 +459,33 @@ func clip(s string, n int) string {
 // alarmMarker is on every message the alarm or its stop hook writes (SPEC A4, A9).
 var alarmMarker = regexp.MustCompile(`trace-alarm:-?[0-9]+:[0-9a-f]{16}`) // -: a hand edit can make an id negative (Codex, 162)
 
+// alarmEnvelopes are how the alarm's messages begin (SPEC A9): the cross-session message it sends a Claude Code
+// session, Claude Code's wrapper of a stop hook's reason, the text a Codex thread gets, and the stop reason itself.
+var alarmEnvelopes = []string{`<cross-session-message from-name="` + alarmFrom + `"`, "Stop hook feedback:", "TRACE alarm:", "TRACE: task "}
+
+// alarmText says s is a message the alarm or its stop hook wrote: a marker in one of its envelopes, after Claude Code's
+// "Another Claude session sent a message:". A marker quoted in other words stays whoever's words they are (task 159).
+func alarmText(s string) bool { return alarmOpens(s) && alarmMarker.MatchString(s) }
+
+// alarmOpens says s begins as one of the alarm's envelopes, marker or not.
+func alarmOpens(s string) bool {
+	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "Another Claude session sent a message:"))
+	for _, p := range alarmEnvelopes {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // alarmOr is e, or the alarm's message when e is words that reached the session from outside and carry a marker (SPEC
 // A9), in whatever shape the program stored them: typed or queued, a command, a relay, a peer's hand-back, injected
-// text. The marker is the match. What the agent itself said or ran can quote a marker and stays its own.
+// text. The marker in the alarm's envelope is the match (alarmText). What the agent itself said or ran can quote a
+// marker and stays its own.
 func alarmOr(e ev) ev {
 	switch e.kind {
 	case "prompt", "steering", "suggestion", "command", "relay", "handback", "injected":
-		if e.speaker != "assistant" && alarmMarker.MatchString(e.text) {
+		if e.speaker != "assistant" && alarmText(e.text) {
 			e.speaker, e.kind = "program", "alarm"
 		}
 	}

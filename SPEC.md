@@ -921,6 +921,14 @@ the project folder; nothing ran, and nothing said so.
   harness row. A tool result in that row and an alarm's message (A9) keep their own filing. Events stored before
   this rule keep what they have: a reimport skips rows it already has. Tests: `TestScheduledRowIsNotAPrompt`,
   `TestScheduledRowIsNotTyped`, `TestScheduledBeatsSuggestion`.
+  - **The /loop notice** (task 159), "[N prior /loop wakeups found nothing actionable; loop is healthy.]", comes as a
+    meta user row with no `turnOrigin` (seen 2026-12-11 to 24); it is stored as a harness boundary, not dropped, and
+    so in a string or a text block of a row not marked meta. It is never typed. Test: `TestLoopNoticeIsTheHarness`.
+  - **A hand-back** (text starting `<agent-message`) is one in a string and in a text block alike, in a cron's row too:
+    the hand-back takes precedence over the boundary (task 159). Test: `TestHandbackBothShapes`.
+  - **Typed** (the status line and the request nudge) counts only a person's prompt or accepted suggestion, filed as
+    the import files it: never a program's (I9, `claude -p`, an SDK) nor the alarm's (task 159). Test:
+    `TestProgramPromptIsNotTyped`.
 - **I16.** In a session a program started (I9), a denied tool call and an answer to a question are the program's,
   like its prompts: they are never shown or counted as refusals or rules the user stated. A newcomer's
   `claude -p` on 2026-11-19 had two permission denials shown as the user's last words. Test:
@@ -1638,10 +1646,20 @@ reason (A9 matches the marker in every shape listed there).
   most one second; on any store error it lets the turn end. Tests: `TestStopHookHoldsUntilTold`,
   `TestStopHookDoesNotLoop`, `TestStopHookIgnoresSubagents`, `TestStopHookGivesUpAfterTwoHolds`.
 - **A9.** What the alarm or its stop hook writes is not the user's words. The deliverer records each message
-  (task, session, marker) before sending it, and every import stores any row carrying an alarm marker, in whatever
-  shape the program stored it (a user message, a meta or queued message, a Codex user message), as speaker
-  `program`, kind `alarm`. Stop-hook reasons carry the marker too and are stored the same way. Tests:
-  `TestAlarmMessageStoredAsProgramInEveryShape`, `TestStopHookReasonIsNotTheUsers`.
+  (task, session, marker) before sending it, and every import stores any row carrying an alarm marker in the alarm's
+  envelope, in whatever shape the program stored it (a user message, a meta or queued message, a Codex user message),
+  as speaker `program`, kind `alarm`. Stop-hook reasons carry the marker too and are stored the same way. The
+  envelope (task 159): after an optional "Another Claude session sent a message:", the text begins with
+  `<cross-session-message from-name="TRACE alarm"` (what a Claude Code session gets), "Stop hook feedback:" (Claude
+  Code's wrapper of the stop reason), "TRACE alarm:" (what a Codex thread gets) or "TRACE: task " (the stop reason).
+  A marker quoted in other words stays whoever's words they are, a person's typed question about an alarm included,
+  alike for the import, for typed (I22, the status line and the request nudge) and for the prompt hook; a pasted
+  whole envelope cannot be told from a delivery. On 2027-01-01 every row with a marker in six real stores (520) was
+  in the envelope, so no stored row changes. TRACE sends each message as one text; should a row split one over text
+  blocks, the blocks from the one that opens the envelope to the one with the marker (and a closing tag alone after
+  it) are one event, another opening ends the search, and an agent's own words are never joined; other split shapes
+  are task 306 (advise trace-159b). Tests: `TestAlarmMessageStoredAsProgramInEveryShape`,
+  `TestStopHookReasonIsNotTheUsers`, `TestAlarmEnvelopeOnly`.
 
 - **A10.** Zones. Only the UTC offset matters, never a place: a task stores its UTC instant and the offset it was
   said in (`UTC-03:00`), and every time shown carries its offset. The time is read in, in order: `task add -zone`,

@@ -55,7 +55,8 @@ func typedRow(r *row) bool {
 		return false
 	}
 	for _, e := range parseRow(r, false).events {
-		if e.kind == "prompt" || e.kind == "suggestion" {
+		// filed as the import files it (the alarm's, A9), and a person's: a program's prompt is not typed (task 159)
+		if e = alarmOr(e); e.speaker == "user" && (e.kind == "prompt" || e.kind == "suggestion") {
 			return true
 		}
 	}

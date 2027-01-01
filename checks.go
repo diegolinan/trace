@@ -261,8 +261,8 @@ func promptNow(in hookInput) string {
 const backAfter = 30 * time.Minute
 
 // notTyped tells a prompt the host submitted for someone else (another session, a subagent, a background task or
-// TRACE's alarm) from one the user typed.
-var notTyped = regexp.MustCompile(`^\s*$|^\s*(<cross-session-message|<agent-message|<task-notification|\[\[bridge-)|` + alarmMarker.String())
+// TRACE's alarm, told by alarmText as the import tells it) from one the user typed.
+var notTyped = regexp.MustCompile(`^\s*$|^\s*(<cross-session-message|<agent-message|<task-notification|\[\[bridge-)`)
 
 // fireWindow is how long a fire can wait for its turn; seconds are what real transcripts show.
 const fireWindow = 5 * time.Minute
@@ -277,7 +277,7 @@ var loopWakeup = regexp.MustCompile(`^\s*\[\d+ prior /loop wakeups? found nothin
 // the hook runs.
 func userBack(in hookInput, host string, store *lazyStore) string {
 	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) ||
-		host == "claude-code" && scheduledPrompt(in) {
+		alarmText(in.Prompt) || host == "claude-code" && scheduledPrompt(in) {
 		return ""
 	}
 	if _, err := os.Stat(store.path); err != nil {

@@ -13,7 +13,8 @@ func TestScheduledRowIsNotAPrompt(t *testing.T) {
 		{"array", `{"type":"user","turnOrigin":"scheduled","message":{"role":"user","content":[{"type":"text","text":"check the build"}]}}`, "harness/boundary"},
 		{"meta", `{"type":"user","turnOrigin":"scheduled","isMeta":true,"message":{"role":"user","content":"check the build"}}`, ""},
 		{"tool result", `{"type":"user","turnOrigin":"scheduled","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`, "tool/tool_result"},
-		{"alarm", `{"type":"user","turnOrigin":"scheduled","message":{"role":"user","content":"wake trace-alarm:3:0123456789abcdef"}}`, "program/alarm"},
+		{"alarm", `{"type":"user","turnOrigin":"scheduled","message":{"role":"user","content":"TRACE alarm: task 3.\ntrace-alarm:3:0123456789abcdef"}}`, "program/alarm"},
+		{"quoted marker", `{"type":"user","turnOrigin":"scheduled","message":{"role":"user","content":"wake trace-alarm:3:0123456789abcdef"}}`, "harness/boundary"}, // task 159
 		{"human", `{"type":"user","turnOrigin":"human","message":{"role":"user","content":"check the build"}}`, "user/prompt"},
 	}
 	for _, c := range cases {
