@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // storedTS is how every event time is stored (UTC, milliseconds), so a bound in the same form compares as text.
@@ -284,25 +286,28 @@ func markPhrases(fields []string, q string) (hit, at, hitEnd, endAt int, out []s
 }
 
 // plain is a word as the word index compares it (remove_diacritics 2): lowered, without combining marks, and each
-// letter of Latin-1 and Latin Extended-A with a canonical decomposition as its base letter (č is c; ł and ø, which
-// have none, stay). shortcut: other blocks keep their diacritics, so such a hit's snippet may not be marked or
-// centered; upgrade with Unicode's decomposition tables if one shows.
+// Latin letter (Latin-1, Extended-A and -B, Extended Additional) with a canonical decomposition as its base letter,
+// several marks included (č is c, ệ is e; ł and ø, which have none, stay). Letters of other scripts keep theirs, as
+// SQLite's do (review db6e703d84c0589f, advise trace-269a).
 func plain(w string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Mn, r) {
-			return -1
+	var b strings.Builder
+	for _, r := range strings.ToLower(w) {
+		if r >= 0xC0 && r <= 0x24F || r >= 0x1E00 && r <= 0x1EFF {
+			// to its base only when that base is an ASCII letter, as SQLite folds: ǽ stays, not æ (review
+			// d5f83f9e8e9ab613)
+			if base := []rune(norm.NFD.String(string(r)))[0]; base >= 'a' && base <= 'z' {
+				b.WriteRune(base)
+			} else {
+				b.WriteRune(r)
+			}
+			continue
 		}
-		if r >= 0xC0 && r <= 0x17F && latinBase[r-0xC0] != '?' {
-			return rune(latinBase[r-0xC0])
+		if !unicode.Is(unicode.Mn, r) {
+			b.WriteRune(r)
 		}
-		return r
-	}, strings.ToLower(w))
+	}
+	return b.String()
 }
-
-// latinBase is the base letter of U+00C0 to U+017F, lowered, or ? where the letter has no canonical decomposition.
-const latinBase = "aaaaaa?ceeeeiiii?nooooo??uuuuy??aaaaaa?ceeeeiiii?nooooo??uuuuy?y" +
-	"aaaaaaccccccccdd??eeeeeeeeeegggggggghh??iiiiiiiii???jjkk?llllll????nnnnnn???oooo" +
-	"oo??rrrrrrsssssssstttt??uuuuuuuuuuuuwwyyyzzzzzz?"
 
 // markSubstring puts » and « around the occurrence of sub in s that starts at byte from, the one the index matched,
 // ignoring case a rune at a time; others are not marked, as spaces collapsed for display can make one look alike.

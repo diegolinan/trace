@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ruleTypedKinds are the kinds of event that carry words the user typed: prompts, steering, the words of a denied tool
@@ -480,18 +483,83 @@ func ruleList(db *sql.DB, o opts, w io.Writer) error {
 		return err
 	}
 	defer rows.Close()
+	// -text: every word in the quote, the reading or the about as shown, case and accents aside (task 269)
+	words := strings.Fields(textFold(o.text))
+	if len(words) == 0 && strings.TrimSpace(o.text) != "" { // terms that fold to nothing match nothing, not everything (review dc8fe7c552b1b618)
+		fmt.Fprintln(w, "No rules or decisions match.")
+		return nil
+	}
+	shown, bad := 0, 0
 	for rows.Next() {
 		var id, by int64
 		var at, quote, out, about, reading string
 		var decision int
 		var gone bool
 		if rows.Scan(&id, &at, &decision, &quote, &by, &gone, &out, &about, &reading) != nil || decision < 0 {
-			fmt.Fprintln(w, "a record cannot be read") // never the driver's error: it can quote the value
+			if len(words) == 0 {
+				fmt.Fprintln(w, "a record cannot be read") // never the driver's error: it can quote the value
+			}
+			bad++
 			continue
 		}
-		fmt.Fprintf(w, "#%d %s %s: %s%s%s\n", id, local(at), ruleKind(decision == 1), ruleQuoted(fmt.Sprintf("%q", redacted(quote)), redacted(reading)), aboutNote(about), ruleOut(by, gone, out)) // a kind redact learned since (Codex)
+		quote, reading = redacted(quote), redacted(reading) // a kind redact learned since (Codex)
+		// as shown: a hidden secret must not be found by trying its pieces (review 872ec524c0a6cc4a)
+		if !allWords(textFold(quote+"\n"+reading+"\n"+redacted(about)), words) {
+			continue
+		}
+		shown++
+		fmt.Fprintf(w, "#%d %s %s: %s%s%s\n", id, local(at), ruleKind(decision == 1), ruleQuoted(fmt.Sprintf("%q", quote), reading), aboutNote(about), ruleOut(by, gone, out))
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(words) > 0 && shown == 0 {
+		fmt.Fprintln(w, "No rules or decisions match.")
+	}
+	if len(words) > 0 && bad > 0 {
+		fmt.Fprintf(w, "%d records cannot be read, so -text could not look at them\n", bad)
+	}
+	return nil
+}
+
+// textFold is text lower-cased without accents, those written as a mark after the letter too (o + U+0301; review
+// da1c758f7c1b70e9).
+// Every script is decomposed (NFD) before the marks go, so a precomposed accent and its decomposed spelling match alike
+// (reviews 68b44428615b0f40, 07392f3daea86070); the search index's folding, plain, stays SQLite's.
+func textFold(s string) string {
+	// full case folding: Σ and ς, ß and ss alike (review a0184818fead1866)
+	var b strings.Builder
+	letter := false // the last base rune is a letter: only an accent on a letter goes, so ≠ stays ≠ (review dc8fe7c552b1b618)
+	// NFD before folding too: folding can turn a mark into a letter (U+0345) before the marks are put in order (publish
+	// review trace-c39c36ac46c4-a7f89669771f)
+	for _, r := range norm.NFD.String(cases.Fold().String(norm.NFD.String(s))) {
+		if accentMark(r) && letter {
+			continue
+		}
+		if !unicode.Is(unicode.M, r) {
+			letter = unicode.IsLetter(r)
+		}
+		b.WriteRune(r)
+	}
+	// recomposed after: NFD also splits what is no accent, a Hangul syllable into its letters (review 6fa6ead78515948f)
+	return norm.NFC.String(b.String())
+}
+
+// accentMark says r is a combining accent (the Combining Diacritical Marks blocks), not a mark a script writes vowels
+// with, as Devanagari's (review 2fe56bc791638b49).
+func accentMark(r rune) bool {
+	// not the marks for symbols (U+20D0-20FF): a vector's arrow is meaning, not an accent (review d5f83f9e8e9ab613)
+	return r >= 0x300 && r <= 0x36F || r >= 0x1AB0 && r <= 0x1AFF || r >= 0x1DC0 && r <= 0x1DFF || r >= 0xFE20 && r <= 0xFE2F
+}
+
+// allWords says every word is in text.
+func allWords(text string, words []string) bool {
+	for _, w := range words {
+		if !strings.Contains(text, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // ruleUsersSQL keeps the records whose message is still the user's (SPEC D2); a decision's may be a suggestion the

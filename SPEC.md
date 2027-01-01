@@ -1867,7 +1867,7 @@ The agent, which understands what the user meant, records each rule or decision 
   - `trace rule drop <id>` puts one out of force with nothing replacing it: the user lifted it.
   - Nothing is deleted.
   - A record whose message later stops being the user's (I9, I10) is never shown.
-- **D3. Listing.** `trace rule list` prints the records in force, newest first: id, the local time the user said it, kind and quote. `-all` adds those out of force, each with what replaced it or that it was dropped, and when.
+- **D3. Listing.** `trace rule list` prints the records in force, newest first: id, the local time the user said it, kind and quote. `-all` adds those out of force, each with what replaced it or that it was dropped, and when. `-text "<words>"` keeps the records where each whitespace-separated term occurs as a substring, as in `task list -text`, in the quote, the agent's reading or the about, as shown (redacted), case (full Unicode folding) and accents aside: after NFD, a mark in U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF or U+FE20-FE2F that follows a letter goes, then NFC recomposes (a script's vowel signs, marks on symbols such as ≠ or a vector's arrow, and Hangul syllables stay); further folding is task 304 (advise trace-269c); none matching says "No rules or decisions match.", and records that cannot be read are counted, as -text could not look at them (task 269, 2027-01-01: the whole list of the author's store is about 50 KB; a topic's is under 2 KB). Test: `TestRuleListText`.
 - **D4. In the start block and the card.** The block opens a section "What <user> set as rules and decisions (recorded; in force until replaced; what <user> says now wins)".
   - **Which:**
     - rules in force, newest first, up to 8;

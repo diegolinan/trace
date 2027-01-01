@@ -198,7 +198,7 @@ func (o *opts) flagSet(onErr flag.ErrorHandling) *flag.FlagSet {
 	fs.StringVar(&o.since, "since", "", "search: only what was said from this day (YYYY-MM-DD), minute (YYYY-MM-DD HH:MM, in -zone), RFC 3339 time or span back (90m, 3h, 2d)")
 	fs.StringVar(&o.until, "until", "", "search: only what was said up to the end of this day, minute, time or span back, as -since")
 	fs.StringVar(&o.mode, "mode", "", "install -host codex (required): agents (a block in AGENTS.md) or hooks (Codex hooks in CODEX_HOME/hooks.json)")
-	fs.StringVar(&o.text, "text", "", "task add: what the task is; lesson add: what the agent learned by testing (SPEC L1); rule add: what a short answer decided, the agent's reading (D1b)")
+	fs.StringVar(&o.text, "text", "", "task add: what the task is; lesson add: what the agent learned by testing (SPEC L1); rule add: what a short answer decided, the agent's reading (D1b); rule list: only the records holding every word (D3)")
 	fs.StringVar(&o.evidence, "evidence", "", "lesson add: at least 3 words of the tool result in this session that showed it (SPEC L1)")
 	fs.BoolVar(&o.machine, "machine", false, "lesson add: a lesson for every session of this store, not only this folder (SPEC L1)")
 	fs.StringVar(&o.at, "at", "", "task add: when, as YYYY-MM-DD HH:MM in -zone (default the computer's zone) or RFC 3339")
