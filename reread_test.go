@@ -203,3 +203,36 @@ func TestRereadHint(t *testing.T) {
 		t.Errorf("withTool with no matcher: %q", got)
 	}
 }
+
+// SPEC W11, task 270: a script's Read (Claude Code's REPL, tool_use_id repl_…) gives its text to the script, so it is
+// neither recorded nor refused, and it leaves the session's own record in place.
+func TestRereadScriptRead(t *testing.T) {
+	smKeepCfg(t)
+	oldHome, oldSpawn := activeHome, spawnImport
+	t.Cleanup(func() { activeHome, spawnImport = oldHome, oldSpawn })
+	spawnImport = func([]string, string) error { return nil }
+	dir := t.TempDir()
+	activeHome = filepath.Join(dir, "home")
+	on := true
+	cfg.User, cfg.Reinject, cfg.Checks, cfg.NudgeAfter, cfg.ReadHintKB, cfg.RereadHint = "Ana", nil, nil, nil, nil, &on
+	a := filepath.Join(dir, "a.json")
+	mmWrite(t, a, strings.Repeat("a", 10000))
+	whole := map[string]any{"file_path": a}
+	main := hookInput{SessionID: "s1", Cwd: dir, ToolUseID: "toolu_01A"}
+	script := hookInput{SessionID: "s1", Cwd: dir, ToolUseID: "repl_01384af3-0329-4105-8c5f-83085c63e9ba"}
+
+	rrDone(t, script, whole)
+	if d, text := rrPre(t, script, whole); d != "" || text != "" {
+		t.Fatalf("a script's Read after a script's Read: %q %q", d, text)
+	}
+	if d, _ := rrPre(t, main, whole); d != "" {
+		t.Fatalf("a script's Read was recorded as read into the context: %q", d)
+	}
+	rrDone(t, main, whole)
+	if d, text := rrPre(t, script, whole); d != "" || text != "" {
+		t.Fatalf("a script's Read of a file the session read whole was denied: %q %q", d, text)
+	}
+	if d, _ := rrPre(t, main, whole); d != "deny" {
+		t.Fatalf("a script's Read took the session's record away: %q", d)
+	}
+}

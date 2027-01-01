@@ -23,6 +23,7 @@ type hookInput struct {
 	Cwd         string          `json:"cwd"`
 	ToolName    string          `json:"tool_name"`        // PostToolUse
 	ToolInput   json.RawMessage `json:"tool_input"`       // PostToolUse
+	ToolUseID   string          `json:"tool_use_id"`      // PreToolUse, PostToolUse: repl_… when a script made the call
 	AgentID     string          `json:"agent_id"`         // set inside a subagent, whose payload names the parent's transcript
 	Prompt      string          `json:"prompt"`           // UserPromptSubmit: what the user typed
 	PromptID    string          `json:"prompt_id"`        // UserPromptSubmit, Claude Code: its transcript row's promptId

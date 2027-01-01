@@ -41,9 +41,10 @@ func rereadDeny(in hookInput, home string) string {
 	return fmt.Sprintf(rereadLine, filepath.Base(p), at)
 }
 
-// rereadPath is the file a main session's Read takes in whole while rereads are on, else "".
+// rereadPath is the file a main session's Read takes in whole while rereads are on, else "". A script's Read (Claude
+// Code's REPL, tool_use_id repl_…) gives its text to the script, not to the context, so it is none (task 270).
 func rereadPath(in hookInput, home string) string {
-	if !isOn(cfg.RereadHint) || in.AgentID != "" || home == "" || in.ToolName != "Read" {
+	if !isOn(cfg.RereadHint) || in.AgentID != "" || home == "" || in.ToolName != "Read" || strings.HasPrefix(in.ToolUseID, "repl_") {
 		return ""
 	}
 	p, _ := wholeRead(in)

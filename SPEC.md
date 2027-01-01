@@ -2415,12 +2415,18 @@ edit of a file beside it went through.
     of that file, whenever it comes, goes through (the agent insists: the text may have been cleared), to be recorded
     afresh; of parallel Reads only the one that deletes the record is denied.
   - **A compaction** (PreCompact of a main session) deletes the session's records: the earlier text is gone then.
+  - **A script's Read** is neither recorded nor refused (task 270). A Read that a script runs (Claude Code's REPL tool,
+    `file(p).text()`; the hook's `tool_use_id` starts with `repl_`) gives its text to the script, never to the
+    context, so "its text is still in your context" is false for it both ways; the session's own record stays. Seen
+    2026-12-25 on a real project: one script's 124 Reads were refused at once and the script returned an empty
+    answer; on the transcripts of 2026-12-24 to 26, all 184 rereads refused were scripts' Reads.
   - Not covered: a file read through the shell (`cat`, `Get-Content`). Idea from OpenCode Dynamic Context Pruning
     (deduplicating repeated reads), which rewrites history; Claude Code's history cannot be rewritten, so TRACE acts
     before the read instead. Diego, 2026-11-30: everything that saves something (decision #38).
   - Test: `TestRereadHint`: an unchanged re-read is denied once and the insisted one passes; a failed read, a
     subagent's read, a part read and a same-size edit are not denied; PreCompact clears the records; the matchers
-    gain `Read`, starting from none (`withTool`).
+    gain `Read`, starting from none (`withTool`). `TestRereadScriptRead`: a script's whole Read records nothing,
+    and a script's Read of a file the session read whole is not denied and leaves the record in place.
 - **W rule: only new output is touched.** Every W part changes only what enters the context next (a tool's output,
   one line of context, a setting): nothing already in the conversation is rewritten, so the cached prefix of every
   later request stays byte-identical and keeps its cache reads (Headroom's principle: compress the live zone only).
