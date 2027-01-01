@@ -15,9 +15,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -741,126 +741,181 @@ func tailHash(f *os.File, offset int64) string {
 
 var recordStart = regexp.MustCompile(`\{"(?:parentUuid|type)":`)
 
-// records returns the JSON records in one line. Claude Code sometimes splices two records onto one line or
-// cuts one short (#81843): decode one record at a time; after a failure, resume at the next record start.
-// Starts are tried left to right, so an outer record is always tried before the blocks nested in it.
-func records(line []byte) (out []row, bad int) {
+// atRecordStart says b opens at a record start, recordStart's bytes.
+func atRecordStart(b []byte) bool {
+	return bytes.HasPrefix(b, []byte(`{"type":`)) || bytes.HasPrefix(b, []byte(`{"parentUuid":`))
+}
+
+// inertRow says r, decoded from v, is one the store reads nothing from: empty (a null too) and naming no type or parent.
+func inertRow(r *row, v []byte) bool { return reflect.ValueOf(*r).IsZero() && !hasTypeKey(v) }
+
+// hasTypeKey says the object v names a type, even null or empty, as keepRecord reads it (review 9a4dc19a1bfe44d0), or
+// a parent, recordStart's other key (review 174371b003a0f198).
+func hasTypeKey(v []byte) bool {
+	var k struct {
+		Type       json.RawMessage
+		ParentUUID json.RawMessage `json:"parentUuid"`
+	}
+	return json.Unmarshal(v, &k) == nil && (len(k.Type) > 0 || len(k.ParentUUID) > 0)
+}
+// records returns the JSON records in one line, as recordSpans reads them.
+func records(line []byte) ([]row, int) {
+	rows, _, bad := recordSpans(line)
+	return rows, bad
+}
+
+// recordSpan is one JSON value of a line and where its bytes are: a record (row, its index among the walk's rows), or,
+// with row -1, a whole value whose fields do not fit one, which the store skips and the copy judges as a value (no row
+// for it: a line of millions of such values stays small, review 37d7506cdb1c0b54); recovered when read after a cut.
+// Rows are held once, in the walk's slice, which records returns as it is (review 3bc8bf04a63dedea, advise
+// trace-291e).
+type recordSpan struct {
+	at, n, row           int
+	recovered, guardOnly bool // guardOnly: only the key check reads it; the copy leaves it out
+}
+
+// recordSpans returns the records in one line and the JSON values with their places: the one walk the store, mend and
+// the raw copy share, so the copy keeps what the store reads (task 291, advises trace-291a, 291b).
+func recordSpans(line []byte) ([]row, []recordSpan, int) {
+	return walkRecords(line, newDecodeBudget(line), false)
+}
+
+// earlierRecords are the records the walk before task 291 read from a line: a mistyped value was a cut, recovery went
+// on inside it, and no prompt-key guard held. Only mend reads it, to find an event an earlier version stored that the
+// walk now leaves (review c0bafc21e1661dec); mend still checks the event against the stored one.
+func earlierRecords(line []byte) []row {
+	rows, _, _ := walkRecords(line, newDecodeBudget(line), true)
+	return rows
+}
+
+// walkRecords is recordSpans under budget g. Claude Code sometimes splices two records onto one line or cuts one short
+// (#81843): decode one value at a time; after a cut (a syntax error), resume at the next record start, so starts are
+// tried left to right and an outer record before the blocks nested in it. A whole value that fails only on a field's
+// type is read past whole: what it nests is its content, never a spliced record (advise trace-291b). Past a cut a
+// record may be an object nested in a cut prompt: when the bytes no value covers name a prompt's key, the values read
+// after the cut are left out, by the store, mend and the copy alike (task 264's guard; a genuine record on such a
+// line is lost, the conservative choice). No key of a value tells a spliced record from a block nested in a cut one,
+// so every other value after a cut is read, as before task 291: a nested block may read as a record (advise
+// trace-291d).
+// earlier reads as the walk before task 291 did (earlierRecords).
+func walkRecords(line []byte, g *decodeBudget, earlier bool) (rows []row, out []recordSpan, bad int) {
 	var r row
 	if json.Unmarshal(line, &r) == nil {
-		return []row{r}, 0
+		if inertRow(&r, line) { // a null or an empty row: no row; the copy judges it (advise trace-291j)
+			return nil, []recordSpan{{n: len(line), row: -1}}, 0
+		}
+		return []row{r}, []recordSpan{{n: len(line)}}, 0
 	}
-	start := 0
-	g := newDecodeBudget(line)
+	start, cutAt, whole := 0, -1, 0 // cutAt: where the line's first cut starts; before it every value is whole, whole rows
+	past := false                   // past a mistyped value, until a value at a record start
 	for {
 		rest := bytes.TrimLeft(line[start:], " \t\r\n")
 		if len(rest) == 0 {
-			return out, bad
+			break
 		}
 		start = len(line) - len(rest)
 		var r row
-		if n, err := g.decode(rest, &r); err == nil {
-			out = append(out, r)
+		n, err := g.decode(rest, &r)
+		// a null or an empty row is one the store reads nothing from: no row (reviews f1600f64c7b41b82, publish review
+		// trace-cbe86841b13e-a52f2c527715). Past a mistyped value the walk reads as the walk before 291 did past a cut:
+		// only a value at a record start (recordStart's bytes), which opens the rest of the line; anything else there
+		// makes no row (advise trace-291j)
+		inert := err == nil && inertRow(&r, rest[:n])
+		if err == nil && (inert || past && !atRecordStart(rest)) {
+			// a prompt keeps its place for the key check (review 7a6afdd789721c73); the copy judges it only when the store
+			// reads nothing from it anyway (inert), so restore reads no more than the import (publish review
+			// trace-cbe86841b13e-16e7917e4691)
+			if rest[0] == '{' && promptMark(rest[:n]) {
+				out = append(out, recordSpan{at: start, n: n, row: -1, recovered: cutAt >= 0, guardOnly: !inert})
+			}
+			start += n
+			continue
+		}
+		if err == nil {
+			past = false
+			out = append(out, recordSpan{at: start, n: n, row: len(rows), recovered: cutAt >= 0})
+			rows = append(rows, r)
 			start += n
 			continue
 		}
 		bad++
+		var te *json.UnmarshalTypeError
+		// the decoder scans the whole value before filling r: n is its end. Any value (review 6cbcfa86bc5e8de3) but a
+		// string followed by a colon, which is a key (review fb7436dcd9952e16): that is a cut the key check reads
+		if !earlier && errors.As(err, &te) && !(rest[0] == '"' && bytes.HasPrefix(bytes.TrimLeft(rest[n:], " \t\r\n"), []byte(":"))) {
+			// an object keeps its place for the key check only: the store reads no row of it, so the copy leaves it out
+			// and restore never walks past a mistyped value (advise trace-291j); no span for another value, so a line of
+			// millions of them holds no memory for them, and its bytes stay in what the key check reads, failing closed
+			// (reviews 37d7506cdb1c0b54, 52cc544f0342d3a3)
+			if rest[0] == '{' {
+				out = append(out, recordSpan{at: start, n: n, row: -1, recovered: cutAt >= 0, guardOnly: true})
+			}
+			start, past = start+n, true
+			continue
+		}
+		if cutAt < 0 {
+			cutAt, whole = start, len(rows)
+		}
 		if g.exhausted() { // the rest of the line is one bad piece: recovery has spent its budget
-			return out, bad
+			break
 		}
 		next := recordStart.FindIndex(line[start+1:])
 		if next == nil {
-			return out, bad
+			break
 		}
 		start += 1 + next[0]
 	}
-}
-
-// piece is one JSON value of a line, as its bytes; recovered when it came after a piece no decoder reads.
-type piece struct {
-	b         []byte
-	at        int // where in the line it starts
-	recovered bool
-}
-
-// recordPieces is each whole JSON value one line holds, a value at a time as records reads them. After a piece no
-// decoder reads it resumes, as records does, at the next record start when the cut piece opens as a transcript's
-// record and the bytes skipped up to that start name no prompt field (promptMarks); otherwise only at a record start
-// outside every brace the cut piece opened, so a cut prompt's nested object never reads as a record (task 264: a
-// scoped raw copy keeps or leaves each piece on its own; reviews e5abb9aef27ff31f, cca3c0bb47542553,
-// 1889c18de0355bab, 6af93d645b1e162c, 6e7517d0e110d77f, 645f793b49e0bc38; advise trace-264i).
-func recordPieces(line []byte) (pieces []piece) {
-	start, cutAt := 0, -1 // cutAt: where the cut piece whose braces may still be open starts; -1 outside any
-	firstCut := -1        // where the line's first cut piece starts; -1 before any
-	var scan *braceScan
-	var marks [][2]int // where, from firstCut on, a prompt's key may be (promptMarkSpans)
-	g := newDecodeBudget(line)
-	for {
-		rest := bytes.TrimLeft(line[start:], " \t\r\n")
-		if len(rest) == 0 {
-			return pieces
-		}
-		start = len(line) - len(rest)
-		var v json.RawMessage
-		n, err := g.decode(rest, &v)
-		if err == nil {
-			// after the line's first cut every piece, inside a cut piece's braces or outside them, must leave no prompt
-			// key around it from that cut on, before or after: past a malformed piece neither braces nor strings can be
-			// trusted (publish review trace-a9823e799e63-12c8cbb7745c, advise trace-264q; reviews f8f806186ab0a216,
-			// 310c2c9837810376, 2100d8cd621575bd, f30d2b126689c9e1, advise trace-264m); its own fields the decoder
-			// reads, escapes and all, in keepRecord
-			if firstCut < 0 || !marksAround(marks, firstCut, start, start+n) {
-				pieces = append(pieces, piece{line[start : start+n], start, cutAt >= 0})
-				start += n
-				continue
-			}
-			if cutAt < 0 { // outside any cut's braces: skipped whole, every piece nested in it has that key around it too
-				start += n
-				continue
-			}
-			// inside them: recovery skips to the next record outside the cut piece's braces (review
-			// 347de4b8539a13ca, advise trace-264o)
-			if start = scan.outerStartAfter(start); start < 0 {
-				return pieces
-			}
-			cutAt = -1
-			continue
-		}
-		if g.exhausted() { // recovery has spent the line's budget: nothing more of it is kept
-			return pieces
-		}
-		if cutAt < 0 {
-			if firstCut < 0 {
-				if len(line) > insideRecoveryMax {
-					return pieces // no span table past 4 MiB: nothing after the first cut is kept, fail closed
-				}
-				// once per line (review 2e555c88cca4b403), from the line's start: a key the decoder read as a string just
-				// before the cut, whose colon the cut begins at, reaches past it and counts (review 190b0f4b706350ef)
-				firstCut, marks = start, promptMarkSpans(line, 0)
-			}
-			cutAt, scan = start, &braceScan{line: line, i: start}
-		}
-		// the next record start outside every brace the cut piece opened, counted from the cut piece itself, never
-		// from a nested piece recovered since (publish review trace-a9823e799e63-e5037d9a2354)
-		next := scan.outerStartAfter(start)
-		// inside them only when the cut piece opens as a transcript's record; the record must then be whole and leave
-		// no prompt key around it, checked when it decodes above
-		if n := recordStart.FindIndex(line[start+1:]); n != nil && start+1+n[0] != next && recordStartAt.Match(line[cutAt:]) {
-			start = start + 1 + n[0] // a transcript's record cut short, as Claude Code splices them (#81843)
-			continue
-		}
-		if next < 0 {
-			return pieces
-		}
-		start, cutAt = next, -1 // outside every brace the cut piece opened: as the store recovers it
+	// from the byte before the cut: a key's opening quote may close the string read whole before it (publish review
+	// trace-cbe86841b13e-b907376ce57f)
+	if cutAt >= 0 && !earlier && promptKeyOutside(line, out, max(cutAt-1, 0)) {
+		out = slices.DeleteFunc(out, func(s recordSpan) bool { return s.recovered })
+		rows = rows[:whole] // every value after the first cut is recovered: the recovered rows are the last ones
 	}
+	return rows, out, bad
+}
+
+// promptKeyOutside says the bytes of line no record in spans covers name a prompt's key (promptMark).
+// Only from the line's first cut on: everything before it is whole values, an array too (review 21bf6584a9258cb4).
+func promptKeyOutside(line []byte, spans []recordSpan, from int) bool {
+	at := from
+	for _, s := range spans {
+		if s.at < at {
+			continue
+		}
+		if promptMark(line[at:s.at]) {
+			return true
+		}
+		at = s.at + s.n
+	}
+	return promptMark(line[at:])
+}
+
+// promptMark says b names a prompt's key: promptMarks over b with \u escapes spelled out (review f30d2b126689c9e1) and
+// folded as the decoder matches field names (any case, ſ as s, the Kelvin sign as k). An escaped backslash before \u
+// only reads fail closed.
+func promptMark(b []byte) bool {
+	folded := make([]byte, 0, len(b))
+	for i := 0; i < len(b); {
+		r, n := utf8.DecodeRune(b[i:])
+		if r == '\\' && i+6 <= len(b) && b[i+1] == 'u' {
+			if u, err := strconv.ParseUint(string(b[i+2:i+6]), 16, 32); err == nil {
+				r, n = rune(u), 6
+			}
+		}
+		if r = unicode.ToLower(r); r == 'ſ' {
+			r = 's'
+		}
+		folded = utf8.AppendRune(folded, r)
+		i += n
+	}
+	return promptMarks.Match(folded)
 }
 
 // decodeBudget is a line's decode budget: the bytes all decoding on one broken line may read, 4 times the line plus
 // 1 MiB, so any line, however it is broken, costs a bounded multiple of its length; deep unclosed or broken records
 // otherwise made every recovery try read to the line's end (reviews a13cc6f9e1d73ae8, 347de4b8539a13ca, advise
 // trace-264n, trace-264o). A real splice of a few records never comes near it; past it recovery on that line stops:
-// records counts the rest as one bad piece and recordPieces keeps nothing more. The two readers try different
-// candidates, so on a line that spends the budget they may stop at different places.
+// recordSpans counts the rest as one bad piece, for the store and the copy alike.
 type decodeBudget struct{ left int }
 
 func newDecodeBudget(line []byte) *decodeBudget { return &decodeBudget{left: 4*len(line) + 1<<20} }
@@ -889,87 +944,9 @@ func (g *decodeBudget) decode(rest []byte, v any) (int, error) {
 
 func (g *decodeBudget) exhausted() bool { return g.left <= 0 }
 
-// braceScan walks a line forward once, tracking brace depth outside JSON strings from where a cut piece starts.
-type braceScan struct {
-	line              []byte
-	i, depth          int
-	inString, escaped bool
-}
-
-// outerStartAfter is the first record start past after at which every brace opened since the scan began is closed;
-// -1 when there is none. Calls come with after growing, so the line is read once (advise trace-264m).
-func (s *braceScan) outerStartAfter(after int) int {
-	for ; s.i < len(s.line); s.i++ {
-		c := s.line[s.i]
-		switch {
-		case s.escaped:
-			s.escaped = false
-		case s.inString:
-			s.escaped, s.inString = c == '\\', c != '"'
-		case c == '"':
-			s.inString = true
-		case c == '{':
-			if s.depth == 0 && s.i > after && recordStartAt.Match(s.line[s.i:]) {
-				return s.i // not consumed: a later call past it reads it again as a brace
-			}
-			s.depth++
-		case c == '}' && s.depth > 0:
-			s.depth--
-		}
-	}
-	return -1
-}
-
-// promptMarkSpans is where in line, from from on, a prompt's key may be: promptMarks over the text with \u escapes
-// spelled out (review f30d2b126689c9e1) and folded as the decoder matches field names (any case, ſ as s, the Kelvin
-// sign as k), each span in line's own bytes. Read once per cut piece, so many candidates on one long line cost no
-// more than the line (review c9ba3b82b4b7bcf2). An escaped backslash before \u only reads fail closed.
-func promptMarkSpans(line []byte, from int) (spans [][2]int) {
-	var folded []byte
-	var at []int32 // at[k]: where in line folded[k]'s character starts; lines are at most insideRecoveryMax
-	for i := from; i < len(line); {
-		r, n := utf8.DecodeRune(line[i:])
-		if r == '\\' && i+6 <= len(line) && line[i+1] == 'u' {
-			if u, err := strconv.ParseUint(string(line[i+2:i+6]), 16, 32); err == nil {
-				r, n = rune(u), 6
-			}
-		}
-		if r = unicode.ToLower(r); r == 'ſ' {
-			r = 's'
-		}
-		before := len(folded)
-		folded = utf8.AppendRune(folded, r)
-		for range len(folded) - before {
-			at = append(at, int32(i))
-		}
-		i += n
-	}
-	at = append(at, int32(len(line)))
-	for _, m := range promptMarks.FindAllIndex(folded, -1) {
-		spans = append(spans, [2]int{int(at[m[0]]), int(at[m[1]])})
-	}
-	return spans
-}
-
-// insideRecoveryMax is the longest line recovered past a cut: past it the folded text and its table (about 6 bytes for
-// each of the line's) are not built and nothing after the line's first cut goes into the copy, an omission, never
-// more than the store (reviews e9d360663819242f, trace-a9823e799e63-12c8cbb7745c).
-const insideRecoveryMax = 4 << 20
-
-// marksAround says some span in marks that reaches past cutAt is not wholly inside [from, to): a prompt's key may be
-// around that piece, in the cut piece or after it.
-func marksAround(marks [][2]int, cutAt, from, to int) bool {
-	first := sort.Search(len(marks), func(i int) bool { return marks[i][1] > cutAt })
-	lo := sort.Search(len(marks), func(i int) bool { return marks[i][0] >= from })
-	hi := sort.Search(len(marks), func(i int) bool { return marks[i][1] > to })
-	return max(hi-max(lo, first), 0) < len(marks)-first
-}
-
 // promptMarks finds, in folded text, a prompt's key, quoted and followed by a colon, at any depth. Fail closed: a
 // mention is enough.
 var promptMarks = regexp.MustCompile(`"(?:display|project|pastedcontents)"\s*:`)
-
-var recordStartAt = regexp.MustCompile(`^\{"(?:parentUuid|type)":`)
 
 // lines yields complete lines from r starting at offset; a last line without a newline is still being
 // written and is left for the next run.

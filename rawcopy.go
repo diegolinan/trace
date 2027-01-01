@@ -28,25 +28,29 @@ func (im *importer) keepLine(host string) func([]byte) []byte {
 		if len(bytes.TrimSpace(line)) == 0 { // a blank line holds nothing: kept, so the copy keeps the file's shape
 			return line
 		}
-		if json.Valid(line) || !transcript { // a prompt log is read whole lines only (readHistory)
-			if im.keepRecord(transcript, line) {
+		if !transcript { // a prompt log is read whole lines only (readHistory)
+			if im.keepRecord(false, line) {
 				return line
 			}
-			if transcript {
-				return blanked(line)
-			}
 			return nil // a prompt log is never mended (mendRow.source): its lines can go
+		}
+		// one JSON text is kept or left whole: a single value leaves nothing after it whose reading a blank could change,
+		// so restore reads it as the import did, a row or none (advise trace-291j)
+		if json.Valid(line) && im.keepRecord(true, line) {
+			return line
 		}
 		// in a transcript what is left out becomes spaces, so the copy keeps every byte's place: mend reads an
 		// event's line at the offset the import stored, in the copy too (review 310c2c9837810376, advise trace-264j)
 		out := blanked(line)
-		// two records spliced on one line or one cut short (#81843): each record readTranscript recovers is kept or
-		// left on its own, in its place, so restore reads the ones kept as records does (advise trace-264g)
-		for _, p := range recordPieces(line) {
-			// one recovered inside a cut piece's braces goes in only as a whole transcript's record, with its uuid and
-			// session: a content block nested in a cut prompt has neither (advise trace-264i)
-			if im.keepRecord(true, p.b) && (!p.recovered || wholeRecord(p.b)) {
-				copy(out[p.at:], p.b)
+		// each record the store reads from the line, in the same places (recordSpans: spliced, cut short, #81843, or
+		// inside a valid text that is no record), is kept or left on its own, the walk's rules for what follows a cut
+		// included (task 291, advises trace-291a, 291b); a value the store reads no row of is kept only when it reads
+		// nothing from it either (inert), so restore, reading the copy, reads the stored rows and no more (advise
+		// trace-291j).
+		_, spans, _ := recordSpans(line)
+		for _, s := range spans {
+			if rec := line[s.at : s.at+s.n]; !s.guardOnly && im.keepRecord(true, rec) {
+				copy(out[s.at:], rec)
 			}
 		}
 		return out
@@ -74,13 +78,14 @@ func (im *importer) keepRecord(transcript bool, rec []byte) bool {
 	var f struct {
 		Type, Display, Project json.RawMessage
 		Pasted                 json.RawMessage `json:"pastedContents"`
+		Parent                 json.RawMessage `json:"parentUuid"`
 	}
 	if json.Unmarshal(rec, &f) != nil || string(bytes.TrimSpace(rec)) == "null" {
 		return false
 	}
 	prompt := len(f.Display) > 0 || len(f.Project) > 0 || len(f.Pasted) > 0
-	if transcript && !prompt {
-		return len(f.Type) > 0
+	if transcript && !prompt { // a type or a parent: recordStart's keys, whose session fields the store reads (review 99244ab71b131dbd)
+		return len(f.Type) > 0 || len(f.Parent) > 0
 	}
 	// its project read by readHistory's own struct (the last of two spellings wins alike), a null or missing one as
 	// "" (SPEC P3; advise trace-264d)
@@ -178,12 +183,4 @@ func otherPromptLogs(dir string) ([]string, error) {
 		logs = append(logs, l...)
 	}
 	return logs, nil
-}
-
-// wholeRecord says a JSON record holds a uuid and a sessionId, as every record Claude Code writes on its own line does.
-func wholeRecord(rec []byte) bool {
-	var r struct {
-		UUID, SessionID string
-	}
-	return json.Unmarshal(rec, &r) == nil && r.UUID != "" && r.SessionID != ""
 }

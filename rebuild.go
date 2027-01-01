@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -222,13 +223,39 @@ func codexLineEvents(line []byte, r *mendRow, key string, pos int64) []ev {
 // claudeLineEvents are the events of the record key names among a transcript line's records.
 func claudeLineEvents(line []byte, r *mendRow, key string, _ int64) []ev {
 	_, role, _, _ := sessionFor(r.path)
-	rs, _ := records(line)
-	for i := range rs {
-		if rs[i].UUID == key {
-			return parseRow(&rs[i], role == "subagent").events
+	n, _ := strconv.Atoi(r.uuid[strings.LastIndexByte(r.uuid, ':')+1:])
+	// the first record with that uuid as the walk reads the line and, on a broken line, as the walk before task 291 did,
+	// the one an earlier version took (review c0bafc21e1661dec): of the two, the one whose event is the stored one
+	// (review 8b56cc4af3fbb589). Never a later record: one a scoped copy kept after the stored one it left out could
+	// match only up to a marker (advise trace-291f). Both matching and differing cannot be told apart: none is taken,
+	// and mend leaves the event (review 5a158efde932ae57).
+	firstOf := func(rs []row) []ev {
+		// the first the import stores the event from: with a timestamp (publish review trace-cbe86841b13e-b907376ce57f)
+		// and an event at that place (review 94848307992eb159)
+		for i := range rs {
+			if rs[i].UUID == key && rs[i].Timestamp != "" {
+				if evs := parseRow(&rs[i], role == "subagent").events; n < len(evs) {
+					return evs
+				}
+			}
 		}
+		return nil
 	}
-	return nil
+	matches := func(evs []ev) bool { return n >= 0 && n < len(evs) && r.sameAs(alarmOr(evs[n])) }
+	rs, bad := records(line)
+	now := firstOf(rs)
+	if bad == 0 {
+		return now
+	}
+	before := firstOf(earlierRecords(line))
+	switch {
+	case matches(now) && matches(before) && !reflect.DeepEqual(now[n], before[n]):
+		return nil
+	case matches(now) || before == nil:
+		return now
+	default:
+		return before
+	}
 }
 
 // sameAs says whether e, made from a line, is the stored event: of its kind (a relay's result, or an alarm made of

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -649,9 +650,11 @@ func TestScopedCopyEscapeInTextIsNoPromptField(t *testing.T) {
 // keeps only lines readHistory may store; two spliced records kept stay where they were and restore reads both.
 func TestScopedCopyPublishReview150(t *testing.T) {
 	keep := h264Keep(t, (&importer{scope: "acme"}).keepLine("claude-code"))
+	// advise trace-291d: no key tells them from spliced records, so the store reads them and the copy keeps them; with
+	// no prompt key around they are this project's own data
 	chained := `{"type":"user","blocks":[{"type":"text","content":"first"},{"type":"text","content":"secret"}`
-	if out := keep([]byte(chained + "\n")); out != nil {
-		t.Errorf("chained nested objects kept: %q", out)
+	if out := string(keep([]byte(chained + "\n"))); !strings.Contains(out, `"first"`) || !strings.Contains(out, `"secret"`) {
+		t.Errorf("chained nested objects the store reads left out: %q", out)
 	}
 	rec := `{"type":"user","uuid":"u2","timestamp":"2026-11-10T10:00:00.000Z","sessionId":"s9","message":{"role":"user","content":"segundo"}}`
 	closed := `garbage{"type":"x","blocks":[{"type":"text","content":"a"},{"type":"text","content":"b"}]}` + rec
@@ -660,10 +663,10 @@ func TestScopedCopyPublishReview150(t *testing.T) {
 	}
 	plog := (&importer{scope: "!private"}).keepLine("prompt-log")
 	for line, want := range map[string]bool{
-		`{"token":"secret"}`:                                       false,
-		`{"display":"x","project":"D:\\Work\\acme"}`:               false,
-		`{"display":"x","project":"D:\\Work\\acme","sessionId":1}`: false,
-		`{"display":"x","project":"D:\\Work\\acme","sessionId":"s"}`: true,
+		`{"token":"secret"}`:                                            false,
+		`{"display":"x","project":"D:\\Work\\acme"}`:                    false,
+		`{"display":"x","project":"D:\\Work\\acme","sessionId":1}`:      false,
+		`{"display":"x","project":"D:\\Work\\acme","sessionId":"s"}`:    true,
 		`{"display":"x","project":"D:\\Work\\private","sessionId":"s"}`: false,
 	} {
 		if (plog([]byte(line)) != nil) != want {
@@ -692,11 +695,15 @@ func TestScopedCopyPublishReview150(t *testing.T) {
 func TestScopedCopyManyNestedBlocksIsLinear(t *testing.T) {
 	keep := (&importer{scope: "acme"}).keepLine("claude-code")
 	blocks := strings.Repeat(`{"type":"text","content":"x"},`, 20000)
-	for _, line := range []string{`{"type":"user","blocks":[` + blocks, `{"type":"user","blocks":[` + blocks + `"project":"other"`} {
+	// with no prompt key they are read, as the store reads them (advise trace-291d); with one, none is
+	for line, want := range map[string]int{`{"type":"user","blocks":[` + blocks: 20000, `{"type":"user","blocks":[` + blocks + `"project":"other"`: 0} {
 		began := time.Now()
 		out := keep([]byte(line + "\n"))
-		if len(bytes.TrimSpace(out)) != 0 {
-			t.Errorf("nested blocks kept: %.80q", bytes.TrimSpace(out))
+		if got := bytes.Count(out, []byte(`{"type":"text","content":"x"}`)); got != want {
+			t.Errorf("%d nested blocks kept, want %d", got, want)
+		}
+		if want == 0 && len(bytes.TrimSpace(out)) != 0 { // nothing else either (review 3bc8bf04a63dedea)
+			t.Errorf("kept: %.80q", bytes.TrimSpace(out))
 		}
 		if took := time.Since(began); took > 5*time.Second {
 			t.Errorf("%d bytes took %v", len(line), took)
@@ -708,10 +715,12 @@ func TestScopedCopyManyNestedBlocksIsLinear(t *testing.T) {
 // time: prompt-key spans are found once per line; a prompt key after them still keeps a record inside braces out.
 func TestScopedCopyManyCutsIsLinear(t *testing.T) {
 	keep := (&importer{scope: "acme"}).keepLine("claude-code")
-	line := strings.Repeat(`!{"type":"x"}`, 20000)
+	// records the store keeps events from (task 291: a uuid and a time, as any past a cut must have to go in)
+	one := `{"type":"x","uuid":"u","timestamp":"t"}`
+	line := strings.Repeat(`!`+one, 20000)
 	began := time.Now()
-	if out := keep([]byte(line + "\n")); strings.Count(string(out), `{"type":"x"}`) != 20000 {
-		t.Errorf("kept %d of 20000 records", strings.Count(string(out), `{"type":"x"}`))
+	if out := keep([]byte(line + "\n")); strings.Count(string(out), one) != 20000 {
+		t.Errorf("kept %d of 20000 records", strings.Count(string(out), one))
 	}
 	if took := time.Since(began); took > 5*time.Second {
 		t.Errorf("%d bytes took %v", len(line), took)
@@ -756,33 +765,11 @@ func TestDeepUnclosedRecordsAreLinear(t *testing.T) {
 	}
 }
 
-// recordsUnguarded is records before the decode guard (task 264), the reference it must agree with.
+// recordsUnguarded is records with no decode budget (task 264), the reference it must agree with: the same walk
+// (task 291), so only the budget can make them differ.
 func recordsUnguarded(line []byte) (out []row, bad int) {
-	var r row
-	if json.Unmarshal(line, &r) == nil {
-		return []row{r}, 0
-	}
-	start := 0
-	for {
-		rest := bytes.TrimLeft(line[start:], " \t\r\n")
-		if len(rest) == 0 {
-			return out, bad
-		}
-		start = len(line) - len(rest)
-		dec := json.NewDecoder(bytes.NewReader(rest))
-		var r row
-		if dec.Decode(&r) == nil {
-			out = append(out, r)
-			start += int(dec.InputOffset())
-			continue
-		}
-		bad++
-		next := recordStart.FindIndex(line[start+1:])
-		if next == nil {
-			return out, bad
-		}
-		start += 1 + next[0]
-	}
+	out, _, bad = walkRecords(line, &decodeBudget{left: math.MaxInt}, false)
+	return out, bad
 }
 
 // Review 347de4b8539a13ca, advise trace-264o: whatever shape a broken line takes, both readers stay within the line's
@@ -799,9 +786,13 @@ func TestBrokenLinesStayWithinTheBudget(t *testing.T) {
 		rows, bad         int
 		storeRec, copyRec bool
 	}{
-		"quote before deep": {`"` + strings.Repeat(`{"type":"x","child":`, 9000) + `"` + strings.Repeat("a", 200000) + rec, 0, 8, false, true},
-		"type errors":       {strings.Repeat(`{"type":0,"child":`, 9000) + `1` + strings.Repeat("}", 9000) + rec, 0, 11, false, true},
-		"after prompt key":  {`{"type":"x","project":"other","child":` + strings.Repeat(`{"type":"x","child":`, 9000) + `1` + strings.Repeat("}", 9000) + rec, 2, 1, true, false},
+		// task 291: the copy reads as the store does, so past the budget both stop at the same place (review
+		// 07d0a9bc95db8a77 P1 2), and a prompt key outside every record keeps what follows a cut out of both (advise
+		// trace-291a)
+		"quote before deep": {`"` + strings.Repeat(`{"type":"x","child":`, 9000) + `"` + strings.Repeat("a", 200000) + rec, 0, 9, false, false},
+		// a whole mistyped value is read past whole (advise trace-291b): the record after it is found at once
+		"type errors":       {strings.Repeat(`{"type":0,"child":`, 9000) + `1` + strings.Repeat("}", 9000) + rec, 1, 1, true, true},
+		"after prompt key":  {`{"type":"x","project":"other","child":` + strings.Repeat(`{"type":"x","child":`, 9000) + `1` + strings.Repeat("}", 9000) + rec, 0, 1, false, false},
 		"deep unclosed":     {strings.Repeat(`{"type":"x","child":`, 9000) + `"` + strings.Repeat("a", 200000), 0, 7, false, false},
 		"closed with error": {strings.Repeat(`{"type":"x","child":`, 9000) + `X` + strings.Repeat("}", 9000) + rec, 0, 11, false, false},
 	} {
@@ -923,12 +914,9 @@ func TestScopedCopyNoPromptKeyAroundAfterACut(t *testing.T) {
 	if out := string(keep([]byte(`garbage` + rec + "\n"))); out != rec+"\n" {
 		t.Errorf("copy %q, want the record after the garbage", out)
 	}
-	pad := strings.Repeat(" ", insideRecoveryMax)
-	if out := keep([]byte(`garbage` + pad + rec + "\n")); out != nil {
-		t.Errorf("a line over 4 MiB kept %d bytes after its first cut", len(out))
-	}
-	if out := string(keep([]byte(`garbage` + pad[:insideRecoveryMax-200] + rec + "\n"))); out != rec+"\n" {
-		t.Errorf("a line under 4 MiB lost its record: %.60q", out)
+	// task 291 (review 07d0a9bc95db8a77 P1 1): a line over 4 MiB keeps its record past a cut, as the store does
+	if out := string(keep([]byte(`garbage` + strings.Repeat(" ", 5<<20) + rec + "\n"))); strings.TrimSpace(out) != rec {
+		t.Errorf("a line over 4 MiB lost its record: %.60q", strings.TrimSpace(out))
 	}
 }
 

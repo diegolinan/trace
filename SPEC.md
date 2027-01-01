@@ -264,33 +264,71 @@ folder. TRACE behaves the same with it or without it.
   trace-a9823e799e63-e5037d9a2354); spliced prompts on one line are left out, as the store leaves them. In a
   transcript a line that is a prompt (it holds `display`, `project` or `pastedContents`, in any letter case, as the
   store reads them) goes in only when its project is in scope; any other line goes in whole when it is a transcript's
-  record (it holds a `type`); a blank line stays; anything else is left out. Records spliced on one line are each kept
-  or left on their own, in place: kept ones stay where they were, still on one line as in the source, which restore
-  reads as the store does (advise trace-264m); the whole records before a
-  piece cut short go in. After the line's first cut, every record recovered goes in only when the line around it, from
-  that first cut to the line's end, before and after it, holds no quoted `display`, `project` or `pastedContents` key
-  (`\u` escapes spelled out, any case, ſ as s, the Kelvin sign as k; review f30d2b126689c9e1): past a malformed piece
-  neither braces nor strings can be trusted, so this holds outside a cut piece's braces too (publish review
-  trace-a9823e799e63-12c8cbb7745c, advise trace-264q). Such a record that starts outside every brace the cut piece
-  opened, those braces counted from the cut piece itself across every piece recovered inside them, is recovered as the
-  store recovers it; one inside them only when the cut piece opens with `type` or `parentUuid` and the record holds a
-  uuid and a sessionId, as every record Claude Code writes on its own line does, so a content block nested in a cut
-  prompt stays out (advise trace-264i, the rule agreed to end reviews e5abb9aef27ff31f to 645f793b49e0bc38; review
-  f8f806186ab0a216). Fail closed: a record after a cut on a line that merely names one of those keys is left out of
-  the copy, though the store keeps it. In a
+  record (it holds a `type` or a `parentUuid`, recordStart's keys, whose session fields the store reads; review
+  99244ab71b131dbd); a blank line stays; anything else is left out. A line that is no single record (records
+  spliced, one cut short, #81843) is split by the one walk the store, mend and the copy share (`recordSpans`, task
+  291, advises trace-291a, 291b), so the copy uses the store's record boundaries: each value is kept or left on its
+  own, in place, still on one line as in the source, which restore reads as the store does (advise trace-264m). A whole
+  value whose fields do not fit a record (a prompt with a numeric time, an array) is read past whole, not as a cut: the
+  store reads nothing from it, and what it nests is its content, never a record (`TestMistypedWholeValues`; review
+  c5c24c5ba78fa22c). On a broken line the copy keeps exactly what the store reads a row of, in scope, and values the
+  store reads nothing from (inert); never a value the store reads no row of, a mistyped one included: so the copy holds
+  no mistyped value, restore never walks past one, and reading the copy's kept values whole it reads the stored rows
+  and no more (advise trace-291j; `TestRestoreReadsTheBranchTheImportRead`, `TestSkippedPromptRowIsNotCopied`). A line
+  that is one JSON text is kept or left whole, as before: one value leaves nothing after it that a blank could read
+  otherwise. The values before the line's first cut count as any does; one
+  read after a cut is read as any, by the store and the copy alike: no key of a value tells a record spliced after a
+  cut from a block nested in the cut one (the same bytes can be either), so every rule tried on its keys either let a
+  nested block through or dropped a real session record (reviews ab26519dc3e75574, c5c24c5ba78fa22c,
+  1924bd61bed4ff89, f0f1a937717d5238, 9f9ebe719def1fbf; advise trace-291d). The accepted contract: a nested block of a
+  cut record of the scoped project may read as a record, an event, a title or a compaction boundary (an integrity
+  risk, not a privacy one: it is that project's own data); privacy rests on the prompt-key guard and on keepRecord per
+  value. That guard assumes, from Claude Code's observed prompt-log line order, that a prompt line begins with its
+  `display` key, so a fragment of a foreign prompt holding nested contents names that key before them; a fragment
+  naming none of the three keys is not caught (`TestScopedCopyKeepsSessionRecordsPastACut`,
+  `TestRecoveredBareBoundaryCountsAlike`). Mend looks for a stored event's uuid with this walk and, when it lacks it,
+  with the walk before task 291 (a mistyped value a cut, recovery inside it, no guard), so an event an earlier
+  version stored from inside an array or past a prompt key is still found, then checked against the stored one as
+  any (`TestMendFindsEventsTheEarlierWalkRead`, review c0bafc21e1661dec). Within an
+  in-scope transcript, a prompt-shaped record whose project is out of scope, whole or recovered, remains eligible for
+  local import but is excluded from the scoped raw copy and therefore unavailable on restore from that copy (review
+  f0f1a937717d5238, advise trace-291c; `TestOutOfScopePromptIsStoredNotCopied`). Any value read whole counts as a
+  mistyped value, a scalar too (review 6cbcfa86bc5e8de3), but a string followed by a colon, which may be a key and
+  stays in the bytes the key check reads (review fb7436dcd9952e16). Anywhere, a line or a value in one, a value that decodes
+  to an empty row naming no type or parent (a null too) makes no row, the store reading nothing from it (publish
+  review trace-cbe86841b13e-a52f2c527715; `TestInertValuesHoldNothing`). Past a mistyped value the walk reads exactly as
+  the walk before 291 did past a cut: only a value at a record start (recordStart's bytes, its first key a type or a
+  parent), which opens the rest of the line; a record in another key order or with a uuid alone is not read there, as
+  before 291 (advises trace-291i, 291j; `TestValuesPastAMistypedOneStartNoRecord`, `TestOnlyATypedRecordOpensTheRest`,
+  `TestReorderedRecordOpensNothing`, `TestPastAMistypedValueToTheLineEnd`). An object naming a prompt's key there keeps
+  its place for the key check (review 7a6afdd789721c73). What follows an opening record is read as before 291, values
+  without records included (task 297); session metadata off a record start is not read there, as before 291 (advise
+  trace-291h, task 299). A value that makes no row keeps at most a byte
+  range, and rows are held once, so a line of millions of such values holds little (reviews 37d7506cdb1c0b54,
+  52cc544f0342d3a3, 3bc8bf04a63dedea; advise trace-291e; empty values that decode, task 297). Mend weighs only the first
+  record with the stored uuid of each walk, never a later one; both matching and differing, it leaves the event
+  (advise trace-291f, reviews 8b56cc4af3fbb589, 5a158efde932ae57; `TestMendTakesNoLaterRecord`); a scoped copy that
+  left out the stored record may still offer one that matches up to a marker (task 298). When the bytes no record
+  covers from the line's first cut on (review 21bf6584a9258cb4) name a quoted `display`, `project` or `pastedContents` key (`\u`
+  escapes spelled out, any case, ſ as s, the Kelvin sign as k; review f30d2b126689c9e1), every record read after the
+  cut is left out, by the store and the copy alike: it may be an object nested in a cut prompt, and past a malformed
+  piece neither braces nor strings can be trusted (advise trace-264q, 291a). A key inside a record read whole (a tool's
+  input naming `project`) does not count (advise trace-264k). Fail closed: a genuine record after a cut on such a line
+  is lost, from the store too; on 687458 lines of this project's transcripts none was broken, so this changed nothing
+  there (`TestRealBrokenLinesReadAsBefore`). Tests: `TestScopedCopyRestoresWhatTheStoreKeeps` (store, restore and the
+  copy's length together), `TestScopedCopyKeepsEveryRecordTheStoreKeeps`. In a
   transcript's copy what is left out becomes spaces, the newline kept, so every kept byte stays at the offset the
   import stored and mend reads an event's line from the copy (review 310c2c9837810376, advise trace-264j); a left-out
   line's length stays visible. A prompt log's copy drops whole lines, as mend never reads one. Recovery on a broken
   line, in the store's reader and in the copy's alike, has a budget: the decoder may read at most 4 times the line
-  plus 1 MiB across all its tries; past it the store counts the rest of the line as one bad piece and the copy keeps
-  nothing more of it, so decoding on any broken line reads a bounded multiple of its length (reviews a13cc6f9e1d73ae8,
-  347de4b8539a13ca, e9d360663819242f, advise trace-264n, trace-264o). A real splice of a few records never comes near
-  it; on a line that spends it the two readers may stop at different places, and the store may then drop a trailing
-  record the reader before the budget found after thousands of tries. On 676535 lines of real transcripts none was
-  broken, so the budget changed nothing there, though that sample exercised no recovery
-  (`TestRealBrokenLinesReadAsBefore`, run with TRACE264_REAL and TRACE264_PREFIX). Recovery after a cut is
-  tried only on lines up to 4 MiB, so the key table it reads stays bounded (the line itself is still read whole); past
-  that nothing after the line's first cut goes into the copy. Tests:
+  plus 1 MiB across all its tries; past it the rest of the line is one bad piece, for the store and the copy alike,
+  as they share the walk (task 291), so decoding on any broken line reads a bounded multiple of its length (reviews
+  a13cc6f9e1d73ae8, 347de4b8539a13ca, e9d360663819242f, advise trace-264n, trace-264o). A real splice of a few records
+  never comes near it; on a line that spends it the store may drop a trailing record the reader before the budget
+  found after thousands of tries. On 687458 lines of real transcripts none was broken, so the budget changed nothing
+  there, though that sample exercised no recovery (`TestRealBrokenLinesReadAsBefore`, run with TRACE264_REAL and
+  TRACE264_PREFIX). The key check reads only the bytes no record covers, with no table, so a line of any length is
+  recovered past a cut (task 291: no 4 MiB limit). Tests:
   `TestScopedCopyCutPromptSpellingsAndGz`, `TestScopedCopyKeepsRecordsBeforeACut`,
   `TestScopedCopyRecoversRecordsAfterGarbage`, `TestScopedCopyAfterACutTranscriptRecord`,
   `TestScopedCopyKeepsOffsetsForMend`, `TestScopedCopyPublishReview150`, `TestScopedCopyNoPromptKeyAroundAfterACut`,
