@@ -81,10 +81,16 @@ func transcriptFiles(projectsDir, scope string) (out []string, results map[strin
 	results = map[string]int64{}
 	for _, d := range dirs {
 		if d.IsDir() && inScope(d.Name(), scope) {
-			out = append(out, projectFiles(projectsDir, d.Name(), results)...)
+			files, unread := projectFiles(projectsDir, d.Name(), results)
+			out = append(out, files...)
+			if err == nil {
+				err = unread
+			}
 		}
 	}
-	return out, results, nil
+	// with an errUnlisted error, out holds every file it could list: the import reads those, prune and install's count do
+	// not trust the list (task 294)
+	return out, results, err
 }
 
 // listedSize is a folder entry's size as the listing gives it, read without opening the file on Windows; -1 for a
@@ -112,11 +118,18 @@ func projectDirs(projectsDir string) ([]os.DirEntry, error) {
 	return dirs, err
 }
 
+// errUnlisted says a listing left out a folder it could not read: what it lists is what it could (task 294).
+var errUnlisted = errors.New("could not be read; the list is incomplete")
+
 // projectFiles walks one project folder: its transcripts, and into results its tool-results files relative to
-// projectsDir, with their listed size.
-func projectFiles(projectsDir, name string, results map[string]int64) (out []string) {
+// projectsDir, with their listed size. unread names the first folder it could not read; one gone while walked is not
+// one (a session deleted meanwhile).
+func projectFiles(projectsDir, name string, results map[string]int64) (out []string, unread error) {
 	root := filepath.Join(projectsDir, name)
 	filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
+		if err != nil && unread == nil && !errors.Is(err, fs.ErrNotExist) {
+			unread = fmt.Errorf("%s %w", p, errUnlisted)
+		}
 		if err != nil || e.IsDir() {
 			return nil
 		}
@@ -129,7 +142,7 @@ func projectFiles(projectsDir, name string, results map[string]int64) (out []str
 		}
 		return nil
 	})
-	return out
+	return out, unread
 }
 
 // fileKind is what a file is, by its path relative to its project folder: a "result" under <session>/tool-results,

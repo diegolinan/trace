@@ -77,18 +77,26 @@ func servedScope(settings string) string {
 func settingsFolder(settings string) string { return filepath.Dir(filepath.Dir(settings)) }
 
 // pruneCandidates are the tools, sorted, that the served folders' sessions could call and never did, with enough
-// evidence, not protected, not given back and not already left out (SPEC W9).
-func pruneCandidates(db *sql.DB, projects string) []string {
+// evidence, not protected, not given back and not already left out (SPEC W9). None, and an error, when a transcript,
+// a folder or a declaration it needs could not be read (task 294).
+func pruneCandidates(db *sql.DB, projects string) ([]string, error) {
 	use, scope := storeUse(db), servedScope(cfg.Prune.Settings)
 	sessions, prompts := map[string]int{}, map[string]int{}
-	listed := mainSessions(projects, scope)
+	listed, err := mainSessions(projects, scope)
+	if err != nil {
+		return nil, err
+	}
 	for id, deferred := range listed {
 		for _, t := range union(cfg.Prune.Catalog, deferred) {
 			sessions[t]++
 			prompts[t] += use[id].prompts
 		}
 	}
-	used, skip := usedIn(use, listed, scope), notProposed()
+	skip, err := notProposed()
+	if err != nil {
+		return nil, err
+	}
+	used := usedIn(use, listed, scope)
 	var out []string
 	for t, n := range sessions {
 		if !used[t] && !skip[t] && mcpNamed(t) && enoughEvidence(n, prompts[t], t == "NotebookEdit") {
@@ -96,7 +104,7 @@ func pruneCandidates(db *sql.DB, projects string) []string {
 		}
 	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }
 
 // usedIn are the tools used by the stored sessions in scope, those whose transcript Claude Code has since deleted
@@ -113,16 +121,22 @@ func usedIn(use map[string]sessionUse, listed map[string][]string, scope string)
 
 // notProposed are the protected tools, those given back (an entry TRACE added and the person deleted is given back
 // too), and those the settings file already denies.
-func notProposed() map[string]bool {
-	skip := protectedTools()
-	s, _, _ := readSettings(cfg.Prune.Settings)
+func notProposed() (map[string]bool, error) {
+	skip, err := protectedTools()
+	if err != nil {
+		return nil, err
+	}
+	s, _, err := readSettings(cfg.Prune.Settings) // unreadable: what it denies already is unknown (publish review trace-e56c3a25949d-d568e8bfe30c)
+	if err != nil {
+		return nil, err
+	}
 	for _, t := range rules(s, "deny") {
 		skip[fmt.Sprint(t)] = true
 	}
 	for _, t := range union(cfg.Prune.Kept, cfg.Prune.Added[cfg.Prune.Settings]) {
 		skip[t] = true
 	}
-	return skip
+	return skip, nil
 }
 
 // sessionUse is what the store holds of one main session and its subagents: its folder, typed prompts and the tools
@@ -175,27 +189,89 @@ func useOf(tools map[string]bool, kind, tool string, main, plan bool, n int) int
 }
 
 // mainSessions are the main transcripts in the served folders, by session id, with the deferred tools each lists.
-func mainSessions(projects, scope string) map[string][]string {
-	files, _, _ := transcriptFiles(projects, scope)
+// An error when a folder or a transcript could not be read: its sessions are unknown (task 294).
+func mainSessions(projects, scope string) (map[string][]string, error) {
+	files, _, err := transcriptFiles(projects, scope)
+	if err != nil {
+		return nil, err
+	}
+	return sessionsOf(files)
+}
+
+// sessionsOf are the main sessions of the transcripts listed, each with its deferred tools; a transcript gone since
+// it was listed is no session.
+func sessionsOf(files []string) (map[string][]string, error) {
 	out := map[string][]string{}
 	for _, f := range files {
-		if id, _, parent, _ := sessionFor(f); parent == "" {
-			out[id] = deferredTools(f)
+		id, _, parent, _ := sessionFor(f)
+		if parent == "" {
+			tools, err := deferredTools(f)
+			if errors.Is(err, fs.ErrNotExist) { // deleted meanwhile: no session to count (publish review trace-e56c3a25949d-d568e8bfe30c)
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			out[id] = tools
+			continue
+		}
+		// a subagent's transcript is not read here, but one that cannot be read may hold a tool its session used
+		// (review 4d346b54500725be)
+		if _, err := watchedReadable(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
 		}
 	}
-	return out
+	return out, nil
+}
+
+// watchedReadable says why a file prune watches cannot be read, nil when it can: opened as a plain file and its first
+// byte read, since an open can succeed where a read fails (publish review trace-e56c3a25949d-edd6f27e7ab3). Its
+// metadata comes from the same handle, so a file deleted right after is still judged as read (review
+// d1a7365b7ac987d1).
+func watchedReadable(p string) (fs.FileInfo, error) {
+	f, err := openPlain(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Read(make([]byte, 1)); err != nil && err != io.EOF {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	return f.Stat()
+}
+
+// openPlain opens a file prune watches to read it, never waiting on a FIFO; an error when it is there and is not a
+// plain file, a folder reached through a link included (task 294, review 4d346b54500725be).
+func openPlain(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|openNoWait, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a plain file", p)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // deferredTools are the tools a transcript's deferred_tools_delta attachments list in its first 256 KB. Ported from
-// TokenEconomizer's claude_deferred_tools (trace/claude.py:366-381, MIT), changed: only the first 256 KB is read.
-func deferredTools(transcript string) []string {
-	f, err := os.Open(transcript)
+// TokenEconomizer's claude_deferred_tools (trace/claude.py:366-381, MIT), changed: only the first 256 KB is read. An
+// error when the transcript cannot be read, fs.ErrNotExist when it was deleted meanwhile.
+func deferredTools(transcript string) ([]string, error) {
+	f, err := openPlain(transcript)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 	names := map[string]bool{}
-	head, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+	head, err := io.ReadAll(io.LimitReader(f, 256<<10))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", transcript, err)
+	}
 	for _, line := range bytes.Split(head, []byte("\n")) {
 		var r struct {
 			Attachment struct {
@@ -213,13 +289,23 @@ func deferredTools(transcript string) []string {
 			delete(names, n)
 		}
 	}
-	return slices.Sorted(maps.Keys(names))
+	return slices.Sorted(maps.Keys(names)), nil
 }
 
 // protectedTools are pruneProtected and the tools named on the tools: line of an agent file or the allowed-tools: line
-// of a skill, in Claude Code's folder and beside the settings file.
-func protectedTools() map[string]bool {
+// of a skill, in Claude Code's folder and beside the settings file. err names what it could not read, an agents or
+// skills folder or a declaration file: the tools declared there are unknown, so nothing is proposed or written (task
+// 294). An absent folder or file declares nothing and is no error.
+func protectedTools() (map[string]bool, error) {
 	out := map[string]bool{}
+	var errs []error
+	readDir := func(p string) []os.DirEntry {
+		d, err := os.ReadDir(p)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		return d
+	}
 	for _, t := range pruneProtected {
 		out[t] = true
 	}
@@ -234,30 +320,50 @@ func protectedTools() map[string]bool {
 		// the folders read as folders, no pattern and no lexical clean of a ..: a folder's own [ stays itself and no
 		// parent is listed (task 292, publish review trace-95120eae8984-4f96ed85f98b)
 		var files []string
-		agents, _ := os.ReadDir(under(root, "agents"))
-		for _, d := range agents {
+		for _, d := range readDir(under(root, "agents")) {
 			if strings.HasSuffix(d.Name(), ".md") {
 				files = append(files, under(root, "agents/"+d.Name()))
 			}
 		}
-		skills, _ := os.ReadDir(under(root, "skills"))
-		for _, d := range skills {
-			if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+		for _, d := range readDir(under(root, "skills")) {
+			dir := d.IsDir()
+			if d.Type()&fs.ModeSymlink != 0 { // a link is a skill only when it leads to a folder (publish review trace-e56c3a25949d-edd6f27e7ab3)
+				st, err := os.Stat(under(root, "skills/"+d.Name()))
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					errs = append(errs, err)
+				}
+				dir = err == nil && st.IsDir()
+			}
+			if dir {
 				files = append(files, under(root, "skills/"+d.Name()+"/SKILL.md"))
 			}
 		}
 		for _, f := range files {
-			for _, t := range declaredTools(f) {
+			tools, err := declaredTools(f)
+			errs = append(errs, err)
+			for _, t := range tools {
 				out[t] = true
 			}
 		}
 	}
-	return out
+	return out, errors.Join(errs...)
 }
 
-// declaredTools are the names on a file's tools: or allowed-tools: line, each cut at its "(".
-func declaredTools(file string) []string {
-	b, _ := os.ReadFile(file)
+// declaredTools are the names on a file's tools: or allowed-tools: line, each cut at its "("; an error when the file
+// is there but cannot be read, none when it is absent.
+func declaredTools(file string) ([]string, error) {
+	f, err := openPlain(file) // a FIFO there would hang every session start (review 4d346b54500725be)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
@@ -273,7 +379,7 @@ func declaredTools(file string) []string {
 			out = append(out, name)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // mcpNamed says whether a tool may be proposed as far as MCP goes: any tool that is not an MCP tool, and an MCP tool the
@@ -292,12 +398,20 @@ func pruneAtStart(in hookInput, projects, dbPath string) string {
 	if !pruneOn(cfg) || activeHome == "" || cfg.Prune.Settings == "" {
 		return ""
 	}
+	// an agent or skill declaration it cannot read leaves its tools unknown: nothing proposed or written, approved
+	// ones included (task 294, advise trace-292b)
+	if _, err := protectedTools(); err != nil {
+		return ""
+	}
 	// The candidates cost a pass over the store (about 1 s on a 1 GB one), so only when they are needed: for the day's
 	// line, or for apply.
 	dir, day := filepath.Join(activeHome, "nudge"), clockNow().Format("2006-01-02")
 	var cands []string
 	if _, err := os.Stat(nudgeFile(dir, "tools", day)); err != nil || *cfg.ToolPrune == "apply" {
-		cands = candidatesIn(dbPath, projects)
+		var err error
+		if cands, err = candidatesIn(dbPath, projects); err != nil { // a transcript or folder it cannot read
+			return ""
+		}
 	}
 	if wrote := pruneWhenQuiet(in.SessionID, projects, cands); len(wrote) > 0 {
 		return fmt.Sprintf(prunedLine, nameList(wrote))
@@ -317,10 +431,10 @@ func nameList(tools []string) string {
 }
 
 // candidatesIn are pruneCandidates from the store at dbPath; none when it cannot be opened.
-func candidatesIn(dbPath, projects string) []string {
+func candidatesIn(dbPath, projects string) ([]string, error) {
 	db, err := openReadOnly(dbPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer db.Close()
 	return pruneCandidates(db, projects)
@@ -348,8 +462,17 @@ func quiet(projects, session string) bool {
 		return false
 	}
 	for _, f := range files {
+		// each watched transcript, main or a subagent's, must be readable: one that is not may be what a session uses
+		// (task 294); one deleted meanwhile is quiet
+		fi, err := watchedReadable(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false
+		}
 		id, _, parent, _ := sessionFor(f)
-		if fi, err := os.Stat(f); id != session && parent != session && err == nil && time.Since(fi.ModTime()) < pruneQuiet {
+		if id != session && parent != session && time.Since(fi.ModTime()) < pruneQuiet {
 			return false
 		}
 	}
@@ -511,7 +634,10 @@ func toolsApply(o opts, tools []string) error {
 		return fmt.Errorf("only %s, at a terminal, approves the tools to leave out; nothing done", userName())
 	}
 	if len(tools) == 0 {
-		tools = candidatesIn(o.dbPath, o.projects)
+		var err error
+		if tools, err = candidatesIn(o.dbPath, o.projects); err != nil { // task 294
+			return fmt.Errorf("the candidates are unknown, as something prune watches could not be read: %w; nothing done", err)
+		}
 	}
 	rec := cfg.Prune
 	rec.Approved = union(rec.Approved, tools)

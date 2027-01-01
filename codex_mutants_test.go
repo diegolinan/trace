@@ -129,7 +129,7 @@ func TestCodexFilesListsOnlyRollouts(t *testing.T) {
 	} {
 		os.WriteFile(p, []byte("x"), 0o644)
 	}
-	got := codexFiles(home)
+	got, _ := codexFiles(home)
 	slices.Sort(got)
 	want := []string{filepath.Join(arch, "rollout-z.jsonl"), filepath.Join(day, "rollout-a.jsonl"), filepath.Join(day, "rollout-b.jsonl.zst")}
 	slices.Sort(want)

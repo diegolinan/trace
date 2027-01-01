@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -79,11 +80,14 @@ func askingSession(db *sql.DB, call *regexp.Regexp, in func(cwd string) bool, wh
 
 func codexHome() string { return envOrHome("CODEX_HOME", ".codex") }
 
-// codexFiles lists every rollout, plain or compressed. A missing Codex home is no Codex, not an error.
-func codexFiles(home string) []string {
-	var out []string
+// codexFiles lists every rollout, plain or compressed. A missing Codex home is no Codex, not an error; a folder it
+// could not read is, wrapping errUnlisted, with the rollouts it could list (task 294).
+func codexFiles(home string) (out []string, unread error) {
 	for _, sub := range []string{"sessions", "archived_sessions"} {
 		filepath.WalkDir(filepath.Join(home, sub), func(p string, d fs.DirEntry, err error) error {
+			if err != nil && unread == nil && !errors.Is(err, fs.ErrNotExist) {
+				unread = fmt.Errorf("%s %w", p, errUnlisted)
+			}
 			if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") &&
 				(strings.HasSuffix(p, ".jsonl") || strings.HasSuffix(p, ".jsonl.zst")) {
 				out = append(out, p)
@@ -91,7 +95,7 @@ func codexFiles(home string) []string {
 			return nil
 		})
 	}
-	return out
+	return out, unread
 }
 
 type codexLine struct {

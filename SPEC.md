@@ -595,7 +595,10 @@ the project folder; nothing ran, and nothing said so.
 - **U5. A memory of every project needs the person's yes.** Decision D2, Diego, 2026-11-25. When a Claude
   Code install leaves the memory with no scope (no `-folder`, no `-scope`, no scope in config.json), before anything
   is written it says that this memory will store every conversation on this machine, with how many transcripts and
-  rollouts there are now and their size, and how to keep one project only (`-folder`). At a terminal it asks yes or
+  rollouts there are now and their size, and how to keep one project only (`-folder`); when a folder, or a file's
+  size, could not be read it says the count is incomplete and why, as a Codex install does for its count of rollouts
+  (task 294; an absent folder is no Claude Code or no Codex, not an incomplete count; test
+  `TestInstallCountSaysIncomplete`, off Windows). At a terminal it asks yes or
   no, and only yes goes on. With no person at a terminal (U2) it refuses, nothing written, and tells an agent to ask
   the person, unless `-all-projects` is given. A reinstall whose user settings already run this home asks nothing:
   the memory already keeps every project. Test: `TestInstallEveryProjectAsks`.
@@ -2336,6 +2339,15 @@ edit of a file beside it went through.
     SessionStart included, applies from the next session. TE's write after 24 hours regardless (`plugin/fold.py:52`)
     is not ported, and TE's default is to write (`plugin/denylist.py:26`); TRACE's is to propose. This wait is what
     keeps W9 inside the W rule: a cache is rewritten only once it has gone cold anyway.
+  - **Nothing on a partial view** (task 294, 2027-01-01). A served folder, a transcript (a subagent's included), an
+    agents or skills folder or a declaration file in it that is there but cannot be read leaves what it holds unknown:
+    a live session, or a tool an agent declares. Then nothing is proposed and nothing written, the approved tools
+    included; `trace tools apply` with no names says so and does nothing. An absent folder or file, or a transcript
+    deleted meanwhile, is none of these. A transcript counts as readable when it is a plain file that opens for
+    reading and whose first read succeeds or ends it; any read error while prune reads blocks it, but prune does not
+    read every transcript whole at a session start (the served folders can hold gigabytes), so a block that fails
+    later in a file goes unseen (advise trace-294d). The import still reads what it can list, as before. Tests:
+    `TestPruneDoesNotActOnAnUnreadTranscript` (off Windows), `TestPruneDoesNotActOnAnUnreadDeclaration`.
   - **Propose.** The start block (S) ends with one short line, at most once a day (`<home>/nudge/tools-<date>`,
     created exclusively): "trace: tools unused here: <tools>. To leave them out of later sessions, <user> runs:
     trace tools apply", naming at most 10 tools and then "and <n> more". The candidates cost one pass over the store

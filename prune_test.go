@@ -90,7 +90,11 @@ func ppCandidates(t *testing.T, dbPath, projects string) []string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	return pruneCandidates(db, projects)
+	out, err := pruneCandidates(db, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func ppDeny(t *testing.T, path string) []string { return exRules(exSettings(t, path), "deny") }
@@ -134,7 +138,7 @@ func TestPruneEvidence(t *testing.T) {
 	}
 	f := filepath.Join(t.TempDir(), "a.md")
 	mmWrite(t, f, "---\ntools: [Read, \"Grep\", Bash(git log:*)]\nallowed-tools: WebFetch,Monitor\nother: Skill\n---\n")
-	if got := declaredTools(f); !slices.Equal(got, []string{"Read", "Grep", "Bash", "log:*)", "WebFetch", "Monitor"}) {
+	if got, _ := declaredTools(f); !slices.Equal(got, []string{"Read", "Grep", "Bash", "log:*)", "WebFetch", "Monitor"}) {
 		t.Errorf("declaredTools: %q", got)
 	}
 	delta := func(names ...string) string {
@@ -144,7 +148,7 @@ func TestPruneEvidence(t *testing.T) {
 	pad := func(n int) string { return `{"type":"user","x":"` + strings.Repeat("p", n) + `"}` + "\n" }
 	removed := `{"type":"attachment","attachment":{"type":"deferred_tools_delta","removedNames":["Gone"]}}` + "\n"
 	mmWrite(t, f, delta("Gone", "Kept")+"not json\n"+pad(200<<10)+delta("Early")+removed+pad(60<<10)+delta("Late"))
-	if got := deferredTools(f); !slices.Equal(got, []string{"Early", "Kept"}) {
+	if got, _ := deferredTools(f); !slices.Equal(got, []string{"Early", "Kept"}) {
 		t.Errorf("deferred tools in the first 256 KB: %q", got)
 	}
 	names := strings.Fields("A B C D E F G H I J K L")

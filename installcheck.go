@@ -62,8 +62,11 @@ func validName(s string) (string, error) {
 // agreeEveryProject says what a memory with no scope stores, and goes on only with -all-projects or the person's yes
 // (SPEC U5).
 func (o opts) agreeEveryProject() error {
-	n, size := onDisk(o.projects, o.codexDir)
+	n, size, err := onDisk(o.projects, o.codexDir)
 	fmt.Printf("this memory has no scope: it will store every conversation on this machine, %d transcripts and rollouts now (%.1f MB), and every new one; to keep one project only, install with -folder <project folder>\n", n, float64(size)/1e6)
+	if err != nil {
+		fmt.Printf("the count is incomplete, as some folders could not be read: %v\n", err)
+	}
 	switch {
 	case o.allProjects:
 		return nil
@@ -79,25 +82,31 @@ func (o opts) agreeEveryProject() error {
 }
 
 // onDisk counts the transcripts and rollouts an import with no scope reads, and their size with the tool results.
-func onDisk(projects, codexDir string) (n int, size int64) {
+// err says the count is incomplete: a folder, or a file's size, it could not read; an absent folder is no Claude Code
+// or no Codex, not an error (task 294).
+func onDisk(projects, codexDir string) (n int, size int64, err error) {
 	// the folders as the kernel names them, as the import reads them (publish review trace-032655db405d-95b7e084d702)
-	projects, _ = kernelRoot(projects)
-	codexDir, _ = kernelRoot(codexDir)
-	files, results, _ := transcriptFiles(projects, "")
+	projects, perr := kernelRoot(projects)
+	codexDir, cerr := kernelRoot(codexDir)
+	files, results, ferr := transcriptFiles(projects, "")
+	errs := []error{perr, cerr, ferr}
 	n = len(files)
 	for r := range results {
 		files = append(files, filepath.Join(projects, r))
 	}
 	if codexDir != "" {
-		rollouts := codexFiles(codexDir)
-		n, files = n+len(rollouts), append(files, rollouts...)
+		rollouts, rerr := codexFiles(codexDir)
+		n, files, errs = n+len(rollouts), append(files, rollouts...), append(errs, rerr)
 	}
 	for _, f := range files {
-		if fi, err := os.Stat(f); err == nil {
+		fi, serr := os.Stat(f)
+		if serr == nil {
 			size += fi.Size()
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			errs = append(errs, serr)
 		}
 	}
-	return n, size
+	return n, size, errors.Join(errs...)
 }
 
 // claudeInstall is one Claude Code install, worked out and checked before anything is written (SPEC U8).

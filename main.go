@@ -1000,7 +1000,7 @@ func dotDotKept(p string) bool {
 // errors, one per failed file.
 func (im *importer) importClaude(projects, history, archive, scope string) ([]string, []string) {
 	files, results, err := transcriptFiles(projects, scope)
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnlisted) { // a folder it could not read: the rest is read, as before (task 294)
 		return files, []string{shown(err)}
 	}
 	if im.restore && projects != "" { // a project folder named .claude has its copies under raw/.claude/projects (rawPlace, task 289); no raw folder, no walk (review ae224377902884ce)
@@ -1008,7 +1008,8 @@ func (im *importer) importClaude(projects, history, archive, scope string) ([]st
 		dotted, err := plainFolders(filepath.Dir(projectsUnderRaw(projects)), projectsUnderRaw(projects))
 		if err == nil && dotted {
 			var more []string
-			if more, _, err = transcriptFiles(projectsUnderRaw(projects), scope); err == nil {
+			if more, _, err = transcriptFiles(projectsUnderRaw(projects), scope); err == nil || errors.Is(err, errUnlisted) {
+				err = nil
 				for _, f := range more { // only the project folder rawPlace moves there (review 50aea4e3766088aa)
 					rel, _ := filepath.Rel(projectsUnderRaw(projects), f)
 					st, lerr := os.Lstat(f) // a plain file: a link would lead outside raw/ (review ae224377902884ce; the main walk is task 293)
@@ -1198,7 +1199,7 @@ func (im *importer) importHistory(history string) []string {
 // importAllCodex reads every Codex rollout, then copies the thread names. It returns the rollouts seen and the errors.
 func (im *importer) importAllCodex(codex string) ([]string, []string) {
 	var errs []string
-	files := codexFiles(codex)
+	files, _ := codexFiles(codex) // a folder it could not read: the rest is read, as before (task 294)
 	for _, f := range files {
 		if err := im.importCodex(f); err != nil {
 			errs = append(errs, shown(err))

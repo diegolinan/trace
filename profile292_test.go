@@ -53,7 +53,7 @@ func TestProfileThroughALinkAndDotDot(t *testing.T) {
 	if !oneFolder(t, filepath.Dir(p.path), real) {
 		t.Errorf("Codex hooks in %s", p.path)
 	}
-	if tools := protectedTools(); !tools["RealTool"] || tools["DecoyTool"] {
+	if tools, _ := protectedTools(); !tools["RealTool"] || tools["DecoyTool"] {
 		t.Errorf("prune protects RealTool %v, DecoyTool %v", tools["RealTool"], tools["DecoyTool"])
 	}
 }
@@ -144,10 +144,10 @@ func TestRolloutCountThroughALinkAndDotDot(t *testing.T) {
 		os.MkdirAll(day, 0o755)
 		os.WriteFile(filepath.Join(day, "rollout-a.jsonl"), []byte(text), 0o644)
 	}
-	if got := rolloutFolders(spelled); len(got) != 1 || got[`D:\Work\acme`] != 1 {
-		t.Errorf("counted %v, want the real home's one rollout", got)
+	if got, err := rolloutFolders(spelled); len(got) != 1 || got[`D:\Work\acme`] != 1 || err != nil {
+		t.Errorf("counted %v (%v), want the real home's one rollout", got, err)
 	}
-	if got := rolloutFolders(dir + "/missing/../codexhome"); len(got) != 0 {
+	if got, _ := rolloutFolders(dir + "/missing/../codexhome"); len(got) != 0 {
 		t.Errorf("counted %v through an unreachable ..", got)
 	}
 }
@@ -163,7 +163,7 @@ func TestPruneSettingsThroughALinkAndDotDot(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	defer func(s string) { cfg.Prune.Settings = s }(cfg.Prune.Settings)
 	cfg.Prune.Settings = spelled + "/settings.json"
-	if tools := protectedTools(); !tools["RealTool"] || tools["DecoyTool"] {
+	if tools, _ := protectedTools(); !tools["RealTool"] || tools["DecoyTool"] {
 		t.Errorf("prune protects RealTool %v, DecoyTool %v", tools["RealTool"], tools["DecoyTool"])
 	}
 }
@@ -205,7 +205,7 @@ func TestPruneReadsABracketedProfile(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "agents", "a.md"), []byte("tools: AgentTool\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "skills", "s", "SKILL.md"), []byte("allowed-tools: SkillTool\n"), 0o644)
 	t.Setenv("CLAUDE_CONFIG_DIR", root)
-	if tools := protectedTools(); !tools["AgentTool"] || !tools["SkillTool"] {
+	if tools, _ := protectedTools(); !tools["AgentTool"] || !tools["SkillTool"] {
 		t.Errorf("protected AgentTool %v, SkillTool %v", tools["AgentTool"], tools["SkillTool"])
 	}
 }

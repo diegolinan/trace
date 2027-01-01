@@ -328,7 +328,7 @@ func TestPruneAndInstallCountThroughALinkAndDotDot(t *testing.T) {
 	if quiet(spelled+"/projects", "me") {
 		t.Error("prune took the folder as quiet while another session was just written in the real one")
 	}
-	if n, _ := onDisk(spelled+"/projects", spelled+"/codex"); n != 2 {
+	if n, _, _ := onDisk(spelled+"/projects", spelled+"/codex"); n != 2 {
 		t.Errorf("install counted %d files, want the real folder's transcript and rollout", n)
 	}
 }

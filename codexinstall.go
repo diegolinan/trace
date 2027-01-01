@@ -157,7 +157,8 @@ func installCodex(home, dir, codexDir, mode, exe, user string, migrate bool, w i
 		return fmt.Errorf("install -host codex needs -mode hooks (Codex hooks, run once you trust them) or -mode agents (a request in AGENTS.md), not %q; nothing done", mode)
 	}
 	codexDir = profileDir(codexDir) // as the kernel names it (task 292)
-	if err := reachable(under(codexDir, "hooks.json")); err != nil { // checked once, before anything (review 1880f761f6dc1ce8)
+	// checked once, before anything (review 1880f761f6dc1ce8)
+	if err := reachable(under(codexDir, "hooks.json")); err != nil {
 		return err
 	}
 	in := &codexInstall{home: home, dir: dir, codexDir: codexDir, mode: mode, exe: exe, user: user, w: w,
@@ -341,7 +342,10 @@ func noOverlap(hb []byte, hooksPath, home, mine string) error {
 
 // reportRollouts says how many Codex rollouts ran in dir, and when none did, the folders they ran in.
 func reportRollouts(w io.Writer, codexDir, dir, cfgPath string) {
-	cwds := rolloutFolders(codexDir)
+	cwds, err := rolloutFolders(codexDir)
+	if err != nil {
+		defer fmt.Fprintf(w, "the count is incomplete, as some folders or rollouts could not be read: %v\n", err)
+	}
 	in := 0
 	for c, n := range cwds {
 		if inScope(c, dir) {
@@ -357,21 +361,28 @@ func reportRollouts(w io.Writer, codexDir, dir, cfgPath string) {
 	}
 }
 
-// rolloutFolders counts the rollouts in codexDir by the folder they ran in.
-func rolloutFolders(codexDir string) map[string]int {
+// rolloutFolders counts the rollouts in codexDir by the folder they ran in. err says the count is incomplete: the
+// home, a folder or a rollout it could not read; an absent home is no Codex (task 294).
+func rolloutFolders(codexDir string) (map[string]int, error) {
 	cwds := map[string]int{}
 	// as the import's roots: through an unreachable "..", none, never the folder a lexical clean names (review
 	// ce9db32dbbf44dac)
 	root, err := kernelRoot(codexDir)
 	if err != nil || root == "" {
-		return cwds
+		return cwds, err
 	}
-	for _, f := range codexFiles(root) {
-		if m, ok, _ := rolloutMeta(f); ok && m.Cwd != "" {
+	files, err := codexFiles(root)
+	errs := []error{err}
+	for _, f := range files {
+		m, ok, merr := rolloutMeta(f)
+		if ok && m.Cwd != "" {
 			cwds[m.Cwd]++
 		}
+		if merr != nil && !errors.Is(merr, os.ErrNotExist) {
+			errs = append(errs, merr)
+		}
 	}
-	return cwds
+	return cwds, errors.Join(errs...)
 }
 
 // writeCodexHooks registers this home's hooks in hooks.json and says what it did.
