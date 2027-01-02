@@ -808,8 +808,11 @@ the project folder; nothing ran, and nothing said so.
   offset when the 4 KB before it match (a plain Codex rollout when its size alone matches the offset, a compressed one
   its size and time), so a file replaced under one path (a link retargeted, a file rewritten in place) by another of
   the same length and the same last 4 KB, or a rollout of the same size, is taken as the same (task 320); two stores writing
-  one raw folder can cut each other's copies (task 321); an import with no raw folder advances a row's offset and
-  keeps its copy's length, so the next one with raw copies leaves a gap (task 322). The Codex walk walks both rollout
+  one raw folder can cut each other's copies (task 321). An import with no raw folder that reads past a copy's end
+  marks its length unknown, so the next one with raw copies sets it aside and copies the file whole, with no gap
+  (task 322, `TestImportWithoutRawLeavesNoGap`); a file read with no copy yet is copied whole by the first import
+  with raw copies, with or without new lines (`TestFirstReadWithoutRawIsCopiedWhole`, publish review
+  trace-9abbe68e8e10-7e72c9e5b55c); a copy left with a gap by a build before it is not found. The Codex walk walks both rollout
   folders whole, as before task 262, and lists a path once: one folder reached by the two under two resolved paths
   (names in another case on macOS, a bind mount) is listed, read and stored under each (tasks 315 and 319; advise
   trace-262w); no folder is ever skipped, so no rollout is left unread. A rollout that is a link is not listed nor

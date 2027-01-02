@@ -466,7 +466,7 @@ func (im *importer) readNew(tx *sql.Tx, host, path string, st os.FileInfo, row t
 	gz := strings.HasSuffix(path, ".gz")
 	s, changed := row.start(f, st.Size(), gz)
 	if !changed {
-		if im.archiveDir != "" && row.copyUnknown() { // nothing new to read, but the copy is rebuilt (SPEC I7a)
+		if row.copyUnknown() && im.copies(row, path, span{restart: true}) { // nothing new to read, but the copy is rebuilt (SPEC I7a)
 			s.end = s.from
 			return im.record(tx, f, st, row, s, 0)
 		}
@@ -509,10 +509,14 @@ func (im *importer) copyRaw(archived string, src *os.File, s span, size int64, k
 func (im *importer) copySpan(tx *sql.Tx, f *os.File, row transcriptRow, s span) (string, int64, error) {
 	archBytes, c := copyStart(row, s)
 	if !im.copies(row, f.Name(), c) {
-		if s.restart && (archBytes != 0 || row.archived) { // a rewrite not copied: the copy no longer matches the file
-			archBytes = -1 // so the next import that copies sets it aside, not over (task 265)
+		// a rewrite, or bytes read past a copy, not copied: the copy no longer matches the file, so the next import that
+		// copies sets it aside and copies the file whole, not over or after a gap (tasks 265, 322); a file with no copy
+		// keeps 0: copyUnknown makes its first copy whole
+		kept := row.archBytes
+		if (s.restart || c.end > c.from) && (kept != 0 || row.archived) {
+			kept = -1
 		}
-		return "", archBytes, nil
+		return "", kept, nil
 	}
 	// a rewrite sets the old copy aside before a whole new line (SPEC I7)
 	archived, fresh, err := im.ownPlace(tx, row, im.dest(row, f.Name()))
@@ -530,8 +534,8 @@ func (im *importer) copySpan(tx *sql.Tx, f *os.File, row transcriptRow, s span) 
 // file copied from byte 0, read or not (SPEC I7a; advise trace-258-d).
 func copyStart(row transcriptRow, s span) (int64, span) {
 	archBytes := row.archBytes
-	if archBytes == 0 && row.archived {
-		archBytes = -1 // recorded with no length: the backfill found the copy missing (SPEC I7a)
+	if row.copyUnknown() {
+		archBytes = -1 // copied whole (SPEC I7a, task 322)
 	}
 	if archBytes < 0 {
 		return archBytes, span{from: 0, end: s.end, restart: true}
@@ -575,9 +579,10 @@ type transcriptRow struct {
 	otherRole           bool   // last read as the other role: parsed again from byte 0 (task 290)
 }
 
-// copyUnknown says the store does not know the length of the file's raw copy (SPEC I7a): -1, or 0 with a copy recorded.
+// copyUnknown says the store does not know the length of the file's raw copy (SPEC I7a): -1, or 0 with a copy recorded,
+// or 0 with none though the file was read (an import with no raw folder): a first copy is the whole file (task 322).
 func (row transcriptRow) copyUnknown() bool {
-	return row.archBytes < 0 || row.archBytes == 0 && row.archived
+	return row.archBytes < 0 || row.archBytes == 0 && (row.archived || row.from > 0)
 }
 
 // span is the part of a file one import reads: from the stored offset, or from 0 when the file was rewritten, to end.
