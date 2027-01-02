@@ -243,7 +243,7 @@ func ruleHook(in hookInput, role, host, dbPath string, checks bool, w io.Writer)
 		timed("tasks", func() string { return dueTasks(in, host, store).text() }),
 		timed("checks", func() string { return checksAfter(in, checks, store) }),
 		timed("net", func() string { return promptNet(in, store, beforeNet) }),
-		timed("recall", func() string { return decidedBefore(in, role, store) }),
+		timed("recall", func() string { return decidedBefore(in, role, host, store) }),
 		timed("card", func() string { return dueCard(in, role, host, store) }),
 		timed("back", func() string { return userBack(in, host, store) })}, func(s string) bool { return s == "" })
 	if len(parts) == 0 {
@@ -297,7 +297,7 @@ func promptSteps(in hookInput, role, host string, store *lazyStore) []promptStep
 		{"tasks", func() promptPart { r := dueTasks(in, host, store); return promptPart{text: r.text(), tasks: r} }},
 		{"checks", func() promptPart { return promptPart{text: checksAfter(in, false, store)} }},
 		{"net", func() promptPart { return promptPart{text: promptNet(in, store, pause)} }},
-		{"recall", func() promptPart { return promptPart{text: decidedBefore(in, role, store)} }},
+		{"recall", func() promptPart { return promptPart{text: decidedBefore(in, role, host, store)} }},
 		{"card", func() promptPart { return promptPart{text: dueCard(in, role, host, store)} }},
 		{"back", func() promptPart { return promptPart{text: userBack(in, host, store)} }},
 	}
@@ -508,14 +508,20 @@ const fireWindow = 5 * time.Minute
 // loopWakeup is the whole prompt Claude Code submits when a /loop wakes with nothing new.
 var loopWakeup = regexp.MustCompile(`^\s*\[\d+ prior /loop wakeups? found nothing actionable; loop is healthy\.\]\s*$`)
 
+// typedPrompt says the prompt is one the user typed in a session: not a subagent's, a hand-back, a task notice, the
+// alarm or a scheduled turn (SPEC A11b, D6a).
+func typedPrompt(in hookInput, host string) bool {
+	return in.Event == "UserPromptSubmit" && in.AgentID == "" && in.SessionID != "" && !notTyped.MatchString(in.Prompt) &&
+		!alarmText(in.Prompt) && !(host == "claude-code" && scheduledPrompt(in))
+}
+
 // userBack says the user is back when they type a prompt backAfter or more after their previous one in this session,
 // so a question still unanswered is asked again, whole, now and not at the end of other turns (SPEC A11b, TRACE #121).
 // The prompt being answered is not stored yet: the import runs at each Stop.
 // A scheduled prompt (cron, /loop) is not the user either: Claude Code writes its row, turnOrigin "scheduled", before
 // the hook runs.
 func userBack(in hookInput, host string, store *lazyStore) string {
-	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" || notTyped.MatchString(in.Prompt) ||
-		alarmText(in.Prompt) || host == "claude-code" && scheduledPrompt(in) {
+	if !typedPrompt(in, host) {
 		return ""
 	}
 	if _, err := os.Stat(store.path); err != nil {

@@ -2043,10 +2043,16 @@ The agent, which understands what the user meant, records each rule or decision 
   - those messages, verbatim and clipped.
 
   UserPromptSubmit is installed by default for this, not only with `reinject`. A subagent never gets the net.
-- **D6a. What was decided about this, at the prompt.** When the user's message shares at least 2 words with a record in
+- **D6a. What was decided about this, at the prompt.** Only at a message the user typed, as A11b tells one (not a
+  subagent's, a hand-back, a task notice, the alarm or a scheduled turn), and only when it has 3 words or more to
+  match on: a short answer ("mandalo") brought records about other things, and 94% of the blocks went to messages the
+  user did not type (task 104's measure; task 326, tests
+  `TestDecidedBeforeOnlyAtTypedMessages`, `TestPromptWordsWhose`). When the user's message shares at least 2 words with a record in
   force and in scope (D4), of any age, its quote and reading together, the prompt hook adds up to 3 of them, those
   sharing most words first, under "What <user> set before about this (recorded; check it before you answer):", in the
-  block's line. A word here is 4 letters or more, lowercased, accents folded, not a common word of Spanish or English.
+  block's line. A word here is a distinct run of 4 letters or digits or more, mixed or not ("2027" and "v2x9" are
+  words), lowercased, accents folded, not a common word of Spanish or English; a year can so fill the 3 words, and
+  whether numbers should count is task 327 (advise trace-326a).
   Each comes once between compactions, as at the action (D11), and the two share that count. Why: the card shows
   only the newest records, and the agent did not search before proposing what #15 and #41 had settled (D1c). Test:
   `TestDecidedBeforeAtThePrompt`.

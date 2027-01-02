@@ -41,16 +41,19 @@ func TestRulesAboutNoStore(t *testing.T) {
 	}
 }
 
-// SPEC D6a: only a session's own prompt of 2 words or more is matched.
+// SPEC D6a: only a session's own typed prompt of 3 words or more is matched (task 326).
 func TestPromptWordsWhose(t *testing.T) {
-	in := hookInput{Event: "UserPromptSubmit", SessionID: "s1", Prompt: "publicar release"}
-	if got := promptWords(in); len(got) != 2 {
-		t.Errorf("two words: %v", got)
+	in := hookInput{Event: "UserPromptSubmit", SessionID: "s1", Prompt: "publicar release firmada"}
+	if got := promptWords(in, "codex"); len(got) != 3 {
+		t.Errorf("three words: %v", got)
 	}
-	sub, none, other := in, in, in
-	sub.AgentID, none.SessionID, other.Event = "a1", "", "Stop"
-	for name, in := range map[string]hookInput{"subagent": sub, "no session": none, "other event": other} {
-		if got := promptWords(in); got != nil {
+	if got := promptWords(hookInput{Event: "UserPromptSubmit", SessionID: "s1", Prompt: "publicar release 2027"}, "codex"); len(got) != 3 {
+		t.Errorf("a year is a word, as in matching (task 327): %v", got)
+	}
+	sub, none, other, two := in, in, in, in
+	sub.AgentID, none.SessionID, other.Event, two.Prompt = "a1", "", "Stop", "publicar release"
+	for name, in := range map[string]hookInput{"subagent": sub, "no session": none, "other event": other, "two words": two} {
+		if got := promptWords(in, "codex"); got != nil {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
@@ -62,10 +65,10 @@ func TestDecidedBeforeAtMostThree(t *testing.T) {
 	cfg.Checks, cfg.Reinject, cfg.Roles = nil, nil, nil
 	root := ruleRoot(t)
 	for _, q := range []string{"dale", "depende de git", "trabajamos TDD y", "acá en más"} {
-		tkTrace(t, root, "rule", "add", "-quote", q, "-text", "publicar el release")
+		tkTrace(t, root, "rule", "add", "-quote", q, "-text", "publicar el release firmado")
 	}
 	var w bytes.Buffer
-	in := hookInput{Event: "UserPromptSubmit", SessionID: "s1", Prompt: "publicar el release"}
+	in := hookInput{Event: "UserPromptSubmit", SessionID: "s1", Prompt: "publicar el release firmado"}
 	if err := ruleHook(in, "r", "claude-code", filepath.Join(root, "trace", "trace.db"), true, &w); err != nil {
 		t.Fatal(err)
 	}

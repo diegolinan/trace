@@ -7,10 +7,10 @@ import (
 	"unicode"
 )
 
-// decidedBefore is, at a prompt, up to 3 records in force and in scope that share at least 2 words with what the user
-// typed, those sharing most first, each once between compactions (SPEC D6a). Never for a subagent.
-func decidedBefore(in hookInput, role string, store *lazyStore) string {
-	said := promptWords(in)
+// decidedBefore is, at a prompt the user typed, up to 3 records in force and in scope that share at least 2 words with
+// it, those sharing most first, each once between compactions (SPEC D6a).
+func decidedBefore(in hookInput, role, host string, store *lazyStore) string {
+	said := promptWords(in, host)
 	if said == nil {
 		return ""
 	}
@@ -35,12 +35,13 @@ func decidedBefore(in hookInput, role string, store *lazyStore) string {
 	return fmt.Sprintf("What %s set before about this (recorded; check it before you answer):\n%s", userName(), strings.Join(lines, "\n"))
 }
 
-// promptWords are the words of a session's prompt (never a subagent's), nil when it has fewer than 2 to match on.
-func promptWords(in hookInput) map[string]bool {
-	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.SessionID == "" {
+// promptWords are the words of a prompt the user typed, nil when it has fewer than 3 to match on: a short answer
+// ("mandalo") brings records about other things (task 326).
+func promptWords(in hookInput, host string) map[string]bool {
+	if !typedPrompt(in, host) {
 		return nil
 	}
-	if said := recallWords(in.Prompt); len(said) >= 2 {
+	if said := recallWords(in.Prompt); len(said) >= 3 {
 		return said
 	}
 	return nil
@@ -64,7 +65,8 @@ func recallHits(recs []ruleRecord, said map[string]bool) []ruleRecord {
 	return hits
 }
 
-// recallWords are the words of text that can tie a message to a record: 4 letters or more, lowercased, accents
+// recallWords are the words of text that can tie a message to a record: distinct runs of 4 letters or digits or more
+// (a year counts, task 327), lowercased, accents
 // folded, not a common word.
 func recallWords(text string) map[string]bool {
 	out := map[string]bool{}

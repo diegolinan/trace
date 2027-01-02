@@ -57,14 +57,46 @@ func TestDecidedBeforeAtThePrompt(t *testing.T) {
 	if got := prompt("dale"); strings.Contains(got, "set before about this") {
 		t.Errorf("no shared words: %q", got)
 	}
-	if got := prompt("TRACE, nada más"); strings.Contains(got, "set before about this") {
+	if got := prompt("TRACE servidor remoto"); strings.Contains(got, "set before about this") { // 3 words, 1 shared (review d2367b8890ee4dd7)
 		t.Errorf("one shared word: %q", got)
 	}
 	got := prompt("el Código de Trace lo escribimos sin tests")
 	if !strings.Contains(got, "set before about this") || !strings.Contains(got, "#1 rule") || strings.Contains(got, "#2 ") {
 		t.Errorf("two shared words: %q", got)
 	}
-	if got := prompt("el código de TRACE otra vez"); strings.Contains(got, "#1 rule") {
+	if got := prompt("el Código de Trace lo escribimos sin tests"); strings.Contains(got, "#1 rule") { // the same words again
 		t.Errorf("shown twice: %q", got)
+	}
+}
+
+
+// Task 326: records come only at a message the user typed (the test "the user is back" uses: no hand-back, task
+// notice, alarm or scheduled turn) with 3 words or more to match on.
+func TestDecidedBeforeOnlyAtTypedMessages(t *testing.T) {
+	smKeepCfg(t)
+	cfg.Checks, cfg.Reinject, cfg.Roles = nil, nil, nil
+	root := ruleRoot(t)
+	tkTrace(t, root, "rule", "add", "-quote", "trabajamos TDD y SDD", "-text", "cómo se escribe el código de TRACE")
+	dbPath := filepath.Join(root, "trace", "trace.db")
+	shown := func(text string) bool {
+		t.Helper()
+		var w bytes.Buffer
+		in := hookInput{Event: "UserPromptSubmit", SessionID: "s-" + text, Prompt: text} // each its own session: shown once each
+		if err := ruleHook(in, "r", "claude-code", dbPath, true, &w); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(w.String(), "set before about this")
+	}
+	for _, text := range []string{
+		"<task-notification>trabajamos el código de TRACE</task-notification>",
+		"<cross-session-message from=\"x\">trabajamos el código de TRACE</cross-session-message>",
+		"el código de TRACE",
+	} {
+		if shown(text) {
+			t.Errorf("records at %q", text)
+		}
+	}
+	if !shown("trabajamos el código de TRACE") {
+		t.Error("no records at a typed message of 3 words")
 	}
 }
