@@ -13,10 +13,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +38,9 @@ type importer struct {
 	raw        *os.Root            // archiveDir opened once, at the first copy (task 237); closeRaw closes it
 	restore    bool                // trace restore: the prompt log's set-aside copies are read too (SPEC R1)
 	logs       []os.FileInfo       // this import's prompt logs, so the walk never reads one as a transcript
+	codexHome  string              // this import's Codex folder: a rollout in it is the Codex reader's, the walk leaves it
+	rollouts   map[string]bool     // the rollouts the Codex walk listed
+	late       []string            // rollouts the transcript walk found that the Codex walk had not listed: read by it too
 	projects   string              // the transcripts folder walked, as the kernel names it: copies keep its layout
 	defaultLog string              // the default prompt log, ~/.claude/history.jsonl or CLAUDE_CONFIG_DIR's (task 289)
 }
@@ -344,7 +349,9 @@ func linkBelow(root, dst string) error {
 // sessionFor names the session a transcript file belongs to and its role.
 // rawCopy matches a transcript's raw copy (archive): <session>.jsonl.gz, or a copy set aside when the transcript was
 // rewritten, <session>.jsonl.replaced-<UTC time>.gz. `trace restore` reads them as transcripts.
-var rawCopy = regexp.MustCompile(`\.jsonl(\.replaced-\d{8}T\d{6}(-\d+)?)?\.gz$`)
+// A copy of its own (ownPlace, task 262) is <session>.jsonl.alias-<n>.gz (advise trace-262e). Backup tells a copy set
+// aside by asideName, which prompt logs' copies match too.
+var rawCopy = regexp.MustCompile(`\.jsonl(?:\.alias-\d+)?(?:\.replaced-\d{8}T\d{6}(?:-\d+)?)?\.gz$`)
 
 func sessionFor(path string) (id, role, parent, excluded string) {
 	base := rawCopy.ReplaceAllString(filepath.Base(path), ".jsonl")
@@ -362,22 +369,30 @@ func sessionFor(path string) (id, role, parent, excluded string) {
 	return base, folderRole(project), "", excludedFor(project)
 }
 
-func (im *importer) importFile(path, host string) error {
-	// A transcript is looked at, not followed: a link there would store another file under its name (task 293). The
-	// prompt log is followed, as a dotfile manager may link it.
+// lookedAt is the file importFile may read. A transcript is looked at, not followed: a link there would store another
+// file under its name (task 293). The prompt log is followed, as a dotfile manager may link it.
+func lookedAt(path, host string) (os.FileInfo, error) {
 	stat := os.Stat
 	if host == "claude-code" {
 		stat = os.Lstat
 	}
 	st, err := stat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s: %w; not read", path, errLink)
+		return nil, fmt.Errorf("%s: %w; not read", path, errLink)
 	}
 	if !st.Mode().IsRegular() { // a FIFO would block on open (review 9297eead7914ac79)
-		return fmt.Errorf("%s is not a plain file; not read", path)
+		return nil, fmt.Errorf("%s is not a plain file; not read", path)
+	}
+	return st, nil
+}
+
+func (im *importer) importFile(path, host string) error {
+	st, err := lookedAt(path, host)
+	if err != nil {
+		return err
 	}
 	// Everything from reading the offset to storing the new one happens in one IMMEDIATE transaction (the
 	// driver's default since v0.37.0), so two importers cannot both read the same bytes (concurrency hunt).
@@ -395,18 +410,36 @@ func (im *importer) importFile(path, host string) error {
 	} else if displaced {
 		// committed before a byte is written, then read again: a crash in between leaves every file concerned to start
 		// its copy over, never one appending to a copy another wrote (review 50aea4e3766088aa)
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		return im.importFile(path, host)
+		return im.again(tx.Commit(), path, host)
 	}
 	if im.moved(row, path) {
 		row.archBytes = -1 // copyUnknown: copied again whole, even with nothing new (SPEC I7a)
 	}
-	if err := im.readNew(tx, host, path, st, row); err != nil {
+	added, unmapped := im.added, maps.Clone(im.unmapped)
+	if err := im.readNew(tx, host, path, st, row); errors.Is(err, errLongerCopy) {
+		tx.Rollback()
+		im.added, im.unmapped = added, unmapped // the read rolled back counts nothing (review 13ed15c7dcc4dc48)
+		return im.startOver(path, host)
+	} else if err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// startOver reads path again after a copy longer than recorded was found: its length marked unknown and committed
+// before it is set aside, so a crash in between leaves it to start whole, never a length recorded with no copy (review
+// c34a2cf6e16a2ae5, advise trace-262t).
+func (im *importer) startOver(path, host string) error {
+	_, err := im.db.Exec("update source_file set archive_bytes = -1 where path = ?", path)
+	return im.again(err, path, host)
+}
+
+// again reads path again, in a transaction of its own, once the step that made it necessary went through (err nil).
+func (im *importer) again(err error, path, host string) error {
+	if err != nil {
+		return err
+	}
+	return im.importFile(path, host)
 }
 
 // readNew reads what the file holds past the stored offset (all of it when it was rewritten), then copies those bytes
@@ -471,28 +504,57 @@ func (im *importer) copyRaw(archived string, src *os.File, s span, size int64, k
 	return archiveFrom(raw, rel, src, s, size, keep)
 }
 
-// record copies the span just read to the raw folder and stores how far the file has been read.
-func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcriptRow, s span, bad int) error {
-	archived, archBytes, c := "", row.archBytes, s
+// copySpan copies the span just read to the row's raw copy and returns where the copy is and its length ("" when
+// nothing was copied).
+func (im *importer) copySpan(tx *sql.Tx, f *os.File, row transcriptRow, s span) (string, int64, error) {
+	archBytes, c := copyStart(row, s)
+	if !im.copies(row, f.Name(), c) {
+		if s.restart && (archBytes != 0 || row.archived) { // a rewrite not copied: the copy no longer matches the file
+			archBytes = -1 // so the next import that copies sets it aside, not over (task 265)
+		}
+		return "", archBytes, nil
+	}
+	// a rewrite sets the old copy aside before a whole new line (SPEC I7)
+	archived, fresh, err := im.ownPlace(tx, row, im.dest(row, f.Name()))
+	if err != nil {
+		return "", 0, err
+	}
+	if fresh { // a place of its own: the file copied there whole
+		c, archBytes = span{from: 0, end: s.end, restart: true}, 0
+	}
+	archBytes, err = im.copyRaw(archived, f, c, archBytes, im.keepLine(row.host))
+	return archived, archBytes, err
+}
+
+// copyStart is the copy's recorded length and the span to copy: a copy of unknown length is set aside whole, then the
+// file copied from byte 0, read or not (SPEC I7a; advise trace-258-d).
+func copyStart(row transcriptRow, s span) (int64, span) {
+	archBytes := row.archBytes
 	if archBytes == 0 && row.archived {
 		archBytes = -1 // recorded with no length: the backfill found the copy missing (SPEC I7a)
 	}
-	if archBytes < 0 { // set aside whole, then the file copied from byte 0, read or not (SPEC I7a; advise trace-258-d)
-		c = span{from: 0, end: s.end, restart: true}
+	if archBytes < 0 {
+		return archBytes, span{from: 0, end: s.end, restart: true}
 	}
-	if (c.end > c.from || c.restart) && im.archiveDir != "" && !im.unfiltered(row.host, f.Name()) { // a rewrite sets the old copy aside before a whole new line (SPEC I7)
-		archived = archivePath(im.archiveDir, im.projects, f.Name(), row.host == "prompt-log", row.canonical)
-		var err error
-		if archBytes, err = im.copyRaw(archived, f, c, archBytes, im.keepLine(row.host)); err != nil {
-			return err
-		}
-	} else if s.restart && (archBytes != 0 || row.archived) { // a rewrite not copied: the copy no longer matches the file
-		archBytes = -1 // so the next import that copies sets it aside, not over (task 265)
+	return archBytes, s
+}
+
+// copies says c is copied: it holds bytes or starts the copy over, and the file has a raw copy.
+func (im *importer) copies(row transcriptRow, path string, c span) bool {
+	return (c.end > c.from || c.restart) && im.archiveDir != "" && !im.unfiltered(row.host, path)
+}
+
+// record copies the span just read to the raw folder and stores how far the file has been read.
+func (im *importer) record(tx *sql.Tx, f *os.File, st os.FileInfo, row transcriptRow, s span, bad int) error {
+	archived, archBytes, err := im.copySpan(tx, f, row, s)
+	if err != nil {
+		return err
 	}
 	// a read from the start counts the file's broken lines anew, not on top of the last count (review 96faaf38030ae460);
 	// a prompt log counts none, so a read as one leaves the count, unless a rewrite replaced the lines it counted
-	// (reviews eba6b0e4a9a7b6e0, trace-c00dc88c80bd-15942ce15c09)
-	_, err := tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = case when ? = 'prompt-log' then case when ? then 0 else bad_lines end when ? = 0 then ? else bad_lines + ? end, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null, read_as = ? where id = ?",
+	// (reviews eba6b0e4a9a7b6e0, trace-c00dc88c80bd-15942ce15c09); read, it keeps no scope mark the Codex reader left
+	// on its row (review b271325760b7554e)
+	_, err = tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, tail_sha = ?, bad_lines = case when ? = 'prompt-log' then case when ? then 0 else bad_lines end when ? = 0 then ? else bad_lines + ? end, archived_as = coalesce(nullif(?, ''), archived_as), archive_bytes = ?, last_error = null, skipped = null, read_as = ? where id = ?",
 		st.Size(), st.ModTime().UTC().Format(time.RFC3339), s.end, tailHash(f, s.end), row.host, s.restart, s.from, bad, bad, archived, archBytes, row.host, row.id)
 	if err == nil && row.canonical && row.defaultLog && archived != "" && s.end > 0 {
 		// pinned with what it copied, also when its first line was finished after place looked (review 2495248f7a129255)
@@ -538,6 +600,9 @@ func (row transcriptRow) start(f *os.File, size int64, gz bool) (span, bool) {
 func loadTranscriptRow(tx *sql.Tx, host, path string) (transcriptRow, error) {
 	var row transcriptRow
 	if _, err := tx.Exec("insert or ignore into source_file(host, path) values (?, ?)", host, path); err != nil {
+		return row, err
+	}
+	if err := reviveSpelling(tx, path); err != nil {
 		return row, err
 	}
 	var archivedAs sql.NullString
@@ -642,7 +707,7 @@ func hasBytes(path string) bool {
 
 // holders is the files other than id recorded at the canonical place, and whether one of them is pinned.
 func (im *importer) holders(tx *sql.Tx, id int64) (ids []int64, pinned bool, err error) {
-	rows, err := tx.Query("select id, archived_as, default_log from source_file where id != ? and archived_as is not null", id)
+	rows, err := tx.Query("select id, archived_as, default_log from source_file where id != ? and archived_as is not null and "+holdsCopy, id)
 	if err != nil {
 		return nil, false, err
 	}
@@ -691,19 +756,189 @@ func (im *importer) moved(row transcriptRow, path string) bool {
 	if im.archiveDir == "" || im.unfiltered(row.host, path) {
 		return false
 	}
-	log := row.host == "prompt-log"
 	if row.archived { // its place inside raw/: a home moved or restored elsewhere records another raw folder
-		rel, err := filepath.Rel(im.archiveDir, archivePath(im.archiveDir, im.projects, path, log, row.canonical))
-		// inside this raw folder the place must be the same exactly; only a copy recorded under another raw folder
-		// (moved, restored) is matched by its end (review ac05bbd0c11ae931)
-		if was, werr := filepath.Rel(im.archiveDir, row.archivedAs); werr == nil && !upward(was) {
-			return err == nil && was != rel
-		}
-		return err == nil && !strings.HasSuffix("/"+filepath.ToSlash(row.archivedAs), "/"+filepath.ToSlash(rel))
+		return !im.samePlace(row.archivedAs, im.dest(row, path))
 	}
 	// any prompt log read but never copied (an import without a raw folder, or before 264) is copied whole: its earlier
 	// prompts would be missing from restore otherwise (review 48ead7cd08dda6b2)
-	return log && row.from > 0
+	return row.host == "prompt-log" && row.from > 0
+}
+
+// samePlace says a recorded copy (or folder) is place inside this raw folder: exactly, or, recorded under another raw
+// folder (moved, restored), by its end (review ac05bbd0c11ae931). A place outside the raw folder is taken as the same.
+// Where names fold case, in any ASCII case (review 7103f87294f01911).
+func (im *importer) samePlace(recorded, place string) bool {
+	rel, err := filepath.Rel(im.archiveDir, place)
+	if err != nil {
+		return true
+	}
+	if was, werr := filepath.Rel(im.archiveDir, recorded); werr == nil && !upward(was) {
+		return foldName(filepath.ToSlash(was)) == foldName(filepath.ToSlash(rel))
+	}
+	return strings.HasSuffix(foldName("/"+filepath.ToSlash(recorded)), foldName("/"+filepath.ToSlash(rel)))
+}
+
+var (
+	aliasCopy  = regexp.MustCompile(`(\.alias-\d+)?\.gz$`)               // a copy's own place: <place>.alias-<n>.gz (ownPlace)
+	hashedCopy = regexp.MustCompile(`^[0-9a-f]{16}(\.alias-\d+)?\.gz$`) // a prompt log's copy by another name (archivePath)
+)
+
+// dest is where row's copy goes (task 262, advise trace-262c..e): the place archivePath gives path, or the place of its
+// own a row recorded and keeps: an alias of that place (ownPlace), or a prompt log's hashed place, whose hash may be
+// of a spelling older than the path now resolved, so the path's new name starts no second copy.
+func (im *importer) dest(row transcriptRow, path string) string {
+	log := row.host == "prompt-log"
+	place := archivePath(im.archiveDir, im.projects, path, log, row.canonical)
+	if !row.archived {
+		return place
+	}
+	kept, dir := filepath.Base(row.archivedAs), filepath.Dir(place)
+	if log && !row.canonical && hashedCopy.MatchString(kept) && filepath.Base(filepath.Dir(row.archivedAs)) == promptLogsDir {
+		return filepath.Join(dir, kept)
+	}
+	if aliasCopy.ReplaceAllString(kept, "") == aliasCopy.ReplaceAllString(filepath.Base(place), "") && im.samePlace(filepath.Dir(row.archivedAs), dir) {
+		return filepath.Join(dir, kept)
+	}
+	return place
+}
+
+// ownPlace is where row's copy is written (invariant O1, task 262, advise trace-262c..e): one copy, one owner, so no
+// row ever cuts to its length bytes another appended. The place dest gives, unless another row not skipped records it;
+// then the first alias of it no row records, skipped ones included, and no file holds (O2): fresh says the file is
+// copied there whole. The canonical prompt log's place is place()'s to give.
+func (im *importer) ownPlace(tx *sql.Tx, row transcriptRow, place string) (string, bool, error) {
+	if row.canonical {
+		return place, false, nil
+	}
+	if held, err := im.recorded(tx, row.id, place, true); err != nil || !held {
+		return place, false, err
+	}
+	if err := im.unknownLength(tx, row.id, place); err != nil {
+		return "", false, err
+	}
+	alias, err := im.freeAlias(tx, row.id, place)
+	return alias, err == nil, err
+}
+
+// unknownLength marks the rows left on a copy another row leaves (an older build's bug) whose recorded length is not
+// the copy's: an append cuts a copy to its writer's length, so each sets it aside whole at its next write instead
+// (archive_bytes -1, SPEC I7a; review 810b1ec2dd488d57). A copy whose size cannot be read marks them all.
+func (im *importer) unknownLength(tx *sql.Tx, self int64, place string) error {
+	owners, err := im.owners(tx, self, place, true)
+	if err != nil {
+		return err
+	}
+	size := int64(-1)
+	if raw, err := im.rawRoot(); err == nil {
+		if rel, err := rawRel(im.archiveDir, place); err == nil {
+			if st, err := raw.Lstat(rel); err == nil {
+				size = st.Size()
+			}
+		}
+	}
+	for _, o := range owners {
+		if o.length == size {
+			continue
+		}
+		if _, err := tx.Exec("update source_file set archive_bytes = -1 where id = ?", o.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// freeAlias is the first <place>.alias-<n>.gz no row but self records, skipped ones included, and no file holds (O2).
+func (im *importer) freeAlias(tx *sql.Tx, self int64, place string) (string, error) {
+	raw, err := im.rawRoot()
+	if err != nil {
+		return "", err
+	}
+	stem := aliasCopy.ReplaceAllString(place, "")
+	for n := 1; ; n++ {
+		alias := fmt.Sprintf("%s.alias-%d.gz", stem, n)
+		if free, err := im.aliasFree(tx, raw, self, alias); err != nil || free {
+			return alias, err
+		}
+	}
+}
+
+// aliasFree says no row but self records alias and no file holds it.
+func (im *importer) aliasFree(tx *sql.Tx, raw *os.Root, self int64, alias string) (bool, error) {
+	if held, err := im.recorded(tx, self, alias, false); err != nil || held {
+		return false, err
+	}
+	rel, err := rawRel(im.archiveDir, alias)
+	if err != nil {
+		return false, err
+	}
+	_, err = raw.Lstat(rel)
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	return false, err
+}
+
+// recorded says a row other than self records place as its copy; live counts only the rows not skipped.
+func (im *importer) recorded(tx *sql.Tx, self int64, place string, live bool) (bool, error) {
+	owners, err := im.owners(tx, self, place, live)
+	return len(owners) > 0, err
+}
+
+// copyOwner is a row recording a copy, and the length it recorded.
+type copyOwner struct{ id, length int64 }
+
+// owners are the rows but self whose copy is place. Found by the copy's file name through the index (ownersQuery), as
+// it runs at every copy written, then told by samePlace, the one rule of what a place is: a copy inside this raw
+// folder exactly, one recorded under another raw folder by its end (review b3961f346937d160).
+func (im *importer) owners(tx *sql.Tx, self int64, place string, live bool) ([]copyOwner, error) {
+	rows, err := tx.Query(ownersQuery(live), foldName(filepath.Base(place)), self)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []copyOwner
+	for rows.Next() {
+		var o copyOwner
+		var at string
+		if err := rows.Scan(&o.id, &at, &o.length); err != nil {
+			return nil, err
+		}
+		if im.samePlace(at, place) {
+			out = append(out, o)
+		}
+	}
+	return out, rows.Err()
+}
+
+// ownersQuery lists the rows but one whose copy has a file name: through the index source_file_copy, or its folded
+// twin where names fold case; live, only rows not skipped.
+func ownersQuery(live bool) string {
+	name := copyFileName
+	if foldsCase {
+		name = "lower(" + name + ")"
+	}
+	q := "select id, archived_as, coalesce(archive_bytes, 0) from source_file where " + name + " = ? and id <> ?"
+	if live {
+		q += " and " + holdsCopy
+	}
+	return q
+}
+
+// foldsCase says this system's file names ignore case: acme and ACME are one copy (review 7103f87294f01911). ASCII only,
+// as SQLite's lower() folds; a name differing in another letter's case alone is a limit (SPEC I7d).
+var foldsCase = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+
+// foldName is a name as this system compares it: ASCII case folded where names fold case.
+func foldName(s string) string {
+	if !foldsCase {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // rewritten says the file must be read again from its start. Claude Code rewrites transcripts in place (compaction
@@ -1283,31 +1518,42 @@ func putAnchors(tx *sql.Tx, id int64, text, kind, toolName, speaker string) erro
 // last committed import, so a member left half-written by a killed run is dropped instead of breaking every
 // later read. dst is relative to the raw folder raw, through which every write goes (task 237); it returns the
 // copy's new length.
+// appendFrom is the length of dst a write of s appends at, dst set aside whole first when the write starts it over.
+// A rewrite's copy, one of unknown length (-1, SPEC I7a: neither cut nor appended to, so its history stays, also from
+// byte 0, advise trace-258-c) and a copy found where a new one starts from nothing (another row's, task 265) are set
+// aside whole, once (advise trace-258-f), and a new one started. So is a copy longer than recorded: what lies past the
+// length is another writer's or a write whose record was lost, and a recorded length never deletes bytes a copy holds
+// (advise trace-262i); a torn member there is kept too, restore reads up to it. appendMember tells it on the copy it
+// opened (errLongerCopy).
+func appendFrom(raw *os.Root, dst string, s span, size int64) (int64, error) {
+	if s.restart || size <= 0 {
+		return 0, keepReplaced(raw, dst)
+	}
+	if s.from != 0 {
+		return size, nil
+	}
+	// read from byte 0 again: a copy holding no line (a rewrite caught mid-line) starts over; one holding lines (an
+	// import before task 265 recorded a rewrite without copying) is set aside first
+	n, ok, err := gzipOpens(raw, dst)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	if err == nil && (n > 0 || !ok) {
+		return 0, keepReplaced(raw, dst)
+	}
+	return 0, nil
+}
+
 func archiveFrom(raw *os.Root, dst string, src io.ReaderAt, s span, size int64, keep func([]byte) []byte) (int64, error) {
 	if err := raw.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return 0, err
 	}
-	// A rewrite's copy, one of unknown length (-1, SPEC I7a: neither cut nor appended to, so its history stays, also
-	// from byte 0, advise trace-258-c) and a copy found where a new one starts from nothing (another row's, task 265)
-	// are set aside whole, once (advise trace-258-f), and a new one started.
-	if s.restart || size <= 0 {
-		if err := keepReplaced(raw, dst); err != nil {
-			return 0, err
-		}
-		size = 0
-	} else if s.from == 0 { // read from byte 0 again: a copy holding no line (a rewrite caught mid-line) starts over;
-		// one holding lines (an import before task 265 recorded a rewrite without copying) is set aside first
-		if n, ok, err := gzipOpens(raw, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return 0, err
-		} else if err == nil && (n > 0 || !ok) {
-			if err := keepReplaced(raw, dst); err != nil {
-				return 0, err
-			}
-		}
-		size = 0
+	size, err := appendFrom(raw, dst, s, size)
+	if err != nil {
+		return 0, err
 	}
 	beforeRawWrite(dst)
-	return appendMember(raw, dst, src, s.from, s.end, size, keep)
+	return appendMember(raw, dst, src, s.from, s.end, size, keep) // errLongerCopy: importFile starts it over
 }
 
 // archivePath is where path's raw copy goes: the same place under archiveDir as under the projects folder, a
@@ -1413,6 +1659,9 @@ func gzipOpens(raw *os.Root, dst string) (int64, bool, error) {
 // appendMember cuts dst (relative to the raw folder raw) back to size, then appends path's bytes from from to end as
 // one gzip member, and returns the copy's new length. The copy opens through openLeaf: never a link, a hard link or a
 // FIFO, and checked before it is cut (task 237).
+// errLongerCopy says a copy holds more than its row recorded: appendMember never cuts it back (advise trace-262i).
+var errLongerCopy = errors.New("longer than recorded")
+
 func appendMember(raw *os.Root, dst string, src io.ReaderAt, from, end, size int64, keep func([]byte) []byte) (int64, error) {
 	if size == 0 { // a new copy: whole or not at all, and nothing removed on a failure (review df4359e7)
 		return newMember(raw, dst, src, from, end, keep)
@@ -1428,6 +1677,9 @@ func appendMember(raw *os.Root, dst string, src io.ReaderAt, from, end, size int
 	} else if st.Size() < size {
 		out.Close()
 		return 0, fmt.Errorf("%s is %d bytes, shorter than the %d recorded; not appended to", dst, st.Size(), size)
+	} else if st.Size() > size { // checked on the copy opened, so no byte added since an earlier look is cut (review a82325cf9710283c)
+		out.Close()
+		return 0, fmt.Errorf("%s is %d bytes, %w %d", dst, st.Size(), errLongerCopy, size)
 	}
 	n, err := writeMember(out, src, from, end, size, keep)
 	if err != nil {

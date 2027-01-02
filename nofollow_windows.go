@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -97,9 +98,39 @@ func finalPath(p string) (string, error) {
 	if err != nil || int(n) > len(buf) {
 		return "", &os.PathError{Op: "resolve", Path: p, Err: err}
 	}
-	r := windows.UTF16ToString(buf[:n])
-	if strings.HasPrefix(r, `\\?\UNC\`) {
-		return `\\` + r[len(`\\?\UNC\`):], nil
+	return plainWhereSame(windows.UTF16ToString(buf[:n])), nil
+}
+
+// plainWhereSame is p without the extended prefix, one spelling however the path was given; extended only where Win32
+// would read another name without the prefix (a trailing dot or space, a device name), whatever led there (reviews
+// trace-d4bd9fcb4c10-8ab5ce9c3880, 2a3a8e39f18a2129).
+func plainWhereSame(p string) string {
+	plain := strings.TrimPrefix(p, `\\?\`)
+	if strings.HasPrefix(p, `\\?\UNC\`) {
+		plain = `\\` + p[len(`\\?\UNC\`):]
 	}
-	return strings.TrimPrefix(r, `\\?\`), nil
+	if full, err := syscall.FullPath(plain); err != nil || full != plain {
+		return p
+	}
+	return plain
+}
+
+// win32Form is a plain path as Win32 reads it: a trailing dot or space dropped (GetFullPathName); p if it cannot say.
+func win32Form(p string) string {
+	if full, err := syscall.FullPath(p); err == nil {
+		return full
+	}
+	return p
+}
+
+// walkForm is the form a folder is walked in: extended, so a name below it only the prefix can spell (project. beside
+// project) is reached as itself (advise trace-262aa). A relative or already extended path is left as it is.
+func walkForm(p string) string {
+	switch {
+	case strings.HasPrefix(p, `\\?\`) || !filepath.IsAbs(p):
+		return p
+	case strings.HasPrefix(p, `\\`):
+		return `\\?\UNC\` + p[2:]
+	}
+	return `\\?\` + p
 }

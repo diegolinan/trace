@@ -1794,14 +1794,12 @@ func listedInfo(p string, e fs.DirEntry, raw bool) (fs.FileInfo, error) {
 	return info, nil
 }
 
-// sendOrder is the order files are sent in: a transcript's set-aside copy (told by its file name, as rawCopy names it)
-// before the live one that replaced it, so a run failing between the two never leaves the destination without the old
-// transcript (advise trace-250-r8; codex-review after 53e6e0039); then by path.
+// sendOrder is the order files are sent in: a set-aside copy (told by its file name, asideName: a transcript's, a
+// prompt log's at its hashed place or an alias, review 028e003700f88083) before the live one that replaced it, so a
+// run failing between the two never leaves the destination without the old copy (advise trace-250-r8; codex-review
+// after 53e6e0039); then by path.
 func sendOrder(list map[string]listed) []string {
-	setAside := func(rel string) bool {
-		m := rawCopy.FindStringSubmatch(path.Base(rel))
-		return m != nil && m[1] != ""
-	}
+	setAside := func(rel string) bool { return asideName.MatchString(path.Base(rel)) }
 	return slices.SortedFunc(maps.Keys(list), func(a, b string) int {
 		if ra, rb := setAside(a), setAside(b); ra != rb {
 			if ra {

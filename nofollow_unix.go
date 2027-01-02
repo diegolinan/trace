@@ -100,3 +100,8 @@ func openNoLink(path string) (*os.File, error) {
 
 // finalPath is the folder p as the kernel reaches it, every link resolved.
 func finalPath(p string) (string, error) { return filepath.EvalSymlinks(p) }
+
+// walkForm, plainWhereSame and win32Form change nothing here: no path has a form only a prefix can spell.
+func walkForm(p string) string       { return p }
+func plainWhereSame(p string) string { return p }
+func win32Form(p string) string      { return p }

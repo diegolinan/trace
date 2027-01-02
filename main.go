@@ -921,28 +921,22 @@ var reportedImport = map[string]bool{"manual": true, "restore": true, "install":
 
 func runImport(db *sql.DB, projects, history, codex, archive, scope, trigger string) error {
 	projects, history, codex, archive = cleanPath(projects), cleanPath(history), cleanPath(codex), cleanPath(archive)
-	var rootErrs []string
-	for _, r := range []*string{&projects, &codex} { // walked by lexical joins: resolved first (task 263)
-		k, err := kernelRoot(*r)
-		if err != nil {
-			rootErrs = append(rootErrs, shown(err))
-		}
-		*r = k
-	}
+	restore := trigger == "restore" && archive == "" // restore copies nothing; -trigger restore on an import that copies is no restore (advise trace-258-f)
+	rootErrs := nameSources(db, archive, restore, &projects, &codex, &history)
 	start := time.Now().UTC().Format(time.RFC3339)
 	res, err := db.Exec("insert into ingest_run(started_at, trigger) values (?, ?)", start, trigger)
 	if err != nil {
 		return err
 	}
 	runID, _ := res.LastInsertId()
-	// restore copies nothing; -trigger restore on an import that copies is no restore (advise trace-258-f)
-	im := &importer{db: db, archiveDir: archive, scope: scope, restore: trigger == "restore" && archive == "", touched: map[string]struct{}{}, unmapped: map[string]int{},
+	im := &importer{db: db, archiveDir: archive, scope: scope, restore: restore, touched: map[string]struct{}{}, unmapped: map[string]int{},
 		beats: newStamper(activeHome, time.Now()), projects: projects, defaultLog: cleanPath(under(claudeDir(), "history.jsonl"))}
 	defer im.closeRaw()
+	rollouts := im.listRollouts(codex)
 	files, errs := im.importClaude(projects, history, archive, scope)
 	errs = append(errs, rootErrs...)
 	if codex != "" {
-		cf, cerrs := im.importAllCodex(codex)
+		cf, cerrs := im.importAllCodex(codex, append(rollouts, im.late...))
 		files, errs = append(files, cf...), append(errs, cerrs...)
 	}
 	for sig, n := range im.unmapped {
@@ -986,6 +980,161 @@ func under(dir, name string) string {
 		return strings.TrimSuffix(dir, "/") + "/" + name
 	}
 	return filepath.Join(dir, name)
+}
+
+// nameSources gives the roots and the prompt log the names the system gives them, and the rows a store from before
+// holds under other spellings too, before the walk, so none gets a second row (task 262): one file, one row, however
+// it is spelled. It returns one error per path that could not be resolved, and the pass's.
+func nameSources(db *sql.DB, archive string, restore bool, projects, codex, history *string) []string {
+	var errs []string
+	if err := nameStoredSpellings(db, archive); err != nil {
+		errs = append(errs, shown(err))
+	}
+	for _, r := range []*string{projects, codex, history} {
+		resolve := sourcePath
+		if r == history && restore {
+			// restore reads the raw folder as given: its .claude is checked for a link on the way, as before task 262,
+			// whatever order the checks come in (reviews 71ce10a0a7ba0a77, 3d8f7977918edee0)
+			continue
+		} else if r == history {
+			resolve = sourceFile
+		}
+		k, err := resolve(*r)
+		if err != nil {
+			errs = append(errs, shown(err))
+		}
+		*r = k
+	}
+	return errs
+}
+
+// sourcePath is a root or prompt log an import reads, as the system names it: absolute, every link, junction, 8.3
+// name and drive letter's case resolved, so every spelling of one file is one source_file row and one raw copy, the
+// walks' paths below a root included (task 262, advise trace-262b). The spelling is resolved first, then made
+// absolute: a clean first could name another file off Windows (link/..). One not there now is read under its own
+// spelling, as before; off Windows one with ".." is kernelRoot's.
+func sourcePath(p string) (string, error) {
+	p = fromKernelFolder(p)
+	if dotDotKept(p) {
+		k, err := kernelRoot(p)
+		if k == "" || err != nil {
+			return k, err
+		}
+		return filepath.Abs(k)
+	}
+	if p == "" {
+		return "", nil
+	}
+	// the kernel first, as kernelRoot does: EvalSymlinks follows more links in a row than the kernel opens through
+	// (review 0ef6956664705194); one not there is read under its spelling, as before; one refused keeps its spelling
+	// too, with the error, so what reads it fails closed: a prompt log of unknown identity reads no transcript
+	// (review 5bfa3116bdd68537)
+	if _, err := os.Stat(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return p, fmt.Errorf("%s: %w", p, err)
+	}
+	r, err := finalPath(p)
+	if err != nil {
+		return p, nil
+	}
+	if filepath.IsAbs(r) { // as resolved: Abs on Windows drops a trailing dot an extended path keeps (review trace-d4bd9fcb4c10-8ab5ce9c3880)
+		return r, nil
+	}
+	return filepath.Abs(r)
+}
+
+// fromKernelFolder is, off Windows, a relative path started from the folder the kernel is in, not the one $PWD names
+// through a link: a ".." there is the kernel's parent (review b3961f346937d160); joined without a clean, so the ".."
+// stays. Any other path, or one whose folder cannot be named, as given.
+func fromKernelFolder(p string) string {
+	if p == "" || filepath.IsAbs(p) || runtime.GOOS == "windows" {
+		return p
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return p
+	}
+	if real, err := filepath.EvalSymlinks(wd); err == nil {
+		return real + "/" + p
+	}
+	return p
+}
+
+// sourceFile is a file an import reads, the prompt log: its folder as sourcePath names it, its own name kept, as a
+// transcript's (I7c). A log that is a link keeps its name, so the copies beside it are looked for beside it, never
+// beside the file it leads to (review 96ee679feeac7d64). One whose folder cannot be reached keeps its spelling.
+func sourceFile(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	if filepath.VolumeName(p) != "" && !filepath.IsAbs(p) { // D:history.jsonl: that drive's current folder (review a82325cf9710283c)
+		if a, err := filepath.Abs(p); err == nil {
+			p = a
+		}
+	}
+	folder, name, ok := splitName(p)
+	if !ok {
+		folder, name = ".", p
+	}
+	dir, err := sourcePath(folder)
+	if dir == "" || err != nil { // not reached: the spelling kept, as before task 262, so the log's identity check
+		return p, err // fails closed (reviews 5bfa3116bdd68537, 05fceeaad038313f)
+	}
+	if name == "" || name == "." || name == ".." { // the path names a folder, not a file in it: kept as given, so its
+		return p, nil // read fails (review eae9af627f016b78)
+	}
+	if strings.HasPrefix(p, `\\?\`) { // given extended: joined so, spelled plain only where that opens the same file, so
+		ext := walkForm(dir) // history.jsonl. beside history.jsonl stays itself (publish review trace-d4bd9fcb4c10-5becaf8ba12c)
+		return plainWhereSame(filepath.Join(ext, ownName(ext, name))), nil
+	}
+	// given plain: the name as Windows reads it (history.jsonl. is history.jsonl, review ca3cbfdee4e797ac)
+	if runtime.GOOS == "windows" {
+		full := win32Form(filepath.Join(dir, name))
+		if filepath.Clean(full) == dir || filepath.Dir(full) != dir { // the name read away (... is the folder itself): kept as given, so its read fails
+			return p, nil // (review 5943548db39c1fea)
+		}
+		name = filepath.Base(full)
+	}
+	return filepath.Join(dir, ownName(dir, name)), nil
+}
+
+// ownName is the name folder lists for the file given as name: its case and its long name where the system folds
+// case or keeps 8.3 names (HISTORY.JSONL, HISTOR~1.JSO), found by identity, a link not followed, so a link keeps its
+// own name (advise trace-262g). A file not there, or not listed, keeps name.
+func ownName(folder, name string) string {
+	st, err := os.Lstat(filepath.Join(folder, name))
+	if err != nil {
+		return name
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return name
+	}
+	return entryFor(entries, st, filepath.Base(longName(filepath.Join(folder, name)))) // an 8.3 name in its long form
+}
+
+// entryFor is the entry of a folder's listing that names the file st under name: name itself, else the entry equal
+// in any case, else the one entry with its identity; name when none is.
+func entryFor(entries []os.DirEntry, st os.FileInfo, name string) string {
+	for _, e := range entries {
+		if e.Name() == name {
+			return name
+		}
+	}
+	// the entry in another case, then by identity alone only when one entry has it: a hard link beside it under
+	// another name never names it (reviews 4e987f793ddd53ba, e1ea1864a7e0418c; advise trace-262q)
+	var same []string
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && os.SameFile(info, st) {
+			if strings.EqualFold(e.Name(), name) {
+				return e.Name()
+			}
+			same = append(same, e.Name())
+		}
+	}
+	if len(same) == 1 {
+		return same[0]
+	}
+	return name
 }
 
 // kernelRoot is a folder an import walks, as the kernel names it. Off Windows a root with ".." is resolved link by
@@ -1186,52 +1335,84 @@ func asideKey(name string) (string, int) {
 	return m[1], n
 }
 
-// importTranscripts reads each Claude Code transcript but the prompt logs, and returns one error per failed file.
-func (im *importer) importTranscripts(files, logs []string) []string {
-	var errs []string
-	abs := func(p string) string { // a relative -history beside an absolute -projects (review eccf7d9a053f998f)
-		if a, err := filepath.Abs(p); err == nil {
-			return a
-		}
-		return filepath.Clean(p)
+// absOrClean is a path made absolute, or cleaned when it cannot be: a relative -history beside an absolute -projects
+// (review eccf7d9a053f998f).
+func absOrClean(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
 	}
-	// A log by its own spelling is skipped by name, unopened; under another one (a link, a hard link, a ".." the
-	// kernel resolves) importFile tells it by the open handle's identity (errPromptLog; advise trace-258-g).
+	return filepath.Clean(p)
+}
+
+// logIdentities records this import's prompt logs' identities (im.logs) and returns their names. A log by its own
+// spelling is skipped by name, unopened; under another one (a link, a hard link, a ".." the kernel resolves)
+// importFile tells it by the open handle's identity (errPromptLog; advise trace-258-g). One whose identity is unknown
+// is an error: the walk could copy it unfiltered under another name, so no transcript is read (review
+// trace-189c48083f8f-d84c75ffaf0a, advise trace-258-j).
+func (im *importer) logIdentities(logs []string) (map[string]bool, error) {
 	isLog := map[string]bool{}
 	im.logs = nil
 	for _, l := range logs {
 		if !dotDotKept(l) {
-			isLog[abs(l)] = true
+			isLog[absOrClean(l)] = true
 		}
 		st, err := os.Stat(l)
-		if err != nil && !os.IsNotExist(err) { // its identity unknown, the walk could copy it unfiltered under another
-			// name: no transcript is read (review trace-189c48083f8f-d84c75ffaf0a, advise trace-258-j)
-			return []string{shown(fmt.Errorf("prompt log %s: %w; no transcript read", l, err))}
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("prompt log %s: %w; no transcript read", l, err)
 		}
 		if err == nil && st.Mode().IsRegular() {
 			if !os.SameFile(st, st) { // Windows reads the file id only now; failed, the identity is unknown (review 9aa01549e95d03b8)
-				return []string{shown(fmt.Errorf("prompt log %s: its file identity cannot be read; no transcript read", l))}
+				return nil, fmt.Errorf("prompt log %s: its file identity cannot be read; no transcript read", l)
 			}
 			im.logs = append(im.logs, st)
 		}
 	}
-	var logDir os.FileInfo // where the prompt log's set-aside copies are: elsewhere that name is a transcript's copy
-	aside := ""            // their name before the time, from the log's own name (review 9297eead7914ac79)
-	if len(logs) > 0 {     // in any import: only restore reads them, none reads them as transcripts (review b3d260e994789d62)
-		dir, base := filepath.Split(logs[len(logs)-1]) // the log, last; its folder as spelled
-		logDir, _ = os.Stat(dir + ".")
-		aside = strings.TrimSuffix(base, ".gz") + ".replaced-"
+	return isLog, nil
+}
+
+// besideLogs says a file is one of the prompt log's set-aside copies, in the log's folder: elsewhere that name is a
+// transcript's copy. In any import: only restore reads them, none reads them as transcripts (review b3d260e994789d62).
+func besideLogs(logs []string) func(string) bool {
+	if len(logs) == 0 {
+		return func(string) bool { return false }
 	}
-	besideLog := func(f string) bool {
+	dir, base := filepath.Split(logs[len(logs)-1]) // the log, last; its folder as spelled
+	logDir, _ := os.Stat(dir + ".")
+	aside := strings.TrimSuffix(base, ".gz") + ".replaced-" // their name before the time (review 9297eead7914ac79)
+	return func(f string) bool {
 		if logDir == nil || !isAside(filepath.Base(f), aside) { // review trace-189c48083f8f-ffc35a5c412b
 			return false
 		}
 		st, err := os.Stat(filepath.Dir(f))
 		return err == nil && os.SameFile(st, logDir) // advise trace-258-f
 	}
+}
+
+// leftToCodex says the walk leaves f to the Codex reader: a rollout of this import's Codex folder (one row, one
+// reader; advise trace-262o); one made after the Codex walk listed its folder is added to what that reader reads
+// (review 472663374c52c81e).
+func (im *importer) leftToCodex(f string) bool {
+	spelled, own := im.ownRollout(f)
+	if !own {
+		return false
+	}
+	if !im.listed(f, spelled) { // late: as the next Codex walk lists it (review a9ada66fa70b1c68), or as found
+		im.late = append(im.late, cmp.Or(spelled, f))
+	}
+	return true
+}
+
+// importTranscripts reads each Claude Code transcript but the prompt logs, and returns one error per failed file.
+func (im *importer) importTranscripts(files, logs []string) []string {
+	var errs []string
+	isLog, err := im.logIdentities(logs)
+	if err != nil {
+		return []string{shown(err)}
+	}
+	besideLog := besideLogs(logs)
 	for _, f := range files {
 		// whatever it is: a FIFO with such a name would block (review eb4dfb77173e3059)
-		if isLog[abs(f)] || besideLog(f) { // restore walks raw/, where the prompt log's copies sit (SPEC R1)
+		if isLog[absOrClean(f)] || besideLog(f) || im.leftToCodex(f) { // restore walks raw/, where the prompt log's copies sit (SPEC R1)
 			continue
 		}
 		err := im.importFile(f, "claude-code")
@@ -1265,10 +1446,23 @@ func (im *importer) importHistory(history string) []string {
 	return nil
 }
 
-// importAllCodex reads every Codex rollout, then copies the thread names. It returns the rollouts seen and the errors.
-func (im *importer) importAllCodex(codex string) ([]string, []string) {
+// listRollouts lists the rollouts of this import's Codex folder once, for both walks: the transcript walk leaves
+// them to the Codex reader (advise trace-262o). A folder it could not read: the rest is read, as before (task 294).
+func (im *importer) listRollouts(codex string) []string {
+	if codex == "" {
+		return nil
+	}
+	rollouts, _ := codexFiles(codex)
+	im.codexHome, im.rollouts = codex, map[string]bool{}
+	for _, f := range rollouts {
+		im.rollouts[f] = true
+	}
+	return rollouts
+}
+
+// importAllCodex reads every Codex rollout listed, then copies the thread names. It returns the rollouts seen and the errors.
+func (im *importer) importAllCodex(codex string, files []string) ([]string, []string) {
 	var errs []string
-	files, _ := codexFiles(codex) // a folder it could not read: the rest is read, as before (task 294)
 	for _, f := range files {
 		if err := im.importCodex(f); err != nil {
 			errs = append(errs, shown(err))

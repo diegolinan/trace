@@ -334,7 +334,7 @@ func TestPromptLogOnceStaysFiltered(t *testing.T) {
 }
 
 // Review 1fa97d7c8e5f713c: read as a prompt log under one spelling of its path, walked under another: its copy stays
-// filtered by the scope.
+// filtered by the scope. Since task 262 both spellings are one row, read again in its new role.
 func TestPromptLogOnceStaysFilteredUnderAnotherSpelling(t *testing.T) {
 	dir := t.TempDir()
 	projects := filepath.Join(dir, "projects")
@@ -354,8 +354,8 @@ func TestPromptLogOnceStaysFilteredUnderAnotherSpelling(t *testing.T) {
 	if err := runImport(db, "projects", none, "", raw, "acme", "import"); err != nil { // the walk spells it relative
 		t.Fatal(err)
 	}
-	if n := mutStr(t, db, `select count(*) from source_file where path like '%prompts.jsonl'`); n != "2" {
-		t.Fatalf("%s rows for the log, want one per spelling", n)
+	if n := mutStr(t, db, `select count(*) from source_file where path like '%prompts.jsonl'`); n != "1" {
+		t.Fatalf("%s rows for the log, want one for every spelling (task 262)", n)
 	}
 	h264InScopeOnly(t, raw)
 }
@@ -381,7 +381,7 @@ func TestScopedCopySplitsSplicedRecords(t *testing.T) {
 }
 
 // Review e5abb9aef27ff31f: under a scope, a line cut short is left out whole, so a nested object of a cut prompt never
-// reads as a transcript's record; a log given absolute then relative keeps one readable copy per spelling; a
+// reads as a transcript's record; a log given absolute then relative keeps one readable copy (task 262); a
 // transcript that is itself a .gz copy is not copied.
 func TestScopedCopyCutPromptSpellingsAndGz(t *testing.T) {
 	keep := h264Keep(t, (&importer{scope: "acme"}).keepLine("claude-code"))
@@ -404,8 +404,8 @@ func TestScopedCopyCutPromptSpellingsAndGz(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if files := h264Files(raw); len(files) != 2 {
-		t.Errorf("copies %v, want one per spelling", files)
+	if files := h264Files(raw); len(files) != 1 {
+		t.Errorf("copies %v, want one for every spelling (task 262)", files)
 	}
 	if got := h264Restore(t, raw, ""); got != "pedido 0 | pedido 1 | pedido 2" {
 		t.Errorf("restored %q", got)

@@ -739,13 +739,9 @@ the project folder; nothing ran, and nothing said so.
   unknown length (I7a), so the next import that copies sets it aside whole and starts a new one, imports without
   copies before it included: nothing of either is lost. A set-aside prompt log an older restore read as a
   transcript, to its end, becomes a prompt log the next restore reads again (R1, with its known limit on order). A
-  copy cut for any other reason still fails as before. Known limit (agreed with Codex, advise trace-258-c): a relative
-  path and the absolute path of the same file (`.\history.jsonl` from `C:\work`, then `C:\work\history.jsonl`; a
-  relative `CLAUDE_CONFIG_DIR` gives a relative default) are still two rows, as before task 258, and the second can
-  start the shared raw copy over, losing what only the copy held. Making paths absolute would not mend stored relative
-  rows (the old imports' folder is unknown); the guard that keeps one row from starting over another's copy is its
-  own task (task 262). It covers too, off Windows, a `-history` spelled with `..` beside its plain spelling:
-  both are kept as given, so they are two rows that share one copy. Pre-existing as well, agreed with Codex (advise
+  copy cut for any other reason still fails as before. Since task 262 a relative path and the absolute path of one
+  file, and off Windows a `-history` spelled with `..` beside its plain spelling, are one row and one copy (I7d); a
+  relative row stored before it stays its own (I7d). Pre-existing as well, agreed with Codex (advise
   trace-258-e) for a later task: a Unix `-projects` root through a link and then `..` is walked by lexical joins
   below the root the kernel opened, and a `-codex` root is joined to its `sessions` folder lexically before the walk,
   so either can read another folder than the one named. Accepted on 2026-12-30, also pre-existing: a hard link
@@ -753,7 +749,7 @@ the project folder; nothing ran, and nothing said so.
   under `tool-results`, is read or copied as a transcript or tool result, so with a scope its raw copy keeps every
   project's prompts and a backup sends it. Set-aside copies are told by name (as R1 reads them: the log's part in any
   letter case) and folder, and tool results are copied without the identity check, because an identity check
-  on every file of every import is the cost task 260 took out; the fix goes with task 262. Tests:
+  on every file of every import is the cost task 260 took out; the fix is its own task (task 315). Tests:
   `TestUnknownCopySetAsideAfterAnEmptyRewrite`, `TestUnknownCopyRebuiltWhole`, `TestCleanPathKeepsExtendedPaths`, `TestDotDotThroughALinkReadsTheKernelsFile`,
   `TestPathSpelledAnotherWayIsTheSameFile`, `TestLoneOddPathTakesTheCleanOne`, `TestRelativeOddPathTakesTheCleanOne`,
   `TestTwinPathsRepaired`, `TestOlderRestoreSetAsideReadAgain`, `TestPromptLogsSameSecondOrder` (-10 after -2).
@@ -778,6 +774,91 @@ the project folder; nothing ran, and nothing said so.
   `TestHookAdmissionRefusesAJunction`, `TestImportSkipsALinkedTranscript`, `TestOpenNoLink`. Rows of such a
   root read before stay as they are. Tests (off Windows): `TestProjectsRootThroughALinkAndDotDot`,
   `TestCodexRootThroughALinkAndDotDot`, `TestRootThroughALinkAndDotDotEdges`, `TestClaudeConfigDirThroughALinkAndDotDot`.
+- **I7d.** One file is one row and one raw copy through the spellings this names: relative or absolute, a drive
+  letter's case, 8.3 names, links and junctions on the way, `..`, a file name's case or 8.3 form (task 262,
+  2027-01-01; design agreed with Codex, advise trace-262b..l). A folder's case on macOS is not among them (task 319:
+  two rows and two copies, never a cut), nor a case difference in a letter beyond ASCII. Every import resolves `-projects`, `-codex` and the folder of `-history` to the
+  name the system gives them (absolute; links, junctions, 8.3 names and a drive letter's case resolved; off Windows a
+  `..` as the kernel resolves it, I7c), and the walks' paths come from the resolved roots; one not there keeps its
+  spelling. A file is named by its folder and the name that folder lists for it, found by identity without following
+  a link (`HISTORY.JSONL` or an 8.3 name is `history.jsonl`; a log that is a link keeps the link's name, so restore
+  looks for the copies beside the link, never beside the file it leads to, review 96ee679feeac7d64). A
+  store from before names its rows the same way at every import, before the walk: a row whose folder cannot be
+  reached now waits; rows that name one file keep one (the one already under the name, else the canonical prompt
+  log's holder, else the one read furthest) and the others stay, unread, as another spelling (`skipped`), their
+  copies where they are, holding no place; a copy they shared is set aside whole and made again. A row already under
+  its name keeps its offset and its copy; a row given a new name is read as a new file, from its start, its events
+  keyed so none is stored twice, its copy set aside whole at its next write and made again in its place: no record
+  proves what its old spelling led to when it was read (a junction retargeted, or replaced by a folder, since; review
+  ce4d8f45dd7fc7a2, advise trace-262m, 262n). Read as a new file is one set of columns (`asNewFile`): no size, time,
+  tail hash, error, role or scope mark; offset, broken lines and the default log's pin at 0. A raw copy has one owner: a row never writes a place another row not skipped records (an append cuts a copy
+  to its writer's recorded length); it copies its file whole to `<place>.alias-<n>.gz`, the first no row records and
+  no file holds, which restore reads as the session's transcript or a prompt log and backup sends after its own
+  set-aside copies; a row left on that copy recording another length than it holds (an older build's sharing) sets it
+  aside whole at its next write. Two stored rows whose copies cannot be told apart (no raw folder given, or both
+  recorded under raw folders other than this one) are taken as sharing one. A path kept as another spelling that
+  names a file again (a junction replaced by a folder) is a new source, read from its start, claiming no copy. A prompt log by another name keeps the hashed place it recorded, in a raw folder moved too.
+  Known limits, agreed with Codex: a relative row stored before task 262 is never named (the folder its import ran in
+  is unknown, and equal last 4 KB would not prove the same file, advise trace-262f): the absolute path gets a row and
+  a copy of its own, nothing lost; two hard links of one file are two rows (task 315), and so are a log given once as
+  a link and once as the file it leads to; restore still reads a linked log copy in the raw folder, as before (task
+  318); a log replaced during an import
+  through a link (task 317), and a link gone and back while its folder was read under its own name, give two copies of
+  one file for that time, never one cut. Older than task 262 and left to their own tasks: a row goes on from its
+  offset when the 4 KB before it match (a plain Codex rollout when its size alone matches the offset, a compressed one
+  its size and time), so a file replaced under one path (a link retargeted, a file rewritten in place) by another of
+  the same length and the same last 4 KB, or a rollout of the same size, is taken as the same (task 320); two stores writing
+  one raw folder can cut each other's copies (task 321); an import with no raw folder advances a row's offset and
+  keeps its copy's length, so the next one with raw copies leaves a gap (task 322). The Codex walk walks both rollout
+  folders whole, as before task 262, and lists a path once: one folder reached by the two under two resolved paths
+  (names in another case on macOS, a bind mount) is listed, read and stored under each (tasks 315 and 319; advise
+  trace-262w); no folder is ever skipped, so no rollout is left unread. A rollout that is a link is not listed nor
+  opened, but only the last component is looked at: a rollout folder, the folder it resolves to or one of their
+  ancestors replaced by a link between the walk and the open leads the open elsewhere (task 323, advise trace-262z;
+  transcripts share it). On Windows the Codex walk reads its folders in the extended form and spells each rollout
+  plain only where that opens the same file, so project. beside project is two folders (advise trace-262aa); the
+  transcript walk does not yet (task 324). A prompt log path whose name is empty, `.`, `..` or read away by Win32
+  (`logs\...`) is kept as given by `sourceFile`, so it names no file inside the folder; `runImport` still drops a
+  trailing separator before that (cleanPath, as before 262): `-history file/` on a regular file reads it (task 325,
+  advise trace-262ab). One row holds one reader's progress: an import whose
+  `-projects` and `-codex` cover one folder leaves each rollout (a file `codexFiles` lists that opens with a
+  `session_meta`) to the Codex reader, as it leaves its prompt log to the log's reader, one made after the Codex walk
+  listed the folder too, which the Codex reader then reads in the same import; a row a reader finds read last by the
+  other is read as a new file (task 290) on the copy it recorded, of unknown length (`copyKeptAside`, as a renamed
+  row), so imports alternating the two readers over one folder read it again and set its copy aside at each turn,
+  nothing lost, nothing stored twice (advise trace-262o, p; review 472663374c52c81e). A row scope-marked still
+  holds its copy; only one kept as another spelling holds none (`holdsCopy`). 8.3 names are tested only where the
+  volume keeps them. Tests:
+  `TestSpellingsOfOneFileShareRowAndCopy`, `TestRelativeAndAbsoluteShareRowAndCopy`,
+  `TestNewRowNeverWritesAnotherRowsCopy`, `TestAliasCopyIsLiveAndItsSetAsideGoesFirst`,
+  `TestStoredSpellingTakesItsName`, `TestTwoStoredSpellingsSharingACopy`, `TestJunctionGoneThenBack`,
+  `TestHashedLogKeepsItsPlace`, `TestStoredDotDotIsNamedByTheKernel`, `TestRelativeOddPathTakesTheCleanOne`,
+  `TestSharedCopyAcrossAMovedRawFolder`, `TestRestoreReadsTheCopiesBesideALinkedLog`,
+  `TestLogNameSpelledAnotherWayIsOneRow`, `TestStoredSpellingsKeeperAndCopy`, `TestSplitName`,
+  `TestOwnerLookupUsesTheIndex`, `TestOrphanAliasFileIsNeverWritten`, `TestLegacySharedCopyFirstWriterMovesWhole`,
+  `TestSkippedSpellingLiveAgain`, `TestLongerCopyIsSetAsideWhole`, `TestAppendRefusesALongerCopy`,
+  `TestDriveRelativeLog`, `TestDeeperCopyHoldsNoOtherPlace`, `TestRelativeDotDotFromALinkedFolder`,
+  `TestRenamedRolloutIsReadAgain`, `TestBackslashNameHasItsOwner`, `TestSpellingKeepsNoBrokenLines`,
+  `TestRestoreRefusesALinkedClaudeFolder`, `TestSkippedSpellingLiveAgainIsNotTheDefault`,
+  `TestRootTheKernelCannotOpen`, `TestRefusedPathKeepsItsSpelling`, `TestRefusedDotDotLogKeepsItsSpelling`,
+  `TestRenamedRowIsReadAsANewFile`, `TestRolloutReadByBothReaders`, `TestScopeMarkedRowKeepsItsCopy`,
+  `TestAlternatingReadersNeverDoubleACopy`, `TestReaderSwitchLeavesNoStaleCopyLength`, `TestRolloutMadeBetweenTheWalks`,
+  `TestTranscriptReadClearsAScopeMark`, `TestRolloutFolderInAnotherCase`, `TestStoredRolloutInAFolderOfAnotherCase`,
+  `TestLinkedSessionsFolderIsTheCodexReaders`, `TestRolloutFolderTheKernelCannotOpen`,
+  `TestSessionsBesideSessionsOnACaseSensitiveVolume` (runs where the volume tells case apart), `TestExtendedPathKeepsItsFolder`,
+  `TestExtendedCodexRootOwnsItsRollouts`, `TestBelowAVolumeRoot`, `TestExtendedPrefixKeptOnlyWhereItNamesAnother`,
+  `TestOverlappingRolloutFoldersListOnce`, `TestRolloutFolderAtTheVolumeRootIsKept`,
+  `TestNestedRolloutFolderInsideAnUnlistableOne`, `TestListedUnderTheSecondFolderIsNotLate`,
+  `TestListedUnderAnotherCaseIsNotLate`, `TestLateRolloutBesideOneOfItsName`,
+  `TestRolloutLinkInALinkedFolderIsNotRead`, `TestListedLinkIsNoListingOfItsTarget`,
+  `TestDottedFolderBesideItsPlainTwin`, `TestDottedLogBesideItsPlainTwin`, `TestRolloutFolderLinkLoopIsSaid`,
+  `TestLogPathEndingInASeparator`,
+  `TestRolloutSubfoldersDifferingInCase` (runs where the volume tells
+  case apart), `TestLongerCopySetAsideSurvivesACrash`,
+  `TestOpenRolloutNeverWaitsOnAFifo`, `TestOwnNamePrefersTheCaseFoldedEntry`, `TestFifoNamedLikeARolloutNeverBlocks`,
+  `TestShortNameBesideAHardLink` (skipped where the volume keeps no 8.3 names), `TestRolloutFoldersLinkedToOne`,
+  `TestOwnerFoundInAnotherCase` (where names fold case the owner is found in any ASCII
+  case; a name differing only in another letter's case is a limit).
 - **I8.** When the import cannot write a transcript's raw copy, its session names or the rule-file texts it
   loaded, that file's import fails and keeps nothing of it, so the next run reads it again. Tests:
   `TestRawCopyFailureKeepsNothing`, `TestNameStoreFailureKeepsNothing`, `TestRuleTextStoreFailureKeepsNothing`.
@@ -847,7 +928,10 @@ the project folder; nothing ran, and nothing said so.
   still followed (on Unix; Windows refuses every junction): `os.Root` keeps writes in, not in place. A tool result's
   or a restored copy is private (0600, as before); the folder a copy goes in opens as a folder without waiting (a FIFO
   there is refused); a copy shorter than the length recorded is neither cut (which would pad it with zeros) nor
-  appended to; and the span copied is read from the transcript the import opened, not its path opened again, and must
+  appended to; a copy longer than recorded is never cut back to the length either (what lies past it is another
+  writer's or a write whose record was lost, a torn member included): it is set aside whole and made again from byte 0,
+  restore reading the set-aside copy up to a torn end (task 262, advise trace-262i; `TestLongerCopyIsSetAsideWhole`);
+  and the span copied is read from the transcript the import opened, not its path opened again, and must
   be whole, so a transcript replaced or shortened meanwhile gives no copy and no checkpoint (Codex, review 165f8474;
   tests `TestRawCopyShortAndPrivate`, `TestFIFOFolderNeverWaitedOn`). A copy opened to add to is made private first
   (0600), one recorded but gone is an error, not a new empty file a backup would take, a member that fails is cut back

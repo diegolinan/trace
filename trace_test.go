@@ -70,6 +70,13 @@ func TestMain(m *testing.M) {
 	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "ssh" { // bkFake's copy of this binary (SPEC V2)
 		os.Exit(fakeSSH(os.Args[1:]))
 	}
+	// the temp folder as the system names it (macOS /var is a link, a Windows runner's TEMP an 8.3 name): imports store
+	// resolved paths (task 262), so the paths the tests build are the ones stored
+	if r, err := finalPath(os.TempDir()); err == nil {
+		for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
+			os.Setenv(v, r)
+		}
+	}
 	spawnBackup = func([]string) error { return nil } // no test starts a real backup; TestBackupTrigger counts them
 	// t.TempDir() is inside the real system temp folder, so no test folder is a temp root (SPEC I4) unless a test sets
 	// tempRoots, or passes TRACE_TEST_TEMP_ROOT to the child process runTrace starts.

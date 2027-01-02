@@ -175,7 +175,10 @@ func TestTwinPathsRepaired(t *testing.T) {
 }
 
 // Review 3810f6e7ebf2f735: a prompt log always given as ./history.jsonl is mended too, since imports now clean that
-// spelling to history.jsonl; otherwise the next import would start its copy over from byte 0.
+// spelling to history.jsonl; otherwise the next import would start its copy over from byte 0. Since task 262 a
+// relative path is read as the absolute one it names now, and a relative row stored before stays its own (the folder
+// it was read from is unknown; advise trace-262f): the new row copies to a place of its own, the old copy is left
+// whole, and restore gives every prompt back.
 func TestRelativeOddPathTakesTheCleanOne(t *testing.T) {
 	dir, db, _ := setup(t)
 	t.Chdir(dir)
@@ -189,12 +192,17 @@ func TestRelativeOddPathTakesTheCleanOne(t *testing.T) {
 	if err := runImport(db, "", "./history.jsonl", "", filepath.Join(dir, "raw"), "acme", "test"); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, db, "select count(*) from source_file where path = 'history.jsonl'"); n != 1 {
-		t.Errorf("rows under the clean relative path: %d, want 1", n)
+	if n := count(t, db, "select count(*) from source_file where path = 'history.jsonl' and read_to_byte > 0"); n != 1 {
+		t.Errorf("rows under the clean relative path: %d, want 1, as it was", n)
 	}
-	after, _ := os.ReadFile(raw)
-	if len(before) == 0 || len(after) <= len(before) || !bytes.Equal(after[:len(before)], before) {
-		t.Errorf("the copy was not appended to: %d bytes, was %d", len(after), len(before))
+	if n := count(t, db, "select count(*) from source_file where path = ?", filepath.Join(dir, "history.jsonl")); n != 1 {
+		t.Errorf("rows under the absolute path: %d, want 1", n)
+	}
+	if after, _ := os.ReadFile(raw); len(before) == 0 || !bytes.Equal(after, before) {
+		t.Errorf("the old row's copy changed: %d bytes, was %d", len(after), len(before))
+	}
+	if got := h264Restore(t, filepath.Join(dir, "raw"), "acme"); !strings.Contains(got, "segundo") || !strings.Contains(got, "tercero") {
+		t.Errorf("restore gave %q, want every prompt", got)
 	}
 }
 
@@ -427,9 +435,16 @@ func TestDotDotThroughALinkReadsTheKernelsFile(t *testing.T) {
 	if count(t, db, "select count(*) from event where text like '%kernel%'") != 1 || count(t, db, "select count(*) from event where text like '%lexical%'") != 0 {
 		t.Error("the import read the lexical file, not the one the kernel opens")
 	}
+	// stored under the name the kernel gives it (task 262); a row an older build stored with the ".." is left by the mend
+	if _, err := db.Exec("insert into source_file(host, path) values ('prompt-log', ?)", p); err != nil {
+		t.Fatal(err)
+	}
 	reopen(t, db)
 	if n := count(t, db, "select count(*) from source_file where path = ?", p); n != 1 {
 		t.Error("the mend changed a path with .. in it")
+	}
+	if n := count(t, db, "select count(*) from source_file where path = ?", filepath.Join(dir, "real", "history.jsonl")); n != 1 {
+		t.Error("the log is not stored under the kernel's name")
 	}
 }
 

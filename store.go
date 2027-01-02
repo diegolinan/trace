@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -334,8 +335,26 @@ func openWaiting(path string, busyMs int, setup func(*sqlite3.Conn) error) (*sql
 
 // migrate brings a store of any age to the current schema: the tables, the columns added after the first import,
 // and the one-time mends.
+// copyFileName is a recorded copy's file name, in SQL: what follows its last separator, / or, on Windows, \ (the rtrim
+// idiom: rtrim strips the name's characters, which leaves the folder to replace away); off Windows a \ is part of a
+// name (review f96d26ca595ccb69). Indexed as source_file_copy for ownersQuery; a store opened on the other system
+// finds the index made there unused, and its lookups scan.
+var copyFileName = func() string {
+	p := `archived_as`
+	if runtime.GOOS == "windows" {
+		p = `replace(archived_as, '\', '/')`
+	}
+	return `replace(` + p + `, rtrim(` + p + `, replace(` + p + `, '/', '')), '')`
+}()
+
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	if _, err := db.Exec("create index if not exists source_file_copy on source_file(" + copyFileName + ")"); err != nil {
+		return err
+	}
+	if _, err := db.Exec("create index if not exists source_file_copy_folded on source_file(lower(" + copyFileName + "))"); err != nil {
 		return err
 	}
 	if err := addColumns(db); err != nil {
@@ -661,6 +680,9 @@ func addColumns(db *sql.DB) error {
 		{"alter table event add column answer_format integer", nil},
 		// The sprint a review belongs to (T18, task 205), filled for sprints from before it by legacyLinks.
 		{"alter table task add column review_of integer", fillWith(`with ` + legacyLinks + ` update task set review_of = (select sprint from linked where review = task.id)`)},
+		// 1: a source path stored before task 262, as it was spelled, not yet given the name the system gives its file
+		// (nameStoredSpellings); a row stored since has that name already.
+		{"alter table source_file add column spelled integer not null default 0", fillWith(`update source_file set spelled = 1`)},
 	} {
 		if err := addColumn(db, c.alter, c.fill); err != nil {
 			return err

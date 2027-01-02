@@ -82,20 +82,120 @@ func codexHome() string { return envOrHome("CODEX_HOME", ".codex") }
 
 // codexFiles lists every rollout, plain or compressed. A missing Codex home is no Codex, not an error; a folder it
 // could not read is, wrapping errUnlisted, with the rollouts it could list (task 294).
+// Every root is walked whole, nothing skipped: a path both walks list (one folder linked from both) is listed once; one
+// folder reached under two resolved paths (case, bind mounts) is listed under each, as before task 262 (advise
+// trace-262w; tasks 315, 319).
 func codexFiles(home string) (out []string, unread error) {
-	for _, sub := range []string{"sessions", "archived_sessions"} {
-		filepath.WalkDir(filepath.Join(home, sub), func(p string, d fs.DirEntry, err error) error {
+	seen := map[string]bool{}
+	roots, unread := rolloutRoots(home)
+	for _, dir := range roots {
+		// walked extended on Windows, each rollout then spelled plain where that keeps it (advise trace-262aa)
+		dir := walkForm(dir)
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil && unread == nil && !errors.Is(err, fs.ErrNotExist) {
 				unread = fmt.Errorf("%s %w", p, errUnlisted)
 			}
-			if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") &&
-				(strings.HasSuffix(p, ".jsonl") || strings.HasSuffix(p, ".jsonl.zst")) {
+			// a rollout that is a link is not listed: a folder reached through a link is walked, a leaf link is not
+			// followed (advise trace-262y)
+			if p := plainWhereSame(p); err == nil && p != plainWhereSame(dir) && d.Type().IsRegular() && rolloutName(p) && !seen[p] { // p == dir: the folder led to a file
+				seen[p] = true
 				out = append(out, p)
 			}
 			return nil
 		})
 	}
 	return out, unread
+}
+
+// rolloutRoots are the folders of a Codex home that hold rollouts, named by the rule the roots follow (sourcePath: the
+// kernel first, then as the system names them: Sessions; where a link leads), as the stored-row pass names a stored
+// rollout: the Codex walk lists below them and the transcript walk leaves what lies below them (reviews
+// f51b9591ba318b9d, cc3832d7a2ac9377, f49cb59b3e8d0c69). One the kernel refuses (a link loop) keeps its spelling, and is
+// said: unread, wrapping errUnlisted, the first such (publish review trace-d4bd9fcb4c10-5becaf8ba12c).
+func rolloutRoots(home string) (out []string, unread error) {
+	for _, sub := range []string{"sessions", "archived_sessions"} {
+		dir, err := sourcePath(filepath.Join(home, sub))
+		if err != nil && unread == nil {
+			unread = fmt.Errorf("%s %w", dir, errUnlisted)
+		}
+		out = append(out, dir)
+	}
+	return out, unread
+}
+
+// rolloutName says a file is named like a rollout.
+func rolloutName(p string) bool {
+	return strings.HasPrefix(filepath.Base(p), "rollout-") && (strings.HasSuffix(p, ".jsonl") || strings.HasSuffix(p, ".jsonl.zst"))
+}
+
+// ownRollout says f is a rollout of this import's Codex folder, whenever it was made: named like one, under one of its
+// rollout folders, opening with a session_meta (a file only named like one stays a transcript, advise trace-262o); and
+// gives it under the first of those folders whose spelling reaches f itself (advise trace-262w: under a mount seen
+// otherwise it could name another file, or none), else "". The rest of the path keeps f's spelling: on macOS, a root
+// given in another case spells it otherwise than the Codex walk lists it (task 319, advise trace-262x).
+func (im *importer) ownRollout(f string) (string, bool) {
+	if im.codexHome == "" || !rolloutName(f) {
+		return "", false
+	}
+	own := false
+	roots, _ := rolloutRoots(im.codexHome) // a folder not resolved owns nothing; codexFiles says it
+	for _, dir := range roots {
+		if p, ok := spelledUnder(dir, f); ok {
+			own = true
+			if samePlainFile(p, f) { // the spelling the reader will open, under its no-follow rule (review b65fceeee549e2fb)
+				return p, isRollout(f)
+			}
+		}
+	}
+	return "", own && isRollout(f)
+}
+
+// listed says the Codex walk listed f: under f's spelling, or under another one (a folder's case, the other rollout
+// folder) as a rollout of its name that is the same file (reviews 2c935e282acb357a; advise trace-262w).
+func (im *importer) listed(f, spelled string) bool {
+	if im.rollouts[spelled] { // the usual case, without looking at the disk; the loop alone would say the same
+		return true
+	}
+	for p := range im.rollouts {
+		if filepath.Base(p) == filepath.Base(f) && samePlainFile(p, f) {
+			return true
+		}
+	}
+	return false
+}
+
+// samePlainFile says two paths are one plain file, neither followed: a link listed is no listing of its target, since
+// the Codex reader refuses it (review c62965be9942b6c1).
+func samePlainFile(a, b string) bool {
+	sa, err := os.Lstat(a)
+	sb, err2 := os.Lstat(b)
+	return err == nil && err2 == nil && sa.Mode().IsRegular() && sb.Mode().IsRegular() && os.SameFile(sa, sb)
+}
+
+// spelledUnder says f lies in folder dir or under it, and gives f spelled under dir. Each folder f lies in is dir by spelling
+// or by identity, never by comparing text: Sessions is sessions where names fold case and another folder where they do
+// not, \\?\C:\home is C:\home, and a volume root ends in its separator (reviews f51b9591ba318b9d,
+// trace-d4bd9fcb4c10-8ab5ce9c3880, 70293024e3040330).
+func spelledUnder(dir, f string) (string, bool) {
+	for a := filepath.Dir(f); ; a = filepath.Dir(a) {
+		if sameDir(a, dir) {
+			rel, err := filepath.Rel(a, f)
+			return filepath.Join(dir, rel), err == nil
+		}
+		if filepath.Dir(a) == a {
+			return "", false
+		}
+	}
+}
+
+// sameDir says two spellings name one folder on disk: the same spelling, or the same identity.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	sa, err := os.Stat(a)
+	sb, err2 := os.Stat(b)
+	return err == nil && err2 == nil && os.SameFile(sa, sb)
 }
 
 type codexLine struct {
@@ -172,7 +272,9 @@ func codexFirst(r io.Reader) (codexMeta, bool) {
 }
 
 func openRollout(path string) (io.ReadCloser, error) {
-	f, err := os.Open(path)
+	// a plain file only, never waiting on a FIFO nor following a link, one swapped in after the file was looked at
+	// included (reviews 7869fa094faa9343, 0fa2fe2c4dcc613a)
+	f, err := openNoLink(path)
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +296,12 @@ func openRollout(path string) (io.ReadCloser, error) {
 // compressed files are read whole, and only when their size or time changed. A thread outside scope is marked so
 // later runs skip it without opening it again.
 func (im *importer) importCodex(path string) error {
-	st, err := os.Stat(path)
+	st, err := os.Lstat(path) // looked at, not followed: a link is refused (advise trace-262y)
 	if err != nil {
 		return err
+	}
+	if !st.Mode().IsRegular() { // a FIFO named like a rollout would block its open (review 4e987f793ddd53ba)
+		return fmt.Errorf("%s: not a regular file, not read", path)
 	}
 	tx, err := im.db.Begin()
 	if err != nil {
@@ -256,7 +361,17 @@ func loadRolloutRow(tx *sql.Tx, path string) (rolloutRow, error) {
 	if _, err := tx.Exec("insert or ignore into source_file(host, path) values ('codex', ?)", path); err != nil {
 		return f, err
 	}
-	err := tx.QueryRow("select id, read_to_byte, size, mtime, skipped from source_file where path = ?", path).Scan(&f.id, &f.from, &f.size, &f.mtime, &f.skipped)
+	if err := reviveSpelling(tx, path); err != nil {
+		return f, err
+	}
+	var readAs string
+	err := tx.QueryRow("select id, read_to_byte, size, mtime, skipped, coalesce(read_as, host) from source_file where path = ?", path).Scan(&f.id, &f.from, &f.size, &f.mtime, &f.skipped, &readAs)
+	if err == nil && readAs != "codex" {
+		// read last by the transcript walk (one row per file since task 262): read from its start as a new file, as a
+		// transcript the other role read is (task 290); its events are keyed (review c22799700d065162)
+		f = rolloutRow{id: f.id}
+		_, err = tx.Exec("update source_file set "+asNewFile+", "+copyKeptAside+" where id = ?", f.id)
+	}
 	return f, err
 }
 
@@ -273,7 +388,7 @@ func (f *rolloutRow) clearMark(tx *sql.Tx) (bool, error) {
 
 // mark keeps a rollout outside scope out of later runs under the same scope, with the size and time it had.
 func (f rolloutRow) mark(tx *sql.Tx, scope string, size int64, mtime string) error {
-	_, err := tx.Exec("update source_file set skipped = ?, size = ?, mtime = ? where id = ?", "scope:"+scope, size, mtime, f.id)
+	_, err := tx.Exec("update source_file set skipped = ?, size = ?, mtime = ?, read_as = 'codex' where id = ?", "scope:"+scope, size, mtime, f.id)
 	return err
 }
 
@@ -287,6 +402,16 @@ func (f rolloutRow) unchanged(zst, cleared bool, size int64, mtime string) bool 
 }
 
 // rolloutMeta is a rollout's first record, its session_meta; false while it is not there.
+// isRollout says a file codexFiles lists opens with a session_meta: a rollout, not a file named like one. Only a
+// regular file is opened: a FIFO would block (review 4e987f793ddd53ba).
+func isRollout(path string) bool {
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	_, ok, err := rolloutMeta(path)
+	return err == nil && ok
+}
+
 func rolloutMeta(path string) (m codexMeta, ok bool, err error) {
 	rc, err := openRollout(path)
 	if err == nil {
@@ -315,7 +440,7 @@ func (im *importer) readRollout(tx *sql.Tx, path string, meta codexMeta, zst boo
 	if zst {
 		end = size
 	}
-	_, err = tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, bad_lines = bad_lines + ?, last_error = null where id = ?",
+	_, err = tx.Exec("update source_file set size = ?, mtime = ?, read_to_byte = ?, bad_lines = bad_lines + ?, last_error = null, read_as = 'codex' where id = ?",
 		size, mtime, end, bad, f.id)
 	return err
 }
